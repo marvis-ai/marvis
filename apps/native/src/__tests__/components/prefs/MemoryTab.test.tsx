@@ -81,6 +81,7 @@ const prefsData = (c: Config, selected: ModelSelection | null) => ({
   setStatus: () => {},
   setConfig: () => {},
   setSelected: () => {},
+  setAgents: () => {},
 });
 
 let host: HTMLDivElement;

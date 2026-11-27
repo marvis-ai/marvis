@@ -1,18 +1,35 @@
 /// <reference types="bun-types" />
 import { describe, expect, test } from 'bun:test';
-import { orderedProviders, providerFor, PROVIDERS } from '@/lib/providers';
+import {
+  CLI_BINS,
+  orderedProviders,
+  providerFor,
+  PROVIDERS,
+} from '@/lib/providers';
 
 describe('agent cli providers', () => {
-  test('catalog gains the five cli defs after compatible', () => {
+  test('catalog gains the six cli defs after compatible', () => {
     expect(PROVIDERS.map((p) => p.id)).toEqual([
       'openai', 'anthropic', 'gemini', 'openrouter', 'ollama',
       'compatible', 'claude-code', 'codex', 'opencode',
-      'gemini-cli', 'devin',
+      'gemini-cli', 'devin', 'pi',
     ]);
-    for (const id of ['claude-code', 'codex', 'opencode', 'gemini-cli', 'devin']) {
+    for (const id of [
+      'claude-code', 'codex', 'opencode', 'gemini-cli', 'devin', 'pi',
+    ]) {
       expect(providerFor(id)?.cli).toBe(true);
       expect(providerFor(id)?.keyOptional).toBe(true);
     }
+  });
+
+  test('pi is a cli def with a PATH fallback binary and effort options', () => {
+    const pi = providerFor('pi');
+    expect(pi).toBeDefined();
+    expect(pi?.cli).toBe(true);
+    expect(CLI_BINS.pi).toBe('pi');
+    expect(pi?.effortOptions).toEqual([
+      'off', 'minimal', 'low', 'medium', 'high', 'xhigh',
+    ]);
   });
 
   test('orderedProviders keeps config order and appends missing ids', () => {
@@ -22,5 +39,7 @@ describe('agent cli providers', () => {
     expect(ordered).toHaveLength(PROVIDERS.length);
     // Unknown ids skip; agents present even before first reorder.
     expect(ordered.some((d) => d.id === 'claude-code')).toBe(true);
+    // `pi` is the catalog tail — an order missing it appends it last.
+    expect(ordered[ordered.length - 1]?.id).toBe('pi');
   });
 });

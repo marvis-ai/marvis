@@ -21,6 +21,15 @@ export interface ProviderDef {
   defaultModel?: string;
   /** Local coding-agent CLI — no key field; detection via agents_status. */
   cli?: boolean;
+  /** Curated datalist hints when the live model list is empty (cli
+   * agents with documented aliases). */
+  suggestedModels?: string[];
+  /** Fixed effort levels (mirrors `AgentSpec.effort` Options) —
+   * renders the EFFORT row as a select. */
+  effortOptions?: string[];
+  /** Free-text effort token (opencode's `model#variant`) — the EFFORT
+   * row renders as an input and merges into `--model`. */
+  effortFree?: boolean;
 }
 
 export const PROVIDERS: ProviderDef[] = [
@@ -62,6 +71,8 @@ export const PROVIDERS: ProviderDef[] = [
     keyPlaceholder: '',
     keyOptional: true,
     cli: true,
+    suggestedModels: ['sonnet', 'opus', 'haiku'],
+    effortOptions: ['low', 'medium', 'high', 'xhigh', 'max'],
   },
   {
     id: 'codex',
@@ -69,6 +80,7 @@ export const PROVIDERS: ProviderDef[] = [
     keyPlaceholder: '',
     keyOptional: true,
     cli: true,
+    effortOptions: ['minimal', 'low', 'medium', 'high', 'xhigh'],
   },
   {
     id: 'opencode',
@@ -76,6 +88,7 @@ export const PROVIDERS: ProviderDef[] = [
     keyPlaceholder: '',
     keyOptional: true,
     cli: true,
+    effortFree: true,
   },
   {
     id: 'gemini-cli',
@@ -91,6 +104,14 @@ export const PROVIDERS: ProviderDef[] = [
     keyOptional: true,
     cli: true,
   },
+  {
+    id: 'pi',
+    label: 'Pi',
+    keyPlaceholder: '',
+    keyOptional: true,
+    cli: true,
+    effortOptions: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'],
+  },
 ];
 
 /** Canonical binary names for the cli defs — mirrors `spec.bin` in
@@ -103,6 +124,7 @@ export const CLI_BINS: Record<string, string> = {
   opencode: 'opencode',
   'gemini-cli': 'gemini',
   devin: 'devin',
+  pi: 'pi',
 };
 
 export const providerFor = (id: string): ProviderDef | undefined =>

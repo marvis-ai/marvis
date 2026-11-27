@@ -23,4 +23,6 @@ export interface PrefsData {
   setStatus: (s: KeystoreStatus) => void;
   setConfig: (c: Config) => void;
   setSelected: (s: ModelSelection | null) => void;
+  /** Rescan writes the fresh probe here. */
+  setAgents: (a: AgentStatus[]) => void;
 }

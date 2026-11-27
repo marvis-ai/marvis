@@ -75,6 +75,7 @@ const prefsData = (agents: AgentStatus[], c: Config): PrefsData => ({
   setStatus: () => {},
   setConfig: () => {},
   setSelected: () => {},
+  setAgents: () => {},
 });
 
 const drag = {

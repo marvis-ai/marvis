@@ -70,6 +70,8 @@ export interface ProviderPrefs {
   disabled: string[];
   /** `providers.models.<id>` — each provider's remembered model. */
   models: Record<string, string>;
+  /** `providers.efforts.<id>` — agent CLI effort/thinking level. */
+  efforts: Record<string, string>;
 }
 
 /** `[models]` section of `config.toml` — STT only on the wire; the
@@ -328,6 +330,11 @@ export const providersReorder = (order: string[]) =>
 /** Flip one provider's enabled switch (`providers.disabled`). */
 export const providerSetEnabled = (provider: string, enabled: boolean) =>
   invoke<Config>('provider_set_enabled', { provider, enabled });
+
+/** Writes `providers.efforts.<id>` — the agent's effort level; `''`
+ * clears to provider default. Returns the full Config. */
+export const providerSetEffort = (provider: string, effort: string) =>
+  invoke<Config>('provider_set_effort', { provider, effort });
 
 // ---------------------------------------------------------------------------
 // agents — local coding-agent CLIs
@@ -654,8 +661,12 @@ export const alertCurrent = () => invoke<AlertPayload | null>('alert_current');
 export const alertDismiss = () => invoke<void>('alert_dismiss');
 
 /** Same entry point as `Cmd`/`Ctrl+,` and the tray's Settings item —
- * opens the decorated `prefs` window in settings mode (any gate state). */
-export const windowShowSettings = () => invoke<void>('window_show_settings');
+ * opens the decorated `prefs` window in settings mode (any gate state).
+ * `section` deep-links a prefs surface (`'providers.agents'` …); the
+ * Rust side accepts the arg once Task 7 wires it — until then it's
+ * ignored and the window opens at its default surface. */
+export const windowShowSettings = (section?: string) =>
+  invoke<void>('window_show_settings', { section });
 
 /** The prefs window in onboarding mode — the sidebar's "Re-run setup". */
 export const windowShowOnboarding = () =>

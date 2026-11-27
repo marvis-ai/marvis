@@ -103,6 +103,7 @@ const Prefs = () => {
     setStatus,
     setConfig,
     setSelected,
+    setAgents,
   };
 
   return (

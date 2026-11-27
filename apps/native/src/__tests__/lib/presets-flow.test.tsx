@@ -68,6 +68,7 @@ const Settings = () => {
         agents: [],
         setStatus: () => {},
         setSelected: () => {},
+        setAgents: () => {},
       }}
     />
   );

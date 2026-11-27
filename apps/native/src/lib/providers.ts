@@ -103,6 +103,8 @@ export const PROVIDERS: ProviderDef[] = [
     keyPlaceholder: '',
     keyOptional: true,
     cli: true,
+    // Short names always resolve to the family's latest (docs.devin.ai/cli/models)
+    suggestedModels: ['swe', 'opus', 'sonnet', 'codex', 'gemini'],
   },
   {
     id: 'pi',

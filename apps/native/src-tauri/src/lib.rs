@@ -223,6 +223,7 @@ pub fn run() {
                 sherpa_models,
                 voice_enroll: voiceprint::VoiceEnroll::new(),
                 agents_status: Mutex::new(Default::default()),
+                model_lists: Mutex::new(Default::default()),
             });
             // Warm the agents_status cache — probing each cli binary
             // takes seconds, so prefs should never wait on a cold probe.

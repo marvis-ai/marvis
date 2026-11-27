@@ -447,14 +447,73 @@ pub(crate) fn provider_set_effort(
 }
 
 /// Static per-provider lists (spec); Ollama resolves `GET /api/tags`,
+/// `model_list_available` results keyed by provider. The cli fetches
+/// (`devin models list`, `opencode models`) spawn binaries and return
+/// hundreds of rows — seconds the picker shouldn't pay on every open.
+/// `in_flight` dedupes the background refresh.
+#[derive(Default)]
+pub(crate) struct ModelListsCache {
+    pub(crate) lists: std::collections::HashMap<String, Vec<String>>,
+    pub(crate) in_flight: std::collections::HashSet<String>,
+}
+
 /// a compatible endpoint resolves `GET {base}/models` with its stored key
 /// (if any), and OpenRouter resolves `GET {OPENROUTER_BASE_URL}/models`
 /// the same way — falling back to the curated static list when the fetch
 /// comes back empty (offline, or a keyed listing with no key stored yet).
 /// Unknown providers and fetch errors → empty list.
+/// A cached list answers instantly; a deduped background refresh keeps
+/// it fresh for the next open.
 #[tauri::command]
 pub(crate) async fn model_list_available(app: AppHandle, provider: String) -> Vec<String> {
-    match ProviderKind::from_str(&provider) {
+    let cached = {
+        let st = app.state::<AppState>();
+        let guard = st.model_lists.lock();
+        guard.lists.get(&provider).cloned()
+    };
+    if let Some(list) = cached {
+        spawn_model_list_refresh(&app, &provider);
+        return list;
+    }
+    let list = fetch_model_list(&app, &provider).await;
+    if !list.is_empty() {
+        app.state::<AppState>()
+            .model_lists
+            .lock()
+            .lists
+            .insert(provider, list.clone());
+    }
+    list
+}
+
+/// Deduped background refresh — re-fetches `provider`'s list into the
+/// cache. Fire-and-forget; a dead webview must never stall it. Called
+/// after cached answers and by the agents rescan so a reopened picker
+/// sees fresh rows.
+pub(crate) fn spawn_model_list_refresh(app: &AppHandle, provider: &str) {
+    {
+        let st = app.state::<AppState>();
+        let mut c = st.model_lists.lock();
+        if !c.in_flight.insert(provider.to_string()) {
+            return;
+        }
+    }
+    let app = app.clone();
+    let provider = provider.to_string();
+    tauri::async_runtime::spawn(async move {
+        let list = fetch_model_list(&app, &provider).await;
+        let st = app.state::<AppState>();
+        let mut c = st.model_lists.lock();
+        if !list.is_empty() {
+            c.lists.insert(provider.clone(), list);
+        }
+        c.in_flight.remove(&provider);
+    });
+}
+
+/// The live fetch behind `model_list_available` — uncached.
+async fn fetch_model_list(app: &AppHandle, provider: &str) -> Vec<String> {
+    match ProviderKind::from_str(provider) {
         Some(ProviderKind::Ollama) => ollama_models().await,
         Some(ProviderKind::Compatible) => {
             let state = app.state::<AppState>();

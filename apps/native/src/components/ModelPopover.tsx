@@ -138,6 +138,13 @@ export const ModelPopover = ({
     rememberedModel && !models.includes(rememberedModel)
       ? [rememberedModel, ...models]
       : models;
+  // Live filter — the free-text input doubles as it for cli defs; llm
+  // defs get a dedicated filter field. Needed at devin's ~750 rows.
+  const [q, setQ] = useState('');
+  const ql = q.trim().toLowerCase();
+  const filtered = ql
+    ? options.filter((m) => m.toLowerCase().includes(ql))
+    : options;
   const hasEffort = !!def.effortOptions?.length || !!def.effortFree;
   // `''` commits too — it's the free-text path back to the provider
   // default, same as the select's `''` option.
@@ -160,17 +167,41 @@ export const ModelPopover = ({
             visibility: pos ? 'visible' : 'hidden',
           }}>
           <p className={LBL}>Model</p>
+          {(def.cli || options.length > 0) && (
+            <Input
+              className={cn(FIELD, 'mt-1')}
+              list={def.cli ? `mp-${def.id}` : undefined}
+              value={def.cli ? modelText : q}
+              onChange={(e) => {
+                if (def.cli) setModelText(e.target.value);
+                setQ(e.target.value);
+              }}
+              onBlur={() => def.cli && commitModel(modelText)}
+              onKeyDown={(e) =>
+                def.cli && e.key === 'Enter' && commitModel(modelText)
+              }
+              placeholder={
+                options.length > 0
+                  ? def.cli
+                    ? 'Filter or type a model id…'
+                    : 'Filter models…'
+                  : 'model — blank uses the CLI’s default'
+              }
+              autoComplete='off'
+              aria-label={`${def.label} model`}
+            />
+          )}
           {options.length > 0 && (
             <div
               role='listbox'
               aria-label={`${def.label} model`}
-              className='mt-1 max-h-44 overflow-y-auto rounded-lg border border-border bg-input-well py-0.5'>
+              className='mt-1 max-h-56 overflow-y-auto rounded-lg border border-border bg-input-well py-0.5'>
               <Opt
                 label={def.cli ? 'CLI default' : 'Default'}
                 selected={rememberedModel === ''}
                 onPick={() => onModel('')}
               />
-              {options.map((m) => (
+              {filtered.map((m) => (
                 <Opt
                   key={m}
                   label={m}
@@ -178,27 +209,19 @@ export const ModelPopover = ({
                   onPick={() => onModel(m)}
                 />
               ))}
+              {filtered.length === 0 && (
+                <p className='px-2 py-1.5 text-[11px] text-muted-foreground'>
+                  No matches
+                </p>
+              )}
             </div>
           )}
           {def.cli && (
-            <>
-              <Input
-                className={cn(FIELD, 'mt-1')}
-                list={`mp-${def.id}`}
-                value={modelText}
-                onChange={(e) => setModelText(e.target.value)}
-                onBlur={() => commitModel(modelText)}
-                onKeyDown={(e) => e.key === 'Enter' && commitModel(modelText)}
-                placeholder='model — blank uses the CLI’s default'
-                autoComplete='off'
-                aria-label={`${def.label} model`}
-              />
-              <datalist id={`mp-${def.id}`}>
-                {(def.suggestedModels ?? []).map((m) => (
-                  <option key={m} value={m} />
-                ))}
-              </datalist>
-            </>
+            <datalist id={`mp-${def.id}`}>
+              {(def.suggestedModels ?? []).map((m) => (
+                <option key={m} value={m} />
+              ))}
+            </datalist>
           )}
 
           {hasEffort && (

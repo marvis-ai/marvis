@@ -80,6 +80,13 @@ pub(crate) fn spawn_agents_refresh(app: &AppHandle) {
             c.in_flight = false;
         }
         let _ = app.emit("agents:status", &rows);
+        // Same round refreshes the cached model lists — a rescan should
+        // re-list the cli pickers too (devin's list is ~750 rows).
+        for row in &rows {
+            if row.installed {
+                spawn_model_list_refresh(&app, &row.id);
+            }
+        }
     });
 }
 

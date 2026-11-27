@@ -91,6 +91,16 @@ const DEVIN_SPEC: AgentSpec = AgentSpec {
     auth_hint: "run `devin auth login` to sign in",
     effort: EffortKind::None,
 };
+const PI_SPEC: AgentSpec = AgentSpec {
+    bin: "pi",
+    probe_args: &["--version"],
+    prompt_via: PromptVia::Stdin,
+    auth_hint: "run `pi` once to sign in",
+    // Verify at impl: pi's thinking levels per pi-mono docs
+    // (off/minimal/low/medium/high/xhigh); the binary is not on the
+    // dev machine — confirm against a real install.
+    effort: EffortKind::Options(&["off", "minimal", "low", "medium", "high", "xhigh"]),
+};
 
 /// The spec for a cli `ProviderKind`, `None` for API providers.
 pub fn spec_for(kind: ProviderKind) -> Option<&'static AgentSpec> {
@@ -100,6 +110,7 @@ pub fn spec_for(kind: ProviderKind) -> Option<&'static AgentSpec> {
         ProviderKind::Opencode => Some(&OPENCODE_SPEC),
         ProviderKind::GeminiCli => Some(&GEMINI_SPEC),
         ProviderKind::Devin => Some(&DEVIN_SPEC),
+        ProviderKind::Pi => Some(&PI_SPEC),
         _ => None,
     }
 }
@@ -313,6 +324,19 @@ impl AgentProvider {
                 }
                 if !model.is_empty() {
                     args.extend(["--model".into(), model.into()]);
+                }
+            }
+            "pi" => {
+                // `--mode json` streams JSONL events; `--print` keeps it
+                // headless. Verify at impl: pi is not on the dev box —
+                // if the real schema differs, the spec-documented
+                // fallback is `pi -p` + DevinParser.
+                args.extend(["--print".into(), "--mode".into(), "json".into()]);
+                if !model.is_empty() {
+                    args.extend(["--model".into(), model.into()]);
+                }
+                if !effort.is_empty() {
+                    args.extend(["--thinking".into(), effort.into()]);
                 }
             }
             _ => {}
@@ -537,6 +561,7 @@ fn parser_for_spec(spec: &AgentSpec) -> Box<dyn AgentParser> {
         "codex" => Box::new(CodexParser),
         "opencode" => Box::new(OpencodeParser::default()),
         "gemini" => Box::new(GeminiParser::default()),
+        "pi" => Box::new(PiParser::default()),
         _ => Box::new(DevinParser), // devin + test fakes: plain text
     }
 }
@@ -810,6 +835,85 @@ impl AgentParser for GeminiParser {
                     output: v["stats"]["output_tokens"].as_u64(),
                 })])
             }
+            _ => Ok(vec![]),
+        }
+    }
+}
+
+/// `pi --print --mode json` (pi-mono): `message_update` wraps
+/// `assistantMessageEvent` sub-events — `text_delta` streams the reply;
+/// `message_end` carries the final assistant message (+ `usage`) and is
+/// the text fallback when no deltas streamed (same `emitted` gate as
+/// claude/gemini). `error` events abort the stream.
+/// Schema from pi-mono docs — VERIFY against a real install.
+#[derive(Default)]
+pub(crate) struct PiParser {
+    emitted: bool,
+}
+
+impl AgentParser for PiParser {
+    fn line(&mut self, line: &str) -> Result<Vec<ParsedLine>, LlmError> {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            return Ok(vec![]);
+        };
+        match v["type"].as_str() {
+            Some("message_update") => {
+                let ev = &v["assistantMessageEvent"];
+                if ev["type"].as_str() != Some("text_delta") {
+                    return Ok(vec![]);
+                }
+                let d = ev["delta"].as_str().unwrap_or_default();
+                if d.is_empty() {
+                    return Ok(vec![]);
+                }
+                self.emitted = true;
+                Ok(vec![ParsedLine {
+                    token: Some(d.to_string()),
+                    usage: None,
+                }])
+            }
+            Some("message_end") => {
+                let msg = &v["message"];
+                if msg["role"].as_str() != Some("assistant") {
+                    return Ok(vec![]);
+                }
+                let usage = TokenUsage {
+                    input: msg["usage"]["input"]
+                        .as_u64()
+                        .or_else(|| msg["usage"]["input_tokens"].as_u64()),
+                    output: msg["usage"]["output"]
+                        .as_u64()
+                        .or_else(|| msg["usage"]["output_tokens"].as_u64()),
+                };
+                let mut out = Vec::new();
+                if !self.emitted {
+                    let text: String = msg["content"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|p| p["type"].as_str() == Some("text"))
+                        .filter_map(|p| p["text"].as_str())
+                        .collect();
+                    if !text.is_empty() {
+                        self.emitted = true;
+                        out.push(ParsedLine {
+                            token: Some(text),
+                            usage: None,
+                        });
+                    }
+                }
+                if !usage.is_empty() {
+                    out.push(ParsedLine::usage(usage));
+                }
+                Ok(out)
+            }
+            Some("error") => Err(LlmError::Cli(
+                v["error"]["message"]
+                    .as_str()
+                    .or_else(|| v["message"].as_str())
+                    .unwrap_or("pi error")
+                    .to_string(),
+            )),
             _ => Ok(vec![]),
         }
     }
@@ -1227,6 +1331,13 @@ mod tests {
         };
         assert!(!p.argv(None).iter().any(|a| a.contains('#')));
 
+        // pi renders effort as --thinking.
+        let p = AgentProvider {
+            effort: "high".into(),
+            ..AgentProvider::for_test(&PI_SPEC, "/bin/cat".into())
+        };
+        assert!(p.argv(None).windows(2).any(|w| w == ["--thinking", "high"]));
+
         // EffortKind::None specs never emit effort args.
         for spec in [&GEMINI_SPEC, &DEVIN_SPEC] {
             let p = AgentProvider {
@@ -1251,8 +1362,51 @@ mod tests {
         assert!(effort_check(ProviderKind::ClaudeCode, "banana").is_err());
         assert!(effort_check(ProviderKind::Codex, "minimal").is_ok());
         assert!(effort_check(ProviderKind::Opencode, "anyvariant").is_ok());
+        assert!(effort_check(ProviderKind::Pi, "off").is_ok());
         assert!(effort_check(ProviderKind::GeminiCli, "high").is_ok());
         assert!(effort_check(ProviderKind::OpenAi, "high").is_ok());
         assert!(effort_check(ProviderKind::ClaudeCode, "").is_ok());
+    }
+
+    #[test]
+    fn pi_parser_streams_deltas_then_usage() {
+        let mut p = PiParser::default();
+        assert_eq!(
+            p.line(r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Hi"}}"#)
+                .unwrap()[0]
+                .token
+                .as_deref(),
+            Some("Hi")
+        );
+        // message_end emits usage but no text (deltas already streamed).
+        let out = p
+            .line(r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Hi there"}],"usage":{"input":9,"output":4}}}"#)
+            .unwrap();
+        assert!(out.iter().all(|l| l.token.is_none()));
+        assert_eq!(
+            out[0].usage,
+            Some(TokenUsage {
+                input: Some(9),
+                output: Some(4)
+            })
+        );
+    }
+
+    #[test]
+    fn pi_parser_message_end_is_the_no_delta_fallback() {
+        let mut p = PiParser::default();
+        let out = p
+            .line(r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Hi"}]}}"#)
+            .unwrap();
+        assert_eq!(out[0].token.as_deref(), Some("Hi"));
+    }
+
+    #[test]
+    fn pi_parser_error_event_aborts() {
+        let mut p = PiParser::default();
+        assert!(matches!(
+            p.line(r#"{"type":"error","error":{"message":"boom"}}"#),
+            Err(LlmError::Cli(_))
+        ));
     }
 }

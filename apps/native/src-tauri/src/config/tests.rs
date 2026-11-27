@@ -202,7 +202,8 @@ fn save_then_load_roundtrips() {
             "codex",
             "opencode",
             "gemini-cli",
-            "devin"
+            "devin",
+            "pi"
         ]
     );
     assert_eq!(back.providers.disabled, vec!["gemini"]);
@@ -256,7 +257,8 @@ fn normalize_drops_unknown_ids_and_dedupes() {
             "codex",
             "opencode",
             "gemini-cli",
-            "devin"
+            "devin",
+            "pi"
         ]
     );
     assert_eq!(cfg.providers.disabled, vec!["ollama"]);

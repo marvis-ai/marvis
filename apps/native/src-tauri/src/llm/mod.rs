@@ -67,12 +67,13 @@ pub enum ProviderKind {
     Opencode,
     GeminiCli,
     Devin,
+    Pi,
 }
 
 impl ProviderKind {
     /// Every provider in catalog order — the default `providers.order`
     /// and the normalization source for missing/unknown entries.
-    pub const ALL: [ProviderKind; 11] = [
+    pub const ALL: [ProviderKind; 12] = [
         ProviderKind::OpenAi,
         ProviderKind::Anthropic,
         ProviderKind::Gemini,
@@ -84,13 +85,14 @@ impl ProviderKind {
         ProviderKind::Opencode,
         ProviderKind::GeminiCli,
         ProviderKind::Devin,
+        ProviderKind::Pi,
     ];
 
     /// Parse a provider id — exactly `"openai"`, `"anthropic"`, `"gemini"`,
     /// `"openrouter"`, `"ollama"`, `"compatible"`, or a cli agent id
-    /// (`"claude-code"`, `"codex"`, `"opencode"`, `"gemini-cli"`, `"devin"`)
-    /// (case-insensitive). Dropped providers (`"openai-glass"`, `"portkey"`)
-    /// and anything else are rejected.
+    /// (`"claude-code"`, `"codex"`, `"opencode"`, `"gemini-cli"`, `"devin"`,
+    /// `"pi"`) (case-insensitive). Dropped providers (`"openai-glass"`,
+    /// `"portkey"`) and anything else are rejected.
     pub fn from_str(s: &str) -> Option<Self> {
         match s.to_ascii_lowercase().as_str() {
             "openai" => Some(Self::OpenAi),
@@ -104,6 +106,7 @@ impl ProviderKind {
             "opencode" => Some(Self::Opencode),
             "gemini-cli" => Some(Self::GeminiCli),
             "devin" => Some(Self::Devin),
+            "pi" => Some(Self::Pi),
             _ => None,
         }
     }
@@ -122,6 +125,7 @@ impl ProviderKind {
             Self::Opencode => "opencode",
             Self::GeminiCli => "gemini-cli",
             Self::Devin => "devin",
+            Self::Pi => "pi",
         }
     }
 
@@ -139,7 +143,12 @@ impl ProviderKind {
     pub fn is_cli(&self) -> bool {
         matches!(
             self,
-            Self::ClaudeCode | Self::Codex | Self::Opencode | Self::GeminiCli | Self::Devin
+            Self::ClaudeCode
+                | Self::Codex
+                | Self::Opencode
+                | Self::GeminiCli
+                | Self::Devin
+                | Self::Pi
         )
     }
 
@@ -429,7 +438,8 @@ pub fn make_provider(
         | ProviderKind::Codex
         | ProviderKind::Opencode
         | ProviderKind::GeminiCli
-        | ProviderKind::Devin => Box::new(CliStub),
+        | ProviderKind::Devin
+        | ProviderKind::Pi => Box::new(CliStub),
     }
 }
 
@@ -457,7 +467,8 @@ pub(crate) fn static_models(kind: ProviderKind) -> &'static [&'static str] {
         | ProviderKind::Codex
         | ProviderKind::Opencode
         | ProviderKind::GeminiCli
-        | ProviderKind::Devin => &[],
+        | ProviderKind::Devin
+        | ProviderKind::Pi => &[],
     }
 }
 
@@ -1145,6 +1156,7 @@ mod tests {
             (ProviderKind::Opencode, "opencode"),
             (ProviderKind::GeminiCli, "gemini-cli"),
             (ProviderKind::Devin, "devin"),
+            (ProviderKind::Pi, "pi"),
         ] {
             assert_eq!(kind.as_str(), id);
             assert_eq!(ProviderKind::from_str(id), Some(kind));
@@ -1159,6 +1171,7 @@ mod tests {
             ProviderKind::Opencode,
             ProviderKind::GeminiCli,
             ProviderKind::Devin,
+            ProviderKind::Pi,
         ] {
             assert!(kind.key_optional(), "{kind:?}");
             assert!(kind.model_optional(), "{kind:?}");
@@ -1192,6 +1205,7 @@ mod tests {
                 "opencode",
                 "gemini-cli",
                 "devin",
+                "pi",
             ]
         );
     }

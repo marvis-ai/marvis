@@ -120,7 +120,7 @@ export const MemoryTab = ({ data }: { data: PrefsData }) => {
     let stale = false;
     modelListAvailable(provider)
       .then((list) => {
-        if (!stale) setModels(list);
+        if (!stale) setModels(list.flatMap((g) => g.models));
       })
       .catch(() => {
         if (!stale) setModels([]);

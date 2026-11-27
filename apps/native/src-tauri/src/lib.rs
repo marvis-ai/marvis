@@ -376,6 +376,7 @@ pub fn run() {
             save_text_file,
             config_get,
             config_set,
+            log_js,
             surface_material,
             quit_application,
         ])

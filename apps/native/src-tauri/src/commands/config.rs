@@ -245,3 +245,12 @@ pub(crate) fn config_set(
     refresh_tray_menu(&app);
     Ok(updated)
 }
+
+/// Webview diagnostics — `console.log` stays inside the webview's
+/// devtools, so components that need runtime visibility (the
+/// model-picker chain) forward lines here and they land in the app's
+/// own log. Free-form text; never carries secrets.
+#[tauri::command]
+pub(crate) fn log_js(msg: String) {
+    log::info!("[webview] {msg}");
+}

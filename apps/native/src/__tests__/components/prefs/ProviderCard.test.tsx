@@ -22,7 +22,9 @@ mock.module('@tauri-apps/api/core', () => ({
   convertFileSrc: (path: string) => path,
   invoke: (command: string, args?: Record<string, unknown>) => {
     if (command === 'model_list_available')
-      return Promise.resolve(['devin-1', 'devin-mini']);
+      return Promise.resolve([
+        { label: '', models: ['devin-1', 'devin-mini'] },
+      ]);
     if (command === 'model_set_selected') {
       calls.push([
         'model_set_selected',

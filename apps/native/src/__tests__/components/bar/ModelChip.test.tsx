@@ -20,9 +20,9 @@ const { createRoot } = await import('react-dom/client');
 // through `window_show_settings`. Anything else reaching the bridge is
 // a contract break.
 const calls: unknown[][] = [];
-const lists: Record<string, string[]> = {
-  devin: ['devin-1', 'devin-mini'],
-  openai: ['gpt-4o', 'gpt-4o-mini'],
+const lists: Record<string, { label: string; models: string[] }[]> = {
+  devin: [{ label: '', models: ['devin-1', 'devin-mini'] }],
+  openai: [{ label: '', models: ['gpt-4o', 'gpt-4o-mini'] }],
 };
 mock.module('@tauri-apps/api/core', () => ({
   convertFileSrc: (path: string) => path,

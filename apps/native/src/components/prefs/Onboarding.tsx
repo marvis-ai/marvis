@@ -443,7 +443,9 @@ const ByokStep = ({
       // The promoted provider is almost certainly the chain head now —
       // resolve it so `data.selected` agrees before the Done step.
       data.setSelected(await modelGetSelected());
-      const list = await modelListAvailable(prov).catch(() => [] as string[]);
+      const list = await modelListAvailable(prov)
+        .then((gs) => gs.flatMap((g) => g.models))
+        .catch(() => [] as string[]);
       setModelList(list);
       setModel((m) => m || list[0] || '');
       setPhase('saved');

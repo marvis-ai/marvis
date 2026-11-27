@@ -19,7 +19,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CheckIcon, Input } from '@marvis/ui';
-import { modelListAvailable } from '@/lib/commands';
+import { logJs, modelListAvailable } from '@/lib/commands';
+import type { ModelGroup } from '@/lib/commands';
 import type { ProviderDef } from '@/lib/providers';
 import { FIELD, LBL, NUM, PROV_NOTE, cn } from '@/lib/classes';
 
@@ -69,8 +70,8 @@ export const ModelPopover = ({
   onOpenSettings: () => void;
   onClose: () => void;
 }) => {
-  const [models, setModels] = useState<string[]>([]);
-  const [modelText, setModelText] = useState(rememberedModel);
+  const [groups, setGroups] = useState<ModelGroup[]>([]);
+  const [q, setQ] = useState('');
   const [pos, setPos] = useState<{ top: number; left: number } | null>(
     null,
   );
@@ -79,20 +80,31 @@ export const ModelPopover = ({
 
   useEffect(() => {
     void modelListAvailable(def.id)
-      .then(setModels)
-      .catch(() => setModels([]));
+      .then((list) => {
+        logJs(`[model-pick] mount+list ${def.id}: ${list.length} groups`);
+        setGroups(list);
+      })
+      .catch((e) => {
+        logJs(`[model-pick] list FAILED ${def.id}: ${String(e)}`);
+        setGroups([]);
+      });
+    return () => logJs(`[model-pick] unmount ${def.id}`);
   }, [def.id]);
 
-  // Outside-click + Escape close.
+  // Outside-press + Escape close. `mousedown`, not `click`: the pill's
+  // click that mounts this popover keeps bubbling to `document`, and a
+  // `click` listener registered during that same dispatch sees the
+  // opening gesture as an outside click and closes instantly — the
+  // `mousedown` for that gesture already fired before we exist.
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) onClose();
     };
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    document.addEventListener('click', onDown);
+    document.addEventListener('mousedown', onDown);
     document.addEventListener('keydown', onKey);
     return () => {
-      document.removeEventListener('click', onDown);
+      document.removeEventListener('mousedown', onDown);
       document.removeEventListener('keydown', onKey);
     };
   }, [onClose]);
@@ -124,7 +136,18 @@ export const ModelPopover = ({
       ),
     });
   };
-  useLayoutEffect(place, [placement, models.length]);
+  // Re-place when the list or the filter changes the popover's height —
+  // a flipped-up box anchors by its bottom edge, so a shrinking list
+  // must pull it back down or it detaches from the trigger.
+  useLayoutEffect(place, [placement, groups, q]);
+  useEffect(() => {
+    const a = anchorRef.current?.parentElement?.getBoundingClientRect();
+    logJs(
+      `[model-pick] pos ${JSON.stringify(pos)} anchor=${
+        a ? `${Math.round(a.top)},${Math.round(a.bottom)}` : 'none'
+      } viewport=${window.innerWidth}x${window.innerHeight} el=${ref.current ? `${ref.current.offsetWidth}x${ref.current.offsetHeight}` : 'none'}`,
+    );
+  }, [pos]);
   useEffect(() => {
     window.addEventListener('scroll', place, true);
     window.addEventListener('resize', place);
@@ -134,21 +157,23 @@ export const ModelPopover = ({
     };
   });
 
-  const options =
-    rememberedModel && !models.includes(rememberedModel)
-      ? [rememberedModel, ...models]
-      : models;
-  // Live filter — the free-text input doubles as it for cli defs; llm
-  // defs get a dedicated filter field. Needed at devin's ~750 rows.
-  const [q, setQ] = useState('');
+  const all = groups.flatMap((g) => g.models);
+  // Live filter — typing narrows every group at once; needed at devin's
+  // ~750 rows. The input is search-only: a typed id commits on Enter,
+  // never on blur — search text must not become the selection.
   const ql = q.trim().toLowerCase();
-  const filtered = ql
-    ? options.filter((m) => m.toLowerCase().includes(ql))
-    : options;
+  const match = (m: string) => !ql || m.toLowerCase().includes(ql);
+  const filteredGroups = groups
+    .map((g) => ({ ...g, models: g.models.filter(match) }))
+    .filter((g) => g.models.length > 0);
+  // A remembered pick missing from the live list stays pinned above the
+  // groups so the selection never looks lost.
+  const rememberedMissing =
+    rememberedModel !== '' && !all.includes(rememberedModel);
+  const hasList = all.length > 0 || rememberedMissing;
+  const noMatch =
+    ql !== '' && filteredGroups.length === 0 && !match(rememberedModel);
   const hasEffort = !!def.effortOptions?.length || !!def.effortFree;
-  // `''` commits too — it's the free-text path back to the provider
-  // default, same as the select's `''` option.
-  const commitModel = (v: string) => onModel(v.trim());
 
   return (
     <>
@@ -167,21 +192,17 @@ export const ModelPopover = ({
             visibility: pos ? 'visible' : 'hidden',
           }}>
           <p className={LBL}>Model</p>
-          {(def.cli || options.length > 0) && (
+          {(def.cli || all.length > 0) && (
             <Input
-              className={cn(FIELD, 'mt-1')}
+              className={cn(FIELD, 'mt-1 focus:shadow-none')}
               list={def.cli ? `mp-${def.id}` : undefined}
-              value={def.cli ? modelText : q}
-              onChange={(e) => {
-                if (def.cli) setModelText(e.target.value);
-                setQ(e.target.value);
-              }}
-              onBlur={() => def.cli && commitModel(modelText)}
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
               onKeyDown={(e) =>
-                def.cli && e.key === 'Enter' && commitModel(modelText)
+                def.cli && e.key === 'Enter' && onModel(q.trim())
               }
               placeholder={
-                options.length > 0
+                all.length > 0
                   ? def.cli
                     ? 'Filter or type a model id…'
                     : 'Filter models…'
@@ -191,7 +212,7 @@ export const ModelPopover = ({
               aria-label={`${def.label} model`}
             />
           )}
-          {options.length > 0 && (
+          {hasList && (
             <div
               role='listbox'
               aria-label={`${def.label} model`}
@@ -201,15 +222,39 @@ export const ModelPopover = ({
                 selected={rememberedModel === ''}
                 onPick={() => onModel('')}
               />
-              {filtered.map((m) => (
+              {rememberedMissing && match(rememberedModel) && (
                 <Opt
-                  key={m}
-                  label={m}
-                  selected={rememberedModel === m}
-                  onPick={() => onModel(m)}
+                  label={rememberedModel}
+                  selected
+                  onPick={() => onModel(rememberedModel)}
                 />
+              )}
+              {filteredGroups.map((g, gi) => (
+                <div
+                  key={g.label || `flat-${gi}`}
+                  role='group'
+                  aria-label={g.label || undefined}>
+                  {g.label !== '' && (
+                    <p className='sticky top-0 bg-input-well px-2 pt-1.5 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground'>
+                      {g.label}
+                    </p>
+                  )}
+                  {g.models.map((m) => (
+                    <Opt
+                      key={m}
+                      label={m}
+                      selected={rememberedModel === m}
+                      onPick={() => {
+                        logJs(
+                          `[model-pick] pick ${def.id}: ${JSON.stringify(m)}`,
+                        );
+                        onModel(m);
+                      }}
+                    />
+                  ))}
+                </div>
               ))}
-              {filtered.length === 0 && (
+              {noMatch && (
                 <p className='px-2 py-1.5 text-[11px] text-muted-foreground'>
                   No matches
                 </p>
@@ -269,7 +314,7 @@ export const ModelPopover = ({
           )}
 
           <div className='mt-2.5 flex items-center justify-between'>
-            {def.cli && models.length > 0 ? (
+            {def.cli && all.length > 0 ? (
               <span className={cn(NUM, 'text-[10px] text-muted-foreground')}>
                 Synced from CLI
               </span>

@@ -36,6 +36,7 @@ import {
   configSet,
   keystoreRemoveKey,
   keystoreSetKey,
+  logJs,
   modelGetSelected,
   modelListAvailable,
   modelSetSelected,
@@ -184,7 +185,9 @@ export const ProviderCard = ({
 
   const refreshModels = async () => {
     try {
-      setModels(await modelListAvailable(def.id));
+      // The card's datalist/select take the flat list — groups only
+      // matter to the popover's sectioned render.
+      setModels((await modelListAvailable(def.id)).flatMap((g) => g.models));
     } catch {
       setModels([]);
     }
@@ -592,7 +595,15 @@ export const ProviderCard = ({
                   rememberedEffort={config?.providers.efforts?.[def.id] ?? ''}
                   placement='down'
                   onModel={(v) => {
-                    void modelSetSelected(def.id, v).then(data.setSelected);
+                    logJs(`[model-pick] set ${def.id} ${JSON.stringify(v)}`);
+                    void modelSetSelected(def.id, v)
+                      .then((sel) => {
+                        logJs(`[model-pick] resolved ${JSON.stringify(sel)}`);
+                        data.setSelected(sel);
+                      })
+                      .catch((e) =>
+                        logJs(`[model-pick] set FAILED ${String(e)}`),
+                      );
                     setModelOpen(false);
                   }}
                   onEffort={(v) => {

@@ -580,48 +580,89 @@ pub fn make_agent_provider(
     )))
 }
 
-/// `devin models list --format json` → model ids for the Settings
-/// datalist. Any failure → empty (the every-failure-is-[] contract
-/// `model_list_available` already keeps for Ollama/compatible).
-pub async fn devin_models(bin: &Path, workdir: &str) -> Vec<String> {
+/// One section of a cli model listing — devin's `families` group their
+/// variants under a `family_label`; every flat listing reports a single
+/// `label: ""` group so the popover renders one shape for all providers.
+#[derive(Clone, serde::Serialize)]
+pub(crate) struct ModelGroup {
+    pub label: String,
+    pub models: Vec<String>,
+}
+
+/// `devin models list --format json` → family-grouped model ids for the
+/// Settings listbox. Any failure → empty (the every-failure-is-[]
+/// contract `model_list_available` already keeps for Ollama/compatible).
+pub async fn devin_models(bin: &Path, workdir: &str) -> Vec<ModelGroup> {
     let fut = tokio::process::Command::new(bin)
         .args(["models", "list", "--format", "json"])
         .current_dir(workdir)
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
         .kill_on_drop(true)
         .output();
     let Ok(Ok(o)) = tokio::time::timeout(VALIDATE_TIMEOUT, fut).await else {
+        log::warn!("devin models list: timed out or spawn failed (bin {bin:?}, cwd {workdir})");
         return Vec::new();
     };
     if !o.status.success() {
+        log::warn!(
+            "devin models list: exit {:?} — {}",
+            o.status.code(),
+            String::from_utf8_lossy(&o.stderr).trim()
+        );
         return Vec::new();
     }
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(&o.stdout) else {
+        log::warn!("devin models list: unparsable json ({} bytes)", o.stdout.len());
         return Vec::new();
     };
-    parse_devin_models(&v)
+    let groups = parse_devin_groups(&v);
+    log::info!(
+        "devin models list: {} groups, {} rows",
+        groups.len(),
+        groups.iter().map(|g| g.models.len()).sum::<usize>()
+    );
+    groups
 }
 
-/// `models list --format json` → model ids. Observed shape (devin
-/// 3000.x): `{"families":[{"variants":[{"model_uid":"swe-2-1",…}]}]}` —
-/// flatten every family's variants. Older/alternate shapes: a bare
-/// array or `{"models":[…]}` of id/name entries.
-fn parse_devin_models(v: &Value) -> Vec<String> {
+/// `models list --format json` → family groups. Observed shape (devin
+/// 3000.x): `{"families":[{"family_label","slug","aliases":[…],
+/// "variants":[{"model_uid":"swe-2-1",…}]}]}` — each family's aliases
+/// (short names like `swe`/`opus`, always-latest ids devin accepts for
+/// `--model`) lead its variant list. Older/alternate shapes: a bare
+/// array or `{"models":[…]}` of id/name entries → one unlabeled group.
+fn parse_devin_groups(v: &Value) -> Vec<ModelGroup> {
     if let Some(families) = v["families"].as_array() {
         return families
             .iter()
-            .flat_map(|f| f["variants"].as_array().into_iter().flatten())
-            .filter_map(|m| {
-                m["model_uid"]
+            .map(|f| {
+                let label = f["family_label"]
                     .as_str()
-                    .or_else(|| m["id"].as_str())
-                    .or_else(|| m["name"].as_str())
-                    .map(String::from)
+                    .or_else(|| f["slug"].as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let mut models: Vec<String> = f["aliases"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|a| a.as_str().map(String::from))
+                    .collect();
+                models.extend(f["variants"].as_array().into_iter().flatten().filter_map(
+                    |m| {
+                        m["model_uid"]
+                            .as_str()
+                            .or_else(|| m["id"].as_str())
+                            .or_else(|| m["name"].as_str())
+                            .map(String::from)
+                    },
+                ));
+                ModelGroup { label, models }
             })
+            .filter(|g| !g.models.is_empty())
             .collect();
     }
-    v.as_array()
+    let models: Vec<String> = v
+        .as_array()
         .or_else(|| v["models"].as_array())
         .map(|arr| {
             arr.iter()
@@ -630,7 +671,15 @@ fn parse_devin_models(v: &Value) -> Vec<String> {
                 })
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if models.is_empty() {
+        Vec::new()
+    } else {
+        vec![ModelGroup {
+            label: String::new(),
+            models,
+        }]
+    }
 }
 
 /// `opencode models` → plain `provider/model` lines (confirmed against
@@ -1186,17 +1235,22 @@ mod tests {
             ]}"#,
         )
         .unwrap();
-        assert_eq!(
-            parse_devin_models(&v),
-            ["adaptive", "swe-2-1-medium", "swe-2-1"]
-        );
-        // Legacy shapes still parse.
+        let groups = parse_devin_groups(&v);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].label, "Adaptive");
+        assert_eq!(groups[0].models, ["adaptive"]);
+        assert_eq!(groups[1].label, "SWE-2.1");
+        assert_eq!(groups[1].models, ["swe-2-1-medium", "swe-2-1"]);
+        // Legacy shapes still parse — as one unlabeled group.
         let legacy: Value =
             serde_json::from_str(r#"{"models":[{"id":"m1"},{"name":"m2"}]}"#).unwrap();
-        assert_eq!(parse_devin_models(&legacy), ["m1", "m2"]);
+        let legacy_groups = parse_devin_groups(&legacy);
+        assert_eq!(legacy_groups.len(), 1);
+        assert_eq!(legacy_groups[0].label, "");
+        assert_eq!(legacy_groups[0].models, ["m1", "m2"]);
         let bare: Value = serde_json::from_str(r#"[{"id":"x"}]"#).unwrap();
-        assert_eq!(parse_devin_models(&bare), ["x"]);
-        assert!(parse_devin_models(&serde_json::json!({"nope": 1})).is_empty());
+        assert_eq!(parse_devin_groups(&bare)[0].models, ["x"]);
+        assert!(parse_devin_groups(&serde_json::json!({"nope": 1})).is_empty());
     }
 
     #[cfg(unix)]

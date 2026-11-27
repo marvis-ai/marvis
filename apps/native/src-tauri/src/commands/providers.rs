@@ -352,16 +352,24 @@ pub(crate) fn model_set_selected(
     if ProviderKind::from_str(&provider).is_none() {
         return Err(format!("unknown provider {provider:?}"));
     }
+    log::info!("model_set_selected <- provider={provider} model={model:?}");
     let state = app.state::<AppState>();
     let (updated, resolved) = {
         let mut cfg = state.config.lock();
-        cfg.providers.models.insert(provider, model);
-        config::save(&cfg).map_err(|e| e.to_string())?;
+        cfg.providers.models.insert(provider.clone(), model);
+        if let Err(e) = config::save(&cfg) {
+            log::warn!("model_set_selected: save failed: {e}");
+            return Err(e.to_string());
+        }
         let ks = state.keystore.lock();
         let resolved = provider_candidates(&cfg, &ks).into_iter().next();
         (cfg.clone(), resolved)
     };
     let _ = app.emit("config:changed", &updated);
+    log::info!(
+        "model_set_selected -> resolved head: {:?}",
+        resolved.as_ref().map(|c| format!("{} model={:?}", c.id, c.model))
+    );
     Ok(match resolved {
         Some(c) => json!({ "provider": c.id, "model": c.model }),
         None => serde_json::Value::Null,
@@ -453,7 +461,7 @@ pub(crate) fn provider_set_effort(
 /// `in_flight` dedupes the background refresh.
 #[derive(Default)]
 pub(crate) struct ModelListsCache {
-    pub(crate) lists: std::collections::HashMap<String, Vec<String>>,
+    pub(crate) lists: std::collections::HashMap<String, Vec<llm::agents::ModelGroup>>,
     pub(crate) in_flight: std::collections::HashSet<String>,
 }
 
@@ -465,17 +473,22 @@ pub(crate) struct ModelListsCache {
 /// A cached list answers instantly; a deduped background refresh keeps
 /// it fresh for the next open.
 #[tauri::command]
-pub(crate) async fn model_list_available(app: AppHandle, provider: String) -> Vec<String> {
+pub(crate) async fn model_list_available(
+    app: AppHandle,
+    provider: String,
+) -> Vec<llm::agents::ModelGroup> {
     let cached = {
         let st = app.state::<AppState>();
         let guard = st.model_lists.lock();
         guard.lists.get(&provider).cloned()
     };
     if let Some(list) = cached {
+        log::info!("model_list_available {provider}: cache hit, {} groups", list.len());
         spawn_model_list_refresh(&app, &provider);
         return list;
     }
     let list = fetch_model_list(&app, &provider).await;
+    log::info!("model_list_available {provider}: fresh fetch -> {} groups", list.len());
     if !list.is_empty() {
         app.state::<AppState>()
             .model_lists
@@ -511,10 +524,25 @@ pub(crate) fn spawn_model_list_refresh(app: &AppHandle, provider: &str) {
     });
 }
 
-/// The live fetch behind `model_list_available` — uncached.
-async fn fetch_model_list(app: &AppHandle, provider: &str) -> Vec<String> {
+/// The live fetch behind `model_list_available` — uncached. Flat
+/// listings wrap as one unlabeled group; devin comes back
+/// family-grouped.
+async fn fetch_model_list(
+    app: &AppHandle,
+    provider: &str,
+) -> Vec<llm::agents::ModelGroup> {
+    fn flat(models: Vec<String>) -> Vec<llm::agents::ModelGroup> {
+        if models.is_empty() {
+            Vec::new()
+        } else {
+            vec![llm::agents::ModelGroup {
+                label: String::new(),
+                models,
+            }]
+        }
+    }
     match ProviderKind::from_str(provider) {
-        Some(ProviderKind::Ollama) => ollama_models().await,
+        Some(ProviderKind::Ollama) => flat(ollama_models().await),
         Some(ProviderKind::Compatible) => {
             let state = app.state::<AppState>();
             let (base_url, key) = {
@@ -525,7 +553,7 @@ async fn fetch_model_list(app: &AppHandle, provider: &str) -> Vec<String> {
                 let key = state.keystore.lock().key(ProviderKind::Compatible.as_str());
                 (base, key)
             };
-            llm::compat::list_models(&base_url, key).await
+            flat(llm::compat::list_models(&base_url, key).await)
         }
         Some(ProviderKind::OpenRouter) => {
             // `key()` returns an owned Option — the lock drops before await.
@@ -535,14 +563,14 @@ async fn fetch_model_list(app: &AppHandle, provider: &str) -> Vec<String> {
                 .lock()
                 .key(ProviderKind::OpenRouter.as_str());
             let live = llm::compat::list_models(llm::compat::OPENROUTER_BASE_URL, key).await;
-            if live.is_empty() {
+            flat(if live.is_empty() {
                 llm::static_models(ProviderKind::OpenRouter)
                     .iter()
                     .map(|s| s.to_string())
                     .collect()
             } else {
                 live
-            }
+            })
         }
         Some(ProviderKind::Devin) => {
             let state = app.state::<AppState>();
@@ -572,14 +600,16 @@ async fn fetch_model_list(app: &AppHandle, provider: &str) -> Vec<String> {
                 )
             };
             match bin {
-                Some(bin) => llm::agents::opencode_models(&bin, &workdir).await,
+                Some(bin) => flat(llm::agents::opencode_models(&bin, &workdir).await),
                 None => Vec::new(),
             }
         }
-        Some(kind) => llm::static_models(kind)
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
+        Some(kind) => flat(
+            llm::static_models(kind)
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+        ),
         None => Vec::new(),
     }
 }

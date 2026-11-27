@@ -321,9 +321,18 @@ export const modelGetSelected = () =>
 export const modelSetSelected = (provider: string, model: string) =>
   invoke<ModelSelection | null>('model_set_selected', { provider, model });
 
-/** Static per-provider list; Ollama resolves its daemon's `/api/tags`. */
+/** One section of `model_list_available` — devin's `families` group
+ *  their variants under a `family_label`; flat listings report a single
+ *  `label: ""` group. */
+export interface ModelGroup {
+  label: string;
+  models: string[];
+}
+
+/** Static per-provider list; Ollama resolves its daemon's `/api/tags`,
+ *  agent CLIs their own listings (devin's family groups). */
 export const modelListAvailable = (provider: string) =>
-  invoke<string[]>('model_list_available', { provider });
+  invoke<ModelGroup[]>('model_list_available', { provider });
 
 /** Persist the drag order — must be a permutation of the catalog ids. */
 export const providersReorder = (order: string[]) =>
@@ -878,3 +887,15 @@ export const configSet = (key: string, value: unknown) =>
   invoke<Config>('config_set', { key, value });
 
 export const quitApplication = () => invoke<void>('quit_application');
+
+/** Webview diagnostics → the app's own log (`[webview]` prefix) —
+ *  runtime visibility for component paths `console.log` can't reach
+ *  without devtools. Fire-and-forget; a dead bridge must never throw
+ *  inside a component. */
+export const logJs = (msg: string) => {
+  try {
+    void invoke<void>('log_js', { msg }).catch(() => {});
+  } catch {
+    /* diagnostics must never throw inside a component */
+  }
+};

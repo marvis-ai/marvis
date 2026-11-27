@@ -22,11 +22,22 @@ const lists: Record<string, string[]> = {
   opencode: ['openai/gpt-5.2', 'anthropic/claude-opus-4-5'],
   openai: ['gpt-4o', 'gpt-4o-mini'],
 };
+// devin's wire shape is family-grouped (`families` → `ModelGroup[]`);
+// flat providers report a single unlabeled group.
+const grouped: Record<string, { label: string; models: string[] }[]> = {
+  devin: [
+    { label: 'SWE-2.1', models: ['swe', 'swe-2-1', 'swe-2-1-xhigh'] },
+    { label: 'Claude Opus 4.6', models: ['opus', 'claude-opus-4-6'] },
+  ],
+};
 mock.module('@tauri-apps/api/core', () => ({
   convertFileSrc: (path: string) => path,
   invoke: (command: string, args?: Record<string, unknown>) => {
     if (command === 'model_list_available') {
-      return Promise.resolve(lists[args!.provider as string] ?? []);
+      const p = args!.provider as string;
+      return Promise.resolve(
+        grouped[p] ?? [{ label: '', models: lists[p] ?? [] }],
+      );
     }
     throw new Error(`Unexpected command: ${command}`);
   },
@@ -182,6 +193,31 @@ test('option mousedown is prevented so the input cannot blur away the pick', asy
   expect(modelCalls).toEqual(['opus']);
 });
 
+test("the opening click cannot close the popover — outside-press is mousedown, not click", async () => {
+  // The pill's click that mounts this popover keeps bubbling to
+  // `document`; a `click` listener registered during that same dispatch
+  // saw the opening gesture as an outside press and closed instantly
+  // (popover mounted — list fetched — but never visible). mousedown is
+  // the right primitive: the opener's mousedown already fired before
+  // the listener exists, so a bare `click` must never close it while a
+  // real press outside still does.
+  await render('claude-code');
+  const pop = document.querySelector('[role="listbox"]')!.closest('div')!;
+  document.dispatchEvent(
+    new win.MouseEvent('click', { bubbles: true }) as unknown as Event,
+  );
+  expect(closeCalls).toEqual([]);
+  const inside = pop.querySelector('[role="option"]')!;
+  inside.dispatchEvent(
+    new win.MouseEvent('mousedown', { bubbles: true }) as unknown as Event,
+  );
+  expect(closeCalls).toEqual([]);
+  document.body.dispatchEvent(
+    new win.MouseEvent('mousedown', { bubbles: true }) as unknown as Event,
+  );
+  expect(closeCalls).toEqual([true]);
+});
+
 test('the CLI-default option is always present, even with a model remembered', async () => {
   // Revert path: once a model is picked the '' option must stay in the
   // listbox or there is no way back to the CLI default.
@@ -209,16 +245,13 @@ test('the empty option reads Default on non-cli defs', async () => {
   expect(box.querySelector('[role="option"]')!.textContent).toBe('Default');
 });
 
-test('clearing the free-text field commits the empty revert path', async () => {
-  // `''` writes providers.models.<id>='' → model_for falls back to the
-  // provider default — same destination as the select's `''` option, so
-  // the input can't guard it out.
-  await render('gemini-cli');
+test('the search field filters live and only Enter commits a typed id', async () => {
+  // The input is search-only — blur must NOT commit (search text would
+  // overwrite the selection); Enter on the typed text is the commit.
+  await render('devin');
   const input = document.querySelector(
-    'input[aria-label="Gemini CLI model"]',
+    'input[aria-label="Devin model"]',
   ) as HTMLInputElement;
-  // React's input-value tracker only sees changes made through the
-  // prototype setter, not a direct `input.value =`.
   const setValue = Object.getOwnPropertyDescriptor(
     Object.getPrototypeOf(input),
     'value',
@@ -231,12 +264,58 @@ test('clearing the free-text field commits the empty revert path', async () => {
       ),
     );
   };
-  await type('gemini-2.5-pro');
-  await type('   ');
+  // Starts empty — a remembered model used to fill it, so typing
+  // searched the concatenated string and matched nothing.
+  expect(input.value).toBe('');
+  await type('opus');
+  const box = document.querySelector(
+    '[role="listbox"][aria-label="Devin model"]',
+  )!;
+  const opts = [...box.querySelectorAll('[role="option"]')].map(
+    (o) => o.textContent,
+  );
+  // 'opus' matches the alias row AND the variant; 'swe' rows drop out;
+  // the empty label group ('Claude Opus 4.6') hides only if it has no
+  // matching rows.
+  expect(opts).toEqual(['CLI default', 'opus', 'claude-opus-4-6']);
+  // Blur/focusout commits nothing.
   await act(async () =>
     input.dispatchEvent(
       new win.Event('focusout', { bubbles: true }) as unknown as Event,
     ),
   );
-  expect(modelCalls).toEqual(['']);
+  expect(modelCalls).toEqual([]);
+  await act(async () =>
+    input.dispatchEvent(
+      new win.KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+      }) as unknown as Event,
+    ),
+  );
+  expect(modelCalls).toEqual(['opus']);
+});
+
+test('family groups render sticky headers over their variants', async () => {
+  await render('devin');
+  const box = document.querySelector(
+    '[role="listbox"][aria-label="Devin model"]',
+  )!;
+  const headers = [...box.querySelectorAll('[role="group"] > p')].map(
+    (p) => p.textContent,
+  );
+  expect(headers).toEqual(['SWE-2.1', 'Claude Opus 4.6']);
+  const opts = [...box.querySelectorAll('[role="option"]')].map(
+    (o) => o.textContent,
+  );
+  // CLI default leads; aliases (swe, opus) precede their family's
+  // variants inside each group.
+  expect(opts).toEqual([
+    'CLI default',
+    'swe',
+    'swe-2-1',
+    'swe-2-1-xhigh',
+    'opus',
+    'claude-opus-4-6',
+  ]);
 });

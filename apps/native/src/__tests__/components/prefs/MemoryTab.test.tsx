@@ -39,7 +39,9 @@ mock.module('@tauri-apps/api/core', () => ({
       return Promise.resolve();
     }
     if (command === 'model_list_available')
-      return Promise.resolve(['gpt-4o', 'gpt-4o-mini']);
+      return Promise.resolve([
+        { label: '', models: ['gpt-4o', 'gpt-4o-mini'] },
+      ]);
     throw new Error(`Unexpected command: ${command}`);
   },
 }));

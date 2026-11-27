@@ -523,6 +523,7 @@ pub(crate) async fn send_chain(
         if !session_token_matches(db, session_id, pre_history_token.as_deref()) {
             return Err(incarnation_error(emit));
         }
+        log::info!("send_chain attempt {i}: provider={} model={:?}", cand.id, cand.model);
         match stream_candidate(
             &*cand.provider,
             emit,

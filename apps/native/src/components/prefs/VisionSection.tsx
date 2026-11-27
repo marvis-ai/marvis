@@ -83,7 +83,7 @@ export const VisionSection = ({ data }: { data: PrefsData }) => {
     setModelText(config?.vision?.models?.[provider] ?? '');
     if (provider) {
       modelListAvailable(provider)
-        .then(setModels)
+        .then((gs) => setModels(gs.flatMap((g) => g.models)))
         .catch(() => setModels([]));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

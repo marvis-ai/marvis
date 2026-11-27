@@ -112,7 +112,7 @@ export const PROVIDERS: ProviderDef[] = [
     keyPlaceholder: '',
     keyOptional: true,
     cli: true,
-    effortOptions: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'],
+    effortOptions: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
   },
 ];
 

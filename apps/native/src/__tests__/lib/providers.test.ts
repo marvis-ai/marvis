@@ -28,7 +28,7 @@ describe('agent cli providers', () => {
     expect(pi?.cli).toBe(true);
     expect(CLI_BINS.pi).toBe('pi');
     expect(pi?.effortOptions).toEqual([
-      'off', 'minimal', 'low', 'medium', 'high', 'xhigh',
+      'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max',
     ]);
   });
 

@@ -96,10 +96,9 @@ const PI_SPEC: AgentSpec = AgentSpec {
     probe_args: &["--version"],
     prompt_via: PromptVia::Stdin,
     auth_hint: "run `pi` once to sign in",
-    // Verify at impl: pi's thinking levels per pi-mono docs
-    // (off/minimal/low/medium/high/xhigh); the binary is not on the
-    // dev machine — confirm against a real install.
-    effort: EffortKind::Options(&["off", "minimal", "low", "medium", "high", "xhigh"]),
+    // `pi --thinking <level>` per `pi --help` (verified 1.6.1); `--model`
+    // also accepts a `:<thinking>` suffix but the flag is the cleaner fit.
+    effort: EffortKind::Options(&["off", "minimal", "low", "medium", "high", "xhigh", "max"]),
 };
 
 /// The spec for a cli `ProviderKind`, `None` for API providers.
@@ -328,9 +327,8 @@ impl AgentProvider {
             }
             "pi" => {
                 // `--mode json` streams JSONL events; `--print` keeps it
-                // headless. Verify at impl: pi is not on the dev box —
-                // if the real schema differs, the spec-documented
-                // fallback is `pi -p` + DevinParser.
+                // headless. Verified against pi 1.6.1 — stdin carries
+                // the prompt and the PiParser schema matches.
                 args.extend(["--print".into(), "--mode".into(), "json".into()]);
                 if !model.is_empty() {
                     args.extend(["--model".into(), model.into()]);
@@ -869,7 +867,9 @@ impl AgentParser for GeminiParser {
 /// `message_end` carries the final assistant message (+ `usage`) and is
 /// the text fallback when no deltas streamed (same `emitted` gate as
 /// claude/gemini). `error` events abort the stream.
-/// Schema from pi-mono docs — VERIFY against a real install.
+/// Verified against pi 1.6.1: stdin carries the prompt, the envelope is
+/// session/agent_start/turn_start/message_*/turn_end/agent_end/
+/// agent_settled, usage lands under `usage.input`/`usage.output`.
 #[derive(Default)]
 pub(crate) struct PiParser {
     emitted: bool,

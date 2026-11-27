@@ -5,7 +5,7 @@
  * (only when the def exposes a surface), footer (Synced-from-CLI badge
  * + a settings deep-link). Model listing self-fetches on mount.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Input } from '@marvis/ui';
 import { modelListAvailable } from '@/lib/commands';
 import type { ProviderDef } from '@/lib/providers';
@@ -32,7 +32,31 @@ export const ModelPopover = ({
 }) => {
   const [models, setModels] = useState<string[]>([]);
   const [modelText, setModelText] = useState(rememberedModel);
+  const [dir, setDir] = useState(placement);
   const ref = useRef<HTMLDivElement>(null);
+
+  // `placement` is only the preferred direction — a card near the
+  // window's bottom edge would open `down` below the fold. Measure and
+  // flip to whichever side actually has room.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const anchor = el?.parentElement;
+    if (!el || !anchor) return;
+    const r = anchor.getBoundingClientRect();
+    if (!r.bottom) return;
+    const need = el.offsetHeight + 8;
+    const below = window.innerHeight - r.bottom;
+    const above = r.top;
+    setDir(
+      placement === 'down'
+        ? below >= need || below >= above
+          ? 'down'
+          : 'up'
+        : above >= need || above >= below
+          ? 'up'
+          : 'down',
+    );
+  }, [placement, models.length]);
 
   useEffect(() => {
     void modelListAvailable(def.id)
@@ -67,8 +91,8 @@ export const ModelPopover = ({
     <div
       ref={ref}
       className={cn(
-        'absolute right-0 z-50 w-60 rounded-xl border border-border bg-surface p-3 shadow-lg',
-        placement === 'up' ? 'bottom-full mb-2' : 'top-full mt-2',
+        'absolute right-0 z-50 max-h-[60vh] w-60 overflow-y-auto rounded-xl border border-border bg-surface p-3 shadow-lg',
+        dir === 'up' ? 'bottom-full mb-2' : 'top-full mt-2',
       )}>
       <p className={LBL}>Model</p>
       {options.length > 0 ? (

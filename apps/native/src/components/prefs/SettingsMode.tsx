@@ -46,9 +46,9 @@ export const SettingsMode = ({ data }: { data: PrefsData }) => {
   // Deep-link: "providers.agents" → Providers sidebar + agents sub-tab.
   const [subSeed, setSubSeed] = useState<'llm' | 'agents' | undefined>();
   useEffect(() => {
-    const [root, sub] = (data.section ?? '').split('.');
+    const [root, sub] = data.section.split('.');
     if (root === 'providers') setTab('providers');
-    if (sub === 'agents' || sub === 'llm') setSubSeed(sub);
+    setSubSeed(sub === 'agents' || sub === 'llm' ? sub : undefined);
   }, [data.section]);
 
   return (

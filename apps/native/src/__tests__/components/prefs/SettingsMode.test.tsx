@@ -121,3 +121,24 @@ test('an empty section keeps the default General tab', async () => {
   expect(panels()).toHaveLength(0);
   expect(host.textContent).toContain('General');
 });
+
+test('a section without a sub-tab clears a stale deep-link seed', async () => {
+  await act(async () =>
+    root.render(<SettingsMode data={data('providers.agents')} />),
+  );
+  expect(agentsPanel().hasAttribute('hidden')).toBe(false);
+  const click = async (label: string) => {
+    const btn = Array.from(host.querySelectorAll('nav button')).find(
+      b => b.textContent === label,
+    ) as HTMLButtonElement;
+    await act(async () => btn.click());
+  };
+  // A later plain show carries no sub — the seed must clear so a
+  // Providers remount lands the default LLM sub-tab, not the stale
+  // agents link overriding the user's manual pick.
+  await act(async () => root.render(<SettingsMode data={data('')} />));
+  await click('General');
+  await click('Providers');
+  expect(llmPanel().hasAttribute('hidden')).toBe(false);
+  expect(agentsPanel().hasAttribute('hidden')).toBe(true);
+});

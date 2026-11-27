@@ -70,8 +70,10 @@ export interface ProviderPrefs {
   disabled: string[];
   /** `providers.models.<id>` — each provider's remembered model. */
   models: Record<string, string>;
-  /** `providers.efforts.<id>` — agent CLI effort/thinking level. */
-  efforts: Record<string, string>;
+  /** `providers.efforts.<id>` — agent CLI effort/thinking level.
+   * `skip_serializing_if` omits the whole table when empty, so the key
+   * is absent on every config that predates the field. */
+  efforts?: Record<string, string>;
 }
 
 /** `[models]` section of `config.toml` — STT only on the wire; the

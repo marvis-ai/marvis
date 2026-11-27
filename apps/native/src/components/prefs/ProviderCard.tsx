@@ -589,7 +589,7 @@ export const ProviderCard = ({
                 <ModelPopover
                   def={def}
                   rememberedModel={remembered}
-                  rememberedEffort={config?.providers.efforts[def.id] ?? ''}
+                  rememberedEffort={config?.providers.efforts?.[def.id] ?? ''}
                   placement='down'
                   onModel={(v) => {
                     void modelSetSelected(def.id, v).then(data.setSelected);

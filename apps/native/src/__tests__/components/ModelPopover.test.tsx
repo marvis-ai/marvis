@@ -20,6 +20,7 @@ const { createRoot } = await import('react-dom/client');
 const lists: Record<string, string[]> = {
   'claude-code': ['sonnet', 'opus', 'haiku'],
   opencode: ['openai/gpt-5.2', 'anthropic/claude-opus-4-5'],
+  openai: ['gpt-4o', 'gpt-4o-mini'],
 };
 mock.module('@tauri-apps/api/core', () => ({
   convertFileSrc: (path: string) => path,
@@ -165,4 +166,48 @@ test('the CLI-default option is always present, even with a model remembered', a
   const first = select.options[0];
   expect(first.value).toBe('');
   expect(first.textContent).toBe('CLI default');
+});
+
+test('the empty option reads Default on non-cli defs', async () => {
+  // "CLI default" only makes sense for agent defs — an LLM provider's
+  // fallback is its catalog defaultModel, so the label stays generic.
+  await render('openai');
+  const select = host.querySelector(
+    'select[aria-label="OpenAI model"]',
+  ) as HTMLSelectElement;
+  const first = select.options[0];
+  expect(first.value).toBe('');
+  expect(first.textContent).toBe('Default');
+});
+
+test('clearing the free-text field commits the empty revert path', async () => {
+  // `''` writes providers.models.<id>='' → model_for falls back to the
+  // provider default — same destination as the select's `''` option, so
+  // the input can't guard it out.
+  await render('gemini-cli');
+  const input = host.querySelector(
+    'input[aria-label="Gemini CLI model"]',
+  ) as HTMLInputElement;
+  // React's input-value tracker only sees changes made through the
+  // prototype setter, not a direct `input.value =`.
+  const setValue = Object.getOwnPropertyDescriptor(
+    Object.getPrototypeOf(input),
+    'value',
+  )!.set!;
+  const type = async (v: string) => {
+    setValue.call(input, v);
+    await act(async () =>
+      input.dispatchEvent(
+        new win.Event('input', { bubbles: true }) as unknown as Event,
+      ),
+    );
+  };
+  await type('gemini-2.5-pro');
+  await type('   ');
+  await act(async () =>
+    input.dispatchEvent(
+      new win.Event('focusout', { bubbles: true }) as unknown as Event,
+    ),
+  );
+  expect(modelCalls).toEqual(['']);
 });

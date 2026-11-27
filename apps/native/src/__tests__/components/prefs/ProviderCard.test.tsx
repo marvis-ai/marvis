@@ -42,13 +42,14 @@ mock.module('@tauri-apps/api/core', () => ({
 
 const { ProviderCard } = await import('@/components/prefs/ProviderCard');
 
+// `efforts` is intentionally absent — `skip_serializing_if` omits the
+// whole table when empty, and the popover wiring must not index into it.
 const config = (devinModel = '') =>
   ({
     providers: {
       order: [],
       disabled: [],
       models: devinModel ? { devin: devinModel } : {},
-      efforts: {},
     },
     compat: { name: '', base_url: '' },
   }) as unknown as Config;

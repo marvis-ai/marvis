@@ -51,12 +51,14 @@ mock.module('@tauri-apps/api/core', () => ({
 
 const { ModelChip } = await import('@/components/bar/ModelChip');
 
+// `efforts` is intentionally absent — `skip_serializing_if` omits the
+// whole table when empty, so this is the shape every pre-feature config
+// takes on the wire.
 const config = {
   providers: {
     order: [],
     disabled: [],
     models: { devin: 'devin-1', openai: 'gpt-4o' },
-    efforts: {},
   },
   compat: { name: '', base_url: '' },
 } as unknown as Config;
@@ -134,6 +136,16 @@ test('click opens the popover; a pick fires model_set_selected', async () => {
   expect(selections).toEqual([{ provider: 'devin', model: 'devin-mini' }]);
   // A pick closes the popover.
   expect(host.querySelector('select[aria-label="Devin model"]')).toBeNull();
+});
+
+test('the popover still opens when providers.efforts is absent entirely', async () => {
+  // Regression: `config?.providers.efforts[def.id]` used to TypeError on
+  // exactly this config shape — the field is omitted when empty.
+  await render(devinSel);
+  await act(async () => chip().click());
+  expect(
+    host.querySelector('select[aria-label="Devin model"]'),
+  ).not.toBeNull();
 });
 
 test('a cli selection deep-links Execution settings to providers.agents', async () => {

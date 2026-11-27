@@ -50,8 +50,8 @@ export const ModelChip = ({
       {open && def && selection && (
         <ModelPopover
           def={def}
-          rememberedModel={config?.providers.models[def.id] ?? ''}
-          rememberedEffort={config?.providers.efforts[def.id] ?? ''}
+          rememberedModel={config?.providers.models?.[def.id] ?? ''}
+          rememberedEffort={config?.providers.efforts?.[def.id] ?? ''}
           placement='up'
           onModel={(v) => {
             void modelSetSelected(def.id, v).then(onSelection);

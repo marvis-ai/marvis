@@ -125,7 +125,7 @@ pub(crate) fn effort_check(kind: ProviderKind, effort: &str) -> Result<(), Strin
     if let Some(spec) = spec_for(kind) {
         if let EffortKind::Options(opts) = spec.effort {
             if !opts.contains(&effort) {
-                return Err(format!("unknown effort {effort:?} for {:?}", kind.as_str()));
+                return Err(format!("unknown effort {effort:?} for {}", kind.as_str()));
             }
         }
     }

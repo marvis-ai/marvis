@@ -59,7 +59,9 @@ export const ModelPopover = ({
       ? [rememberedModel, ...models]
       : models;
   const hasEffort = !!def.effortOptions?.length || !!def.effortFree;
-  const commitModel = (v: string) => v.trim() && onModel(v.trim());
+  // `''` commits too — it's the free-text path back to the provider
+  // default, same as the select's `''` option.
+  const commitModel = (v: string) => onModel(v.trim());
 
   return (
     <div
@@ -75,7 +77,7 @@ export const ModelPopover = ({
           value={rememberedModel}
           onChange={(e) => onModel(e.target.value)}
           aria-label={`${def.label} model`}>
-          <option value=''>CLI default</option>
+          <option value=''>{def.cli ? 'CLI default' : 'Default'}</option>
           {options.map((m) => (
             <option key={m} value={m}>{m}</option>
           ))}

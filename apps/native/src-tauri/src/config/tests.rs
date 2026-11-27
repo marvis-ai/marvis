@@ -196,7 +196,12 @@ fn save_then_load_roundtrips() {
             "anthropic",
             "gemini",
             "openrouter",
-            "compatible"
+            "compatible",
+            "claude-code",
+            "codex",
+            "opencode",
+            "gemini-cli",
+            "devin"
         ]
     );
     assert_eq!(back.providers.disabled, vec!["gemini"]);
@@ -245,7 +250,12 @@ fn normalize_drops_unknown_ids_and_dedupes() {
             "anthropic",
             "openrouter",
             "ollama",
-            "compatible"
+            "compatible",
+            "claude-code",
+            "codex",
+            "opencode",
+            "gemini-cli",
+            "devin"
         ]
     );
     assert_eq!(cfg.providers.disabled, vec!["ollama"]);

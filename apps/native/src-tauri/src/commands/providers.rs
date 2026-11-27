@@ -13,8 +13,16 @@ pub(crate) fn keystore_status_payload(keystore: &Keystore) -> serde_json::Value 
 
 /// Deepgram is an STT-only key and must never enter the LLM provider
 /// catalog. Key commands accept it alongside the LLM provider ids.
+/// Agent CLIs are excluded — they authenticate via their own login, so
+/// there is no key to store.
 pub(crate) fn is_key_management_provider(provider: &str) -> bool {
-    provider == "deepgram" || ProviderKind::from_str(provider).is_some()
+    if provider == "deepgram" {
+        return true;
+    }
+    match ProviderKind::from_str(provider) {
+        Some(kind) => !kind.is_cli(), // agents authenticate via their own login
+        None => false,
+    }
 }
 
 pub(crate) const DEEPGRAM_UNVERIFIED_MESSAGE: &str =
@@ -272,6 +280,9 @@ pub(crate) async fn model_validate_key(app: AppHandle, provider: String, key: St
     let Some(kind) = ProviderKind::from_str(&provider) else {
         return json!({ "ok": false, "error": format!("unknown provider {provider:?}") });
     };
+    if kind.is_cli() {
+        return json!({ "ok": false, "error": "agent providers sign in through their own CLI — no key needed" });
+    }
     let (model, base_url) = {
         let state = app.state::<AppState>();
         provider_args(&state, kind)

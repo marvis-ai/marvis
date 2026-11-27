@@ -59,24 +59,37 @@ pub enum ProviderKind {
     /// Any endpoint speaking the OpenAI chat API — URL and display name
     /// come from `config.compat` (DESIGN.md §6 BYOK).
     Compatible,
+    /// Local coding-agent CLIs — spawned headless per ask; auth is each
+    /// CLI's own login, not a stored key.
+    ClaudeCode,
+    Codex,
+    Opencode,
+    GeminiCli,
+    Devin,
 }
 
 impl ProviderKind {
     /// Every provider in catalog order — the default `providers.order`
     /// and the normalization source for missing/unknown entries.
-    pub const ALL: [ProviderKind; 6] = [
+    pub const ALL: [ProviderKind; 11] = [
         ProviderKind::OpenAi,
         ProviderKind::Anthropic,
         ProviderKind::Gemini,
         ProviderKind::OpenRouter,
         ProviderKind::Ollama,
         ProviderKind::Compatible,
+        ProviderKind::ClaudeCode,
+        ProviderKind::Codex,
+        ProviderKind::Opencode,
+        ProviderKind::GeminiCli,
+        ProviderKind::Devin,
     ];
 
     /// Parse a provider id — exactly `"openai"`, `"anthropic"`, `"gemini"`,
-    /// `"openrouter"`, `"ollama"` or `"compatible"` (case-insensitive).
-    /// Dropped providers (`"openai-glass"`, `"portkey"`) and anything else
-    /// are rejected.
+    /// `"openrouter"`, `"ollama"`, `"compatible"`, or a cli agent id
+    /// (`"claude-code"`, `"codex"`, `"opencode"`, `"gemini-cli"`, `"devin"`)
+    /// (case-insensitive). Dropped providers (`"openai-glass"`, `"portkey"`)
+    /// and anything else are rejected.
     pub fn from_str(s: &str) -> Option<Self> {
         match s.to_ascii_lowercase().as_str() {
             "openai" => Some(Self::OpenAi),
@@ -85,6 +98,11 @@ impl ProviderKind {
             "openrouter" => Some(Self::OpenRouter),
             "ollama" => Some(Self::Ollama),
             "compatible" => Some(Self::Compatible),
+            "claude-code" => Some(Self::ClaudeCode),
+            "codex" => Some(Self::Codex),
+            "opencode" => Some(Self::Opencode),
+            "gemini-cli" => Some(Self::GeminiCli),
+            "devin" => Some(Self::Devin),
             _ => None,
         }
     }
@@ -98,15 +116,37 @@ impl ProviderKind {
             Self::OpenRouter => "openrouter",
             Self::Ollama => "ollama",
             Self::Compatible => "compatible",
+            Self::ClaudeCode => "claude-code",
+            Self::Codex => "codex",
+            Self::Opencode => "opencode",
+            Self::GeminiCli => "gemini-cli",
+            Self::Devin => "devin",
         }
     }
 
-    /// Providers that work without a stored key: Ollama (local daemon) and
-    /// a compatible endpoint with no auth. Callers use this instead of
-    /// comparing against `Ollama` so an open endpoint isn't blocked on a
-    /// key it never needs.
+    /// Providers that work without a stored key: Ollama (local daemon), a
+    /// compatible endpoint with no auth, and the cli agents (each signs in
+    /// through its own login). Callers use this instead of comparing
+    /// against `Ollama` so an open endpoint isn't blocked on a key it
+    /// never needs.
     pub fn key_optional(&self) -> bool {
-        matches!(self, Self::Ollama | Self::Compatible)
+        matches!(self, Self::Ollama | Self::Compatible) || self.is_cli()
+    }
+
+    /// Coding-agent CLIs — `llm::agents` adapters spawning local binaries
+    /// under the user's own agent login.
+    pub fn is_cli(&self) -> bool {
+        matches!(
+            self,
+            Self::ClaudeCode | Self::Codex | Self::Opencode | Self::GeminiCli | Self::Devin
+        )
+    }
+
+    /// Providers that may answer with no model configured — agent CLIs
+    /// use the account's default model when `providers.models.<id>` is empty.
+    #[allow(dead_code)] // consumed by `provider_candidates`' cli arm (agents feature)
+    pub fn model_optional(&self) -> bool {
+        self.is_cli()
     }
 
     /// Selectable as the dedicated screen reader (Settings → Providers →
@@ -272,6 +312,10 @@ pub enum LlmError {
     /// The provider explicitly refused image input.
     #[error("model does not support image input")]
     MultimodalUnsupported,
+    /// A spawned agent CLI failed — missing binary, non-zero exit, or an
+    /// error event on its stream. Message is user-surfaceable.
+    #[error("agent CLI error: {0}")]
+    Cli(String),
     /// Transport-level failure (connect, timeout, body stream).
     #[error("network error: {0}")]
     Network(#[from] reqwest::Error),
@@ -329,13 +373,43 @@ pub trait Provider: Send + Sync {
     fn validate<'a>(&'a self) -> Pin<Box<dyn Future<Output = Result<(), LlmError>> + Send + 'a>>;
 }
 
+/// Stand-in for cli [`ProviderKind`]s in [`make_provider`]: agent CLIs
+/// are spawned by `llm::agents` adapters, not this HTTP factory — a kind
+/// still routed here (a hand-edited config can name one for the chain or
+/// memory) gets a provider whose calls fail as [`LlmError::Cli`] rather
+/// than a panic.
+struct CliStub;
+
+impl Provider for CliStub {
+    fn stream_chat<'a>(
+        &'a self,
+        _msgs: &'a [ChatMessage],
+        _on_token: &'a mut (dyn FnMut(&str) + Send),
+    ) -> Pin<Box<dyn Future<Output = Result<StreamReply, LlmError>> + Send + 'a>> {
+        Box::pin(async move {
+            Err(LlmError::Cli(
+                "agent CLIs are spawned by their own harness, not the HTTP provider factory".into(),
+            ))
+        })
+    }
+
+    fn validate<'a>(&'a self) -> Pin<Box<dyn Future<Output = Result<(), LlmError>> + Send + 'a>> {
+        Box::pin(async move {
+            Err(LlmError::Cli(
+                "agent CLIs are spawned by their own harness, not the HTTP provider factory".into(),
+            ))
+        })
+    }
+}
+
 /// Build the adapter for `kind`. Pure dispatch — no validation beyond
 /// construction; a missing or bad `api_key` surfaces as `LlmError::Auth`
 /// when the provider is actually called.
 ///
 /// `base_url` is read only by [`ProviderKind::Compatible`] (the hosted
 /// providers have fixed endpoints); `None`/empty there yields
-/// [`LlmError::NoEndpoint`] on the first call.
+/// [`LlmError::NoEndpoint`] on the first call. Cli kinds dispatch to a
+/// [`CliStub`] — their real adapters come from `llm::agents`.
 pub fn make_provider(
     kind: ProviderKind,
     api_key: Option<String>,
@@ -351,14 +425,21 @@ pub fn make_provider(
         ProviderKind::OpenRouter => Box::new(compat::CompatProvider::openrouter(api_key, model)),
         ProviderKind::Ollama => Box::new(ollama::OllamaProvider::new(api_key, model)),
         ProviderKind::Compatible => Box::new(compat::CompatProvider::new(api_key, model, base_url)),
+        ProviderKind::ClaudeCode
+        | ProviderKind::Codex
+        | ProviderKind::Opencode
+        | ProviderKind::GeminiCli
+        | ProviderKind::Devin => Box::new(CliStub),
     }
 }
 
 /// Static per-provider model lists (spec); Ollama's comes from the daemon
 /// and a compatible endpoint's from its `/models` route — both resolve
-/// live, so their static list is empty. OpenRouter's list is a curated
-/// fallback: the live `/models` catalog replaces it when reachable, but
-/// the first entry still seeds `providers.model_for`'s default.
+/// live, so their static list is empty. Cli agents have no static list
+/// either: their models live behind each CLI's own login. OpenRouter's
+/// list is a curated fallback: the live `/models` catalog replaces it
+/// when reachable, but the first entry still seeds
+/// `providers.model_for`'s default.
 pub(crate) fn static_models(kind: ProviderKind) -> &'static [&'static str] {
     match kind {
         ProviderKind::OpenAi => &["gpt-4o", "gpt-4o-mini", "o4-mini"],
@@ -370,7 +451,13 @@ pub(crate) fn static_models(kind: ProviderKind) -> &'static [&'static str] {
             "meta-llama/llama-3.3-70b-instruct",
             "google/gemini-2.0-flash-001",
         ],
-        ProviderKind::Ollama | ProviderKind::Compatible => &[],
+        ProviderKind::Ollama
+        | ProviderKind::Compatible
+        | ProviderKind::ClaudeCode
+        | ProviderKind::Codex
+        | ProviderKind::Opencode
+        | ProviderKind::GeminiCli
+        | ProviderKind::Devin => &[],
     }
 }
 
@@ -1048,5 +1135,64 @@ mod tests {
             .unwrap();
         assert_eq!(reply.full, "Hello");
         assert_eq!(tokens, vec!["Hel", "lo"]);
+    }
+
+    #[test]
+    fn agent_ids_roundtrip() {
+        for (kind, id) in [
+            (ProviderKind::ClaudeCode, "claude-code"),
+            (ProviderKind::Codex, "codex"),
+            (ProviderKind::Opencode, "opencode"),
+            (ProviderKind::GeminiCli, "gemini-cli"),
+            (ProviderKind::Devin, "devin"),
+        ] {
+            assert_eq!(kind.as_str(), id);
+            assert_eq!(ProviderKind::from_str(id), Some(kind));
+        }
+    }
+
+    #[test]
+    fn agents_are_key_optional_model_optional_cli_never_vision() {
+        for kind in [
+            ProviderKind::ClaudeCode,
+            ProviderKind::Codex,
+            ProviderKind::Opencode,
+            ProviderKind::GeminiCli,
+            ProviderKind::Devin,
+        ] {
+            assert!(kind.key_optional(), "{kind:?}");
+            assert!(kind.model_optional(), "{kind:?}");
+            assert!(kind.is_cli(), "{kind:?}");
+            assert!(!kind.is_vision(), "{kind:?}");
+            assert!(super::static_models(kind).is_empty(), "{kind:?}");
+            // Agent ids stay out of key management — auth is the CLI's own login.
+            assert!(!crate::commands::is_key_management_provider(kind.as_str()));
+        }
+        // API providers unchanged.
+        assert!(!ProviderKind::OpenAi.is_cli());
+        assert!(!ProviderKind::OpenAi.model_optional());
+        assert!(!ProviderKind::Ollama.model_optional());
+        assert_eq!(ProviderKind::from_str("claude"), None); // bare name rejected
+    }
+
+    #[test]
+    fn agents_append_after_compatible_in_catalog() {
+        let ids: Vec<&str> = ProviderKind::ALL.iter().map(|k| k.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "openai",
+                "anthropic",
+                "gemini",
+                "openrouter",
+                "ollama",
+                "compatible",
+                "claude-code",
+                "codex",
+                "opencode",
+                "gemini-cli",
+                "devin",
+            ]
+        );
     }
 }

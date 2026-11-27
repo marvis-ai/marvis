@@ -140,6 +140,7 @@ test('the model select commits through onModel', async () => {
     'select[aria-label="Claude Code model"]',
   ) as HTMLSelectElement;
   expect([...select.options].map((o) => o.value)).toEqual([
+    '',
     'stale-model',
     'sonnet',
     'opus',
@@ -152,4 +153,16 @@ test('the model select commits through onModel', async () => {
     ),
   );
   expect(modelCalls).toEqual(['opus']);
+});
+
+test('the CLI-default option is always present, even with a model remembered', async () => {
+  // Revert path: once a model is picked the '' option must stay in the
+  // select or there is no way back to the CLI default.
+  await render('claude-code', 'sonnet');
+  const select = host.querySelector(
+    'select[aria-label="Claude Code model"]',
+  ) as HTMLSelectElement;
+  const first = select.options[0];
+  expect(first.value).toBe('');
+  expect(first.textContent).toBe('CLI default');
 });

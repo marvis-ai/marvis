@@ -46,10 +46,10 @@ export const ModelPopover = ({
       if (ref.current && !ref.current.contains(e.target as Node)) onClose();
     };
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    document.addEventListener('mousedown', onDown);
+    document.addEventListener('click', onDown);
     document.addEventListener('keydown', onKey);
     return () => {
-      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('click', onDown);
       document.removeEventListener('keydown', onKey);
     };
   }, [onClose]);
@@ -75,7 +75,7 @@ export const ModelPopover = ({
           value={rememberedModel}
           onChange={(e) => onModel(e.target.value)}
           aria-label={`${def.label} model`}>
-          {rememberedModel === '' && <option value=''>CLI default</option>}
+          <option value=''>CLI default</option>
           {options.map((m) => (
             <option key={m} value={m}>{m}</option>
           ))}

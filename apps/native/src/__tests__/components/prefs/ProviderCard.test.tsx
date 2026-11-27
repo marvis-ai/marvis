@@ -153,6 +153,7 @@ test('cli row model trigger opens the popover; a pick writes model_set_selected'
   ) as HTMLSelectElement;
   expect(select).not.toBeNull();
   expect([...select.options].map((o) => o.value)).toEqual([
+    '',
     'devin-1',
     'devin-mini',
   ]);

@@ -36,7 +36,7 @@ export const ModelChip = ({
         provider={selection?.provider ?? ''}
         compatName={config?.compat.name ?? ''}
         compatBase={config?.compat.base_url ?? ''}
-        className='size-3.5 text-[11px] text-muted-foreground transition-colors duration-(--motion-fast) group-hover:text-foreground'
+        className='size-3.5 text-[11px]'
       />
       <span className='max-w-0 overflow-hidden whitespace-nowrap transition-all duration-(--motion-fast) group-hover:max-w-36'>
         {reveal}

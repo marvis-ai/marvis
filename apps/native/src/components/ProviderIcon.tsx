@@ -7,7 +7,7 @@
  * keyword-matched so a DeepSeek / MiniMax / Doubao key shows its own
  * mark instead of a generic one.
  */
-import type { IconType } from 'react-icons';
+
 import {
   SiAnthropic,
   SiBytedance,
@@ -33,7 +33,13 @@ import { GoogleGeminiIcon } from '@dev.icons/react/mono';
 import { LuSparkles } from 'react-icons/lu';
 import { cn } from '@/lib/classes';
 
-type Mark = { Icon: IconType } | { mono: string } | { src: string };
+import type { IconType } from 'react-icons';
+import type { Icon as DevIconType } from '@dev.icons/react';
+
+type Mark =
+  | { Icon: IconType | DevIconType }
+  | { mono: string }
+  | { src: string };
 
 const BY_ID: Record<string, Mark> = {
   openai: { Icon: RiOpenaiFill }, // simple-icons delisted OpenAI
@@ -84,6 +90,15 @@ export const providerMark = (
   return BY_ID[provider] ?? { Icon: LuSparkles };
 };
 
+// Every mark renders as one quiet silhouette — white at half opacity —
+// so brand colors never fight the bar's palette. Component marks take
+// it via `fill` overrides (the `:not([fill=none])` guard keeps
+// stroke-drawn lucide paths hollow); `<img>` svg files can't be
+// reached by CSS, so a brightness/invert filter flattens them instead.
+const TINT =
+  'fill-white/50 text-white/50 [&_*:not([fill=none])]:fill-white/50';
+const IMG_TINT = 'brightness-0 invert opacity-50';
+
 export const ProviderIcon = ({
   provider,
   compatName,
@@ -102,7 +117,7 @@ export const ProviderIcon = ({
         src={mark.src}
         alt=''
         aria-hidden='true'
-        className={cn('flex-none object-contain', className)}
+        className={cn('flex-none object-contain', IMG_TINT, className)}
       />
     );
   }
@@ -112,6 +127,7 @@ export const ProviderIcon = ({
         aria-hidden='true'
         className={cn(
           'flex items-center justify-center font-bold leading-none',
+          TINT,
           className,
         )}>
         {mark.mono}
@@ -121,7 +137,7 @@ export const ProviderIcon = ({
   return (
     <mark.Icon
       aria-hidden='true'
-      className={cn('flex-none', className)}
+      className={cn('flex-none', TINT, className)}
     />
   );
 };

@@ -471,43 +471,169 @@ impl AgentParser for DevinParser {
     }
 }
 
-/// Task 4 replaces these stubs with the real per-agent JSONL parsers —
-/// the harness only ever runs them through `parser_for_spec`, so a stub
-/// that errors keeps an unfinished agent a clean `Cli` failure, not a panic.
+/// `claude -p --output-format stream-json --include-partial-messages`:
+/// `stream_event` carries `content_block_delta` text deltas; the final
+/// `result` line carries usage and the full text — emitted only when no
+/// deltas streamed (older builds without partial messages).
 #[derive(Default)]
-pub(crate) struct ClaudeParser;
+pub(crate) struct ClaudeParser {
+    emitted: bool,
+}
 
 impl AgentParser for ClaudeParser {
-    fn line(&mut self, _line: &str) -> Result<Vec<ParsedLine>, LlmError> {
-        Err(LlmError::Cli("unimplemented".into()))
+    fn line(&mut self, line: &str) -> Result<Vec<ParsedLine>, LlmError> {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            return Ok(vec![]); // noise lines are not protocol
+        };
+        match v["type"].as_str() {
+            Some("stream_event") => {
+                let text = v["event"]["delta"]["text"].as_str().unwrap_or_default();
+                if text.is_empty() {
+                    return Ok(vec![]);
+                }
+                self.emitted = true;
+                Ok(vec![ParsedLine {
+                    token: Some(text.to_string()),
+                    usage: None,
+                }])
+            }
+            Some("result") => {
+                if v["is_error"].as_bool().unwrap_or(false) {
+                    let msg = v["result"].as_str().unwrap_or("agent error").to_string();
+                    return Err(map_exit_error(None, &msg, "", &CLAUDE_SPEC));
+                }
+                let usage = TokenUsage {
+                    input: v["usage"]["input_tokens"].as_u64(),
+                    output: v["usage"]["output_tokens"].as_u64(),
+                };
+                let mut out = Vec::new();
+                if !self.emitted {
+                    if let Some(t) = v["result"].as_str().filter(|s| !s.is_empty()) {
+                        out.push(ParsedLine {
+                            token: Some(t.to_string()),
+                            usage: None,
+                        });
+                    }
+                }
+                if !usage.is_empty() {
+                    out.push(ParsedLine::usage(usage));
+                }
+                Ok(out)
+            }
+            _ => Ok(vec![]),
+        }
     }
 }
 
-/// Task 4 stub — see [`ClaudeParser`].
+/// `codex exec --json`: `item.completed` agent_message items carry the
+/// reply text; `turn.completed` reports usage; `error`/`turn.failed`
+/// abort.
 pub(crate) struct CodexParser;
 
 impl AgentParser for CodexParser {
-    fn line(&mut self, _line: &str) -> Result<Vec<ParsedLine>, LlmError> {
-        Err(LlmError::Cli("unimplemented".into()))
+    fn line(&mut self, line: &str) -> Result<Vec<ParsedLine>, LlmError> {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            return Ok(vec![]);
+        };
+        match v["type"].as_str() {
+            Some("item.completed")
+                if v["item"]["type"].as_str() == Some("agent_message") =>
+            {
+                Ok(vec![ParsedLine {
+                    token: v["item"]["text"].as_str().map(String::from),
+                    usage: None,
+                }])
+            }
+            Some("turn.completed") => Ok(vec![ParsedLine::usage(TokenUsage {
+                input: v["usage"]["input_tokens"].as_u64(),
+                output: v["usage"]["output_tokens"].as_u64(),
+            })]),
+            Some("error") | Some("turn.failed") => Err(LlmError::Cli(
+                v["error"]["message"]
+                    .as_str()
+                    .or_else(|| v["message"].as_str())
+                    .unwrap_or("codex turn failed")
+                    .to_string(),
+            )),
+            _ => Ok(vec![]),
+        }
     }
 }
 
-/// Task 4 stub — see [`ClaudeParser`].
+/// `opencode run --format json`: `text` events carry CUMULATIVE
+/// `part.text` per `part.id` — the stream emits only the new suffix.
+/// `error` events abort; tool/step events are ignored (text-only view).
 #[derive(Default)]
-pub(crate) struct OpencodeParser;
+pub(crate) struct OpencodeParser {
+    parts: HashMap<String, String>,
+}
 
 impl AgentParser for OpencodeParser {
-    fn line(&mut self, _line: &str) -> Result<Vec<ParsedLine>, LlmError> {
-        Err(LlmError::Cli("unimplemented".into()))
+    fn line(&mut self, line: &str) -> Result<Vec<ParsedLine>, LlmError> {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            return Ok(vec![]);
+        };
+        match v["type"].as_str() {
+            Some("text") => {
+                let id = v["part"]["id"].as_str().unwrap_or_default().to_string();
+                let text = v["part"]["text"].as_str().unwrap_or_default();
+                let prev = self.parts.insert(id, text.to_string()).unwrap_or_default();
+                let suffix = text.strip_prefix(&prev).unwrap_or(text);
+                Ok(if suffix.is_empty() {
+                    vec![]
+                } else {
+                    vec![ParsedLine {
+                        token: Some(suffix.to_string()),
+                        usage: None,
+                    }]
+                })
+            }
+            Some("error") => Err(LlmError::Cli(
+                v["error"]["data"]["message"]
+                    .as_str()
+                    .or_else(|| v["error"]["name"].as_str())
+                    .unwrap_or("opencode error")
+                    .to_string(),
+            )),
+            _ => Ok(vec![]),
+        }
     }
 }
 
-/// Task 4 stub — see [`ClaudeParser`].
+/// `gemini -p --output-format stream-json`: assistant `message` events
+/// with `"delta":true` carry text; the terminal `result` event carries
+/// stats. Event names verified against the installed binary — adjust
+/// here, never the caller.
 pub(crate) struct GeminiParser;
 
 impl AgentParser for GeminiParser {
-    fn line(&mut self, _line: &str) -> Result<Vec<ParsedLine>, LlmError> {
-        Err(LlmError::Cli("unimplemented".into()))
+    fn line(&mut self, line: &str) -> Result<Vec<ParsedLine>, LlmError> {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            return Ok(vec![]);
+        };
+        match v["type"].as_str() {
+            Some("message") if v["role"].as_str() == Some("assistant") => {
+                Ok(vec![ParsedLine {
+                    token: v["content"].as_str().map(String::from),
+                    usage: None,
+                }])
+            }
+            Some("result") => {
+                if v["status"].as_str() == Some("error") {
+                    return Err(LlmError::Cli(
+                        v["error"]["message"]
+                            .as_str()
+                            .unwrap_or("gemini error")
+                            .to_string(),
+                    ));
+                }
+                Ok(vec![ParsedLine::usage(TokenUsage {
+                    input: v["stats"]["input_tokens"].as_u64(),
+                    output: v["stats"]["output_tokens"].as_u64(),
+                })])
+            }
+            _ => Ok(vec![]),
+        }
     }
 }
 
@@ -662,5 +788,94 @@ mod tests {
         let msgs = vec![ChatMessage::user_with_image("see", vec![1, 2])];
         let err = p.stream_chat(&msgs, &mut |_| {}).await.unwrap_err();
         assert!(matches!(err, LlmError::MultimodalUnsupported));
+    }
+
+    #[test]
+    fn claude_stream_events_yield_deltas_and_result_usage() {
+        let mut p = ClaudeParser::default();
+        let init = p
+            .line(r#"{"type":"system","subtype":"init","session_id":"s1"}"#)
+            .unwrap();
+        assert!(init.is_empty());
+        let delta = p
+            .line(r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hello"}}}"#)
+            .unwrap();
+        assert_eq!(delta[0].token.as_deref(), Some("Hello"));
+        let result = p
+            .line(r#"{"type":"result","subtype":"success","is_error":false,"result":"Hello world","usage":{"input_tokens":10,"output_tokens":2}}"#)
+            .unwrap();
+        assert!(result.iter().all(|l| l.token.is_none()));
+        assert_eq!(result[0].usage.unwrap().input, Some(10));
+        assert_eq!(result[0].usage.unwrap().output, Some(2));
+    }
+
+    #[test]
+    fn claude_result_emits_text_when_no_deltas_streamed() {
+        let mut p = ClaudeParser::default();
+        let out = p
+            .line(r#"{"type":"result","subtype":"success","is_error":false,"result":"only text","usage":{}}"#)
+            .unwrap();
+        assert_eq!(out[0].token.as_deref(), Some("only text"));
+    }
+
+    #[test]
+    fn claude_error_result_fails() {
+        let mut p = ClaudeParser::default();
+        let err = p
+            .line(r#"{"type":"result","subtype":"error","is_error":true,"result":"boom"}"#)
+            .unwrap_err();
+        assert!(matches!(err, LlmError::Cli(_)));
+    }
+
+    #[test]
+    fn codex_items_and_usage() {
+        let mut p = CodexParser;
+        assert!(p.line(r#"{"type":"thread.started","thread_id":"t1"}"#).unwrap().is_empty());
+        assert!(p.line(r#"{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"done deal"}}"#)
+            .unwrap()[0]
+            .token
+            .as_deref()
+            == Some("done deal"));
+        let usage = p
+            .line(r#"{"type":"turn.completed","usage":{"input_tokens":100,"output_tokens":9}}"#)
+            .unwrap();
+        assert_eq!(usage[0].usage.unwrap().input, Some(100));
+    }
+
+    #[test]
+    fn opencode_cumulative_text_emits_suffix_deltas() {
+        let mut p = OpencodeParser::default();
+        let a = p
+            .line(r#"{"type":"text","part":{"id":"p1","text":"Hello"}}"#)
+            .unwrap();
+        assert_eq!(a[0].token.as_deref(), Some("Hello"));
+        // Same part, cumulative text → only the suffix streams.
+        let b = p
+            .line(r#"{"type":"text","part":{"id":"p1","text":"Hello world"}}"#)
+            .unwrap();
+        assert_eq!(b[0].token.as_deref(), Some(" world"));
+        // A second part tracks independently.
+        let c = p
+            .line(r#"{"type":"text","part":{"id":"p2","text":"new part"}}"#)
+            .unwrap();
+        assert_eq!(c[0].token.as_deref(), Some("new part"));
+        assert!(p.line(r#"{"type":"tool_use","part":{"tool":"bash"}}"#).unwrap().is_empty());
+        assert!(p.line(r#"{"type":"error","error":{"data":{"message":"nope"}}}"#).is_err());
+    }
+
+    #[test]
+    fn gemini_delta_and_result_events() {
+        let mut p = GeminiParser;
+        // Event names verified against `gemini -p --output-format
+        // stream-json` — delta messages carry {"role":"assistant","content":"…"}
+        // and a final stats/result object carries usage.
+        let d = p
+            .line(r#"{"type":"message","timestamp":0,"role":"assistant","content":"Hi","delta":true}"#)
+            .unwrap();
+        assert_eq!(d[0].token.as_deref(), Some("Hi"));
+        let u = p
+            .line(r#"{"type":"result","timestamp":0,"status":"success","stats":{"input_tokens":5,"output_tokens":1}}"#)
+            .unwrap();
+        assert_eq!(u[0].usage.unwrap().input, Some(5));
     }
 }

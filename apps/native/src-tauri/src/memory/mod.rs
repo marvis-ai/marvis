@@ -316,7 +316,10 @@ pub(crate) fn prepare_hook(
     if !config.memory.enabled {
         return None;
     }
-    let kind = ProviderKind::from_str(&config.memory.provider)?;
+    // Cli kinds are rejected at write time but a hand-edited
+    // `[memory] provider` survives `normalize` — without this filter a
+    // crafted value builds a `CliStub` that fails every extraction.
+    let kind = ProviderKind::from_str(&config.memory.provider).filter(|k| !k.is_cli())?;
     let api_key = keystore.key(kind.as_str());
     if api_key.is_none() && !kind.key_optional() {
         return None; // no key — can't extract

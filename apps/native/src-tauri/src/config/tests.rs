@@ -628,6 +628,26 @@ fn memory_config_rejects_invalid_enable_and_provider() {
 }
 
 #[test]
+fn memory_config_rejects_cli_agent_providers() {
+    let mut memory = MemoryPrefs::default();
+    // A cli agent kind can't serve memory hooks — the write must fail,
+    // not store a selection that would die in the CliStub.
+    let err = apply_memory_config(
+        &mut memory,
+        "memory.provider",
+        &serde_json::json!("codex"),
+    )
+    .unwrap_err();
+    assert!(err.contains("codex"));
+    assert!(err.contains("agent CLI"));
+    assert!(memory.provider.is_empty());
+
+    // API providers still apply.
+    apply_memory_config(&mut memory, "memory.provider", &serde_json::json!("openai")).unwrap();
+    assert_eq!(memory.provider, "openai");
+}
+
+#[test]
 fn memory_config_only_allows_clearing_selection_while_disabled() {
     for key in ["memory.provider", "memory.model"] {
         for blank in ["", " \t\n "] {

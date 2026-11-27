@@ -336,8 +336,18 @@ pub(crate) fn apply_memory_config(
             if memory.enabled && provider.is_empty() {
                 return Err("memory.provider must be set while memory is enabled".into());
             }
-            if !provider.is_empty() && ProviderKind::from_str(provider).is_none() {
-                return Err(format!("unknown memory provider {provider:?}"));
+            if !provider.is_empty() {
+                let Some(kind) = ProviderKind::from_str(provider) else {
+                    return Err(format!("unknown memory provider {provider:?}"));
+                };
+                // Agent CLIs spawn through their own harness — a memory
+                // pick here would silently fail via the HTTP factory's
+                // CliStub on every extraction.
+                if kind.is_cli() {
+                    return Err(format!(
+                        "memory provider {provider:?} is an agent CLI — agent CLIs can't serve memory hooks"
+                    ));
+                }
             }
             memory.provider = provider.to_string();
             Ok(true)

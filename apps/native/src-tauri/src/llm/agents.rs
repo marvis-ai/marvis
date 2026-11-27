@@ -290,10 +290,16 @@ impl AgentProvider {
             PromptVia::Stdin => None,
         });
 
+        // stdin stays closed for TempFile agents (devin reads the prompt
+        // file, not stdin — an open write end makes it wait for EOF).
         let mut cmd = tokio::process::Command::new(&self.bin);
         cmd.args(self.argv(prompt_file.0.as_deref()))
             .current_dir(&self.workdir)
-            .stdin(std::process::Stdio::piped())
+            .stdin(if self.spec.prompt_via == PromptVia::Stdin {
+                std::process::Stdio::piped()
+            } else {
+                std::process::Stdio::null()
+            })
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
@@ -301,19 +307,11 @@ impl AgentProvider {
             .spawn()
             .map_err(|e| LlmError::Cli(format!("{}: {e}", self.bin.display())))?;
 
-        if self.spec.prompt_via == PromptVia::Stdin {
-            let mut stdin = child
-                .stdin
-                .take()
-                .ok_or_else(|| LlmError::Cli("agent stdin unavailable".into()))?;
-            stdin
-                .write_all(prompt.as_bytes())
-                .await
-                .map_err(|e| LlmError::Cli(format!("agent stdin: {e}")))?;
-            drop(stdin); // EOF — the CLI starts only once stdin closes on some agents
-        }
-
-        // stderr drains on its own task into a bounded tail.
+        // All three pipes must progress at once: stderr drains on its own
+        // task into a bounded tail, and it starts BEFORE the stdin write —
+        // a prompt larger than the OS pipe buffer blocks the writer while
+        // the child blocks on a full stdout/stderr pipe, so sequencing the
+        // write ahead of the drains is a permanent deadlock.
         let stderr = child.stderr.take();
         let stderr_task = tokio::spawn(async move {
             let mut tail = Vec::new();
@@ -334,6 +332,27 @@ impl AgentProvider {
             tail
         });
 
+        // The prompt write runs on its own task for the same reason —
+        // the stdout reader below is the drain that lets the child keep
+        // consuming stdin. The JoinHandle is awaited after the read loop
+        // so a broken-pipe (dead child) surfaces instead of detaching.
+        let stdin_task = if self.spec.prompt_via == PromptVia::Stdin {
+            let mut stdin = child
+                .stdin
+                .take()
+                .ok_or_else(|| LlmError::Cli("agent stdin unavailable".into()))?;
+            Some(tokio::spawn(async move {
+                stdin
+                    .write_all(prompt.as_bytes())
+                    .await
+                    .map_err(|e| LlmError::Cli(format!("agent stdin: {e}")))?;
+                drop(stdin); // EOF — the CLI starts only once stdin closes on some agents
+                Ok::<(), LlmError>(())
+            }))
+        } else {
+            None
+        };
+
         let stdout = child
             .stdout
             .take()
@@ -353,6 +372,13 @@ impl AgentProvider {
                 }
             }
         }
+        // The stdout stream ended — the prompt write must have finished
+        // too (or the child died mid-write). Await it so a broken pipe
+        // surfaces as an error instead of a detached-task leak.
+        if let Some(task) = stdin_task {
+            task.await
+                .map_err(|e| LlmError::Cli(format!("agent stdin task: {e}")))??;
+        }
         let status = child
             .wait()
             .await
@@ -368,7 +394,13 @@ impl AgentProvider {
                 self.spec,
             ));
         }
-        if full.is_empty() && !stderr_tail.is_empty() {
+        // A clean exit with no reply text would persist an empty
+        // assistant message and fire `ask:done` with "" — surface it as
+        // a provider failure so the failover chain moves on.
+        if full.is_empty() {
+            if stderr_tail.is_empty() {
+                return Err(LlmError::Cli(format!("{}: no output", self.spec.bin)));
+            }
             return Err(map_exit_error(
                 status.code(),
                 &stderr_tail,
@@ -439,7 +471,7 @@ fn parser_for_spec(spec: &AgentSpec) -> Box<dyn AgentParser> {
         "claude" => Box::new(ClaudeParser::default()),
         "codex" => Box::new(CodexParser),
         "opencode" => Box::new(OpencodeParser::default()),
-        "gemini" => Box::new(GeminiParser),
+        "gemini" => Box::new(GeminiParser::default()),
         _ => Box::new(DevinParser), // devin + test fakes: plain text
     }
 }
@@ -655,18 +687,44 @@ impl AgentParser for OpencodeParser {
 }
 
 /// `gemini -p --output-format stream-json`: assistant `message` events
-/// with `"delta":true` carry text; the terminal `result` event carries
+/// carry text — as `"delta":true` chunks in stream mode, or a single
+/// non-delta message on builds that don't stream. A delta marks
+/// `emitted` so a trailing full message can't double-send (the same
+/// fallback `ClaudeParser` keeps for non-streaming builds). `error` /
+/// `severity:"error"` events abort; the terminal `result` event carries
 /// stats. Event names verified against the installed binary — adjust
 /// here, never the caller.
-pub(crate) struct GeminiParser;
+#[derive(Default)]
+pub(crate) struct GeminiParser {
+    emitted: bool,
+}
 
 impl AgentParser for GeminiParser {
     fn line(&mut self, line: &str) -> Result<Vec<ParsedLine>, LlmError> {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             return Ok(vec![]);
         };
+        // Protocol-level failures — surfaced here, before the message
+        // arm, so they can't silently end the stream with an empty reply.
+        if v["type"].as_str() == Some("error") || v["severity"].as_str() == Some("error") {
+            return Err(LlmError::Cli(
+                v["error"]["message"]
+                    .as_str()
+                    .or_else(|| v["message"].as_str())
+                    .or_else(|| v["content"].as_str())
+                    .unwrap_or("gemini error")
+                    .to_string(),
+            ));
+        }
         match v["type"].as_str() {
             Some("message") if v["role"].as_str() == Some("assistant") => {
+                if v["delta"].as_bool().unwrap_or(false) {
+                    self.emitted = true;
+                } else if self.emitted {
+                    // The deltas already streamed this reply — a
+                    // non-delta copy would double-emit it.
+                    return Ok(vec![]);
+                }
                 Ok(vec![ParsedLine {
                     token: v["content"].as_str().map(String::from),
                     usage: None,
@@ -947,7 +1005,7 @@ mod tests {
 
     #[test]
     fn gemini_delta_and_result_events() {
-        let mut p = GeminiParser;
+        let mut p = GeminiParser::default();
         // Event names verified against `gemini -p --output-format
         // stream-json` — delta messages carry {"role":"assistant","content":"…"}
         // and a final stats/result object carries usage.
@@ -959,5 +1017,111 @@ mod tests {
             .line(r#"{"type":"result","timestamp":0,"status":"success","stats":{"input_tokens":5,"output_tokens":1}}"#)
             .unwrap();
         assert_eq!(u[0].usage.unwrap().input, Some(5));
+    }
+
+    #[test]
+    fn gemini_non_delta_message_after_deltas_does_not_double_emit() {
+        let mut p = GeminiParser::default();
+        p.line(r#"{"type":"message","role":"assistant","content":"Hi","delta":true}"#)
+            .unwrap();
+        p.line(r#"{"type":"message","role":"assistant","content":" there","delta":true}"#)
+            .unwrap();
+        // A full non-delta copy of the streamed reply must not emit again.
+        let out = p
+            .line(r#"{"type":"message","role":"assistant","content":"Hi there"}"#)
+            .unwrap();
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn gemini_non_delta_message_emits_when_no_deltas_streamed() {
+        // Builds without delta streaming send one assistant message —
+        // it's the only text we get, so it must surface.
+        let mut p = GeminiParser::default();
+        let out = p
+            .line(r#"{"type":"message","role":"assistant","content":"full reply"}"#)
+            .unwrap();
+        assert_eq!(out[0].token.as_deref(), Some("full reply"));
+    }
+
+    #[test]
+    fn gemini_error_events_fail_the_stream() {
+        let mut p = GeminiParser::default();
+        let err = p
+            .line(r#"{"type":"error","error":{"message":"rate limited"}}"#)
+            .unwrap_err();
+        assert!(matches!(err, LlmError::Cli(_)));
+        assert!(err.to_string().contains("rate limited"));
+        let mut p = GeminiParser::default();
+        let err = p
+            .line(r#"{"type":"message","severity":"error","message":"quota exceeded"}"#)
+            .unwrap_err();
+        assert!(matches!(err, LlmError::Cli(_)));
+        assert!(err.to_string().contains("quota exceeded"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn large_stdin_prompt_and_stdout_burst_dont_deadlock() {
+        // Regression for the sequential-IO deadlock: the fake emits a
+        // stdout burst LARGER than the OS pipe buffer before it ever
+        // reads stdin, while a >64KB prompt is in flight. If the stdin
+        // write ran before the drains, both sides would block forever —
+        // the timeout makes that a failure instead of a hung test.
+        let dir = std::env::temp_dir().join(format!("marvis-fake-io-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("fake-agent");
+        std::fs::write(&bin, "#!/bin/sh\nyes | head -n 50000\ncat >/dev/null\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let spec = AgentSpec {
+            bin: bin.to_str().unwrap().to_owned().leak(),
+            probe_args: &["--version"],
+            prompt_via: PromptVia::Stdin,
+            auth_hint: "",
+        };
+        let spec: &'static AgentSpec = Box::leak(Box::new(spec));
+        let p = AgentProvider::for_test(spec, bin.clone());
+        let reply = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            p.stream_chat(
+                &[ChatMessage::text(Role::User, "x".repeat(100_000))],
+                &mut |_| {},
+            ),
+        )
+        .await
+        .expect("stream_chat deadlocked on full pipes")
+        .unwrap();
+        assert!(reply.full.len() > 65_536);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn clean_exit_with_no_output_is_a_cli_error() {
+        // exit 0 + empty stdout would otherwise persist an empty
+        // assistant reply — it must fail so the chain moves on.
+        let dir =
+            std::env::temp_dir().join(format!("marvis-fake-quiet-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("fake-agent");
+        std::fs::write(&bin, "#!/bin/sh\ncat >/dev/null\nexit 0\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let spec = AgentSpec {
+            bin: bin.to_str().unwrap().to_owned().leak(),
+            probe_args: &["--version"],
+            prompt_via: PromptVia::Stdin,
+            auth_hint: "",
+        };
+        let spec: &'static AgentSpec = Box::leak(Box::new(spec));
+        let p = AgentProvider::for_test(spec, bin.clone());
+        let err = p
+            .stream_chat(&[ChatMessage::text(Role::User, "hi")], &mut |_| {})
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LlmError::Cli(_)));
+        assert!(err.to_string().contains("no output"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

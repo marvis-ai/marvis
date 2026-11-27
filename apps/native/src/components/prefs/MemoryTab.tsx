@@ -18,7 +18,7 @@ import {
   type ModelSelection,
 } from '@/lib/commands';
 import { EV_MEMORY_CHANGED, useTauriEvent } from '@/lib/events';
-import { orderedProviders, providerLabel } from '@/lib/providers';
+import { orderedProviders, providerFor, providerLabel } from '@/lib/providers';
 import {
   BTN_DANGER,
   BTN_OUTLINE,
@@ -67,12 +67,15 @@ export const MemoryTab = ({ data }: { data: PrefsData }) => {
   /** The current Ask selection — suggested while `memory.provider` /
    * `memory.model` are empty. `data.selected` is the resolved chain
    * head; before it lands, fall back to the first enabled provider's
-   * remembered model. Suggestion only — enabling still writes it
-   * explicitly. */
+   * remembered model. Agent CLIs are excluded — they can't serve memory
+   * hooks. Suggestion only — enabling still writes it explicitly. */
   const suggested: ModelSelection | null = useMemo(() => {
-    if (data.selected) return data.selected;
+    if (data.selected && !providerFor(data.selected.provider)?.cli) {
+      return data.selected;
+    }
     const head = config?.providers.order.find(
-      (id) => !config.providers.disabled.includes(id),
+      (id) =>
+        !config.providers.disabled.includes(id) && !providerFor(id)?.cli,
     );
     const m = head ? config?.providers.models[head] : undefined;
     return head && m ? { provider: head, model: m } : null;
@@ -272,13 +275,15 @@ export const MemoryTab = ({ data }: { data: PrefsData }) => {
             onChange={(e) => setProvider(e.target.value)}
             aria-label='Memory provider'>
             <option value=''>Select provider</option>
-            {orderedProviders(config?.providers.order).map((d) => (
-              <option
-                key={d.id}
-                value={d.id}>
-                {providerLabel(d.id, config?.compat.name ?? '')}
-              </option>
-            ))}
+            {orderedProviders(config?.providers.order)
+              .filter((d) => !d.cli)
+              .map((d) => (
+                <option
+                  key={d.id}
+                  value={d.id}>
+                  {providerLabel(d.id, config?.compat.name ?? '')}
+                </option>
+              ))}
           </select>
         </div>
         <div className='mt-2.5 flex items-center gap-2'>

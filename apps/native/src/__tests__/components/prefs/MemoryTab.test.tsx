@@ -157,6 +157,38 @@ test('confirms before enabling and disabling', async () => {
   expect(configWrites).toContainEqual({ key: 'memory.enabled', value: false });
 });
 
+test('cli agent providers are not offered or suggested for memory', async () => {
+  const cliConfig = {
+    memory: { enabled: false, provider: '', model: '' },
+    providers: {
+      order: ['devin', 'codex', 'openai'],
+      disabled: [],
+      models: { openai: 'gpt-4o', devin: '', codex: '' },
+    },
+    compat: { name: '', base_url: '' },
+  } as unknown as Config;
+  await act(async () =>
+    root.render(
+      <MemoryTab
+        data={prefsData(cliConfig, { provider: 'devin', model: '' })}
+      />,
+    ),
+  );
+  // The provider select excludes cli defs — they can't serve memory hooks.
+  const select = host.querySelector(
+    'select[aria-label="Memory provider"]',
+  )!;
+  const options = [...select.querySelectorAll('option')].map((o) =>
+    o.textContent?.trim(),
+  );
+  expect(options).toContain('OpenAI');
+  expect(options).not.toContain('Devin');
+  expect(options).not.toContain('Codex CLI');
+  // A cli chain head can't be the suggestion — the fallback finds the
+  // first non-cli provider instead.
+  expect(host.textContent).toContain('gpt-4o');
+});
+
 test('edits, deletes, and refreshes profile facts', async () => {
   facts = [fact];
   await act(async () =>

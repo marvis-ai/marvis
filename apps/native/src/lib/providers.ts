@@ -19,6 +19,8 @@ export interface ProviderDef {
    * providers (Ollama/compatible), which are unusable until a model is
    * picked. */
   defaultModel?: string;
+  /** Local coding-agent CLI — no key field; detection via agents_status. */
+  cli?: boolean;
 }
 
 export const PROVIDERS: ProviderDef[] = [
@@ -54,7 +56,54 @@ export const PROVIDERS: ProviderDef[] = [
     keyOptional: true,
     compat: true,
   },
+  {
+    id: 'claude-code',
+    label: 'Claude Code',
+    keyPlaceholder: '',
+    keyOptional: true,
+    cli: true,
+  },
+  {
+    id: 'codex',
+    label: 'Codex CLI',
+    keyPlaceholder: '',
+    keyOptional: true,
+    cli: true,
+  },
+  {
+    id: 'opencode',
+    label: 'OpenCode',
+    keyPlaceholder: '',
+    keyOptional: true,
+    cli: true,
+  },
+  {
+    id: 'gemini-cli',
+    label: 'Gemini CLI',
+    keyPlaceholder: '',
+    keyOptional: true,
+    cli: true,
+  },
+  {
+    id: 'devin',
+    label: 'Devin',
+    keyPlaceholder: '',
+    keyOptional: true,
+    cli: true,
+  },
 ];
+
+/** Canonical binary names for the cli defs — mirrors `spec.bin` in
+ * `llm/agents.rs` (the PATH lookup fallback). The not-installed note
+ * needs it: `agents_status` only returns `resolved_path` for binaries
+ * that resolved. */
+export const CLI_BINS: Record<string, string> = {
+  'claude-code': 'claude',
+  codex: 'codex',
+  opencode: 'opencode',
+  'gemini-cli': 'gemini',
+  devin: 'devin',
+};
 
 export const providerFor = (id: string): ProviderDef | undefined =>
   PROVIDERS.find((p) => p.id === id);

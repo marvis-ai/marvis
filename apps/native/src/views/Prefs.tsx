@@ -19,11 +19,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
+  agentsStatus,
   configGet,
   keystoreStatus,
   modelGetSelected,
   openDevTools,
   prefsMode,
+  type AgentStatus,
   type Config,
   type KeystoreStatus,
   type ModelSelection,
@@ -50,20 +52,23 @@ const Prefs = () => {
   const [status, setStatus] = useState<KeystoreStatus | null>(null);
   const [config, setConfig] = useState<Config | null>(null);
   const [selected, setSelected] = useState<ModelSelection | null>(null);
+  const [agents, setAgents] = useState<AgentStatus[]>([]);
   const [bootError, setBootError] = useState(false);
 
   const bootstrap = useCallback(async () => {
     try {
-      const [m, ks, cfg, sel] = await Promise.all([
+      const [m, ks, cfg, sel, ag] = await Promise.all([
         prefsMode(),
         keystoreStatus(),
         configGet(),
         modelGetSelected(),
+        agentsStatus(),
       ]);
       setMode(m === 'onboarding' ? 'onboarding' : 'settings');
       setStatus(ks);
       setConfig(cfg);
       setSelected(sel);
+      setAgents(ag);
       setBootError(false);
     } catch {
       setBootError(true);
@@ -94,6 +99,7 @@ const Prefs = () => {
     status,
     config,
     selected,
+    agents,
     setStatus,
     setConfig,
     setSelected,

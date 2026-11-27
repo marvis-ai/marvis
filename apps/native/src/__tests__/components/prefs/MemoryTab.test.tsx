@@ -77,6 +77,7 @@ const prefsData = (c: Config, selected: ModelSelection | null) => ({
   config: c,
   selected,
   status: null,
+  agents: [],
   setStatus: () => {},
   setConfig: () => {},
   setSelected: () => {},

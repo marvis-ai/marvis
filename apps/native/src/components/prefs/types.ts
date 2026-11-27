@@ -1,4 +1,9 @@
-import type { Config, KeystoreStatus, ModelSelection } from '@/lib/commands';
+import type {
+  AgentStatus,
+  Config,
+  KeystoreStatus,
+  ModelSelection,
+} from '@/lib/commands';
 
 /**
  * The shared surface the prefs window loads once (`views/Prefs.tsx`) and
@@ -12,6 +17,9 @@ export interface PrefsData {
   /** The resolved chain head (`model_get_selected`) — `null` when no
    * provider is usable. Reorder/switch/key writes all re-resolve it. */
   selected: ModelSelection | null;
+  /** `agents_status` probe — read-only detection for the cli provider
+   * rows (installed? resolved path? version? spawn workdir). */
+  agents: AgentStatus[];
   setStatus: (s: KeystoreStatus) => void;
   setConfig: (c: Config) => void;
   setSelected: (s: ModelSelection | null) => void;

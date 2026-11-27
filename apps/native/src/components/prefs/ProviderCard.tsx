@@ -18,6 +18,12 @@
  * and a free-text model field with its live `/models` listing attached
  * as a datalist — no static catalog exists for an arbitrary endpoint.
  *
+ * Cli providers (local coding-agent CLIs) have no key field at all:
+ * the row's state comes from `agents_status` — the resolved binary path
+ * and version when installed, a "not found on PATH" note otherwise —
+ * plus the agent's resolved spawn workdir. Their model field is the
+ * same free-text Input + datalist the compatible endpoint uses.
+ *
  * Model memory is per-provider (`providers.models.<id>`): the picker
  * persists this row's model; which provider actually answers is decided
  * by `providers.order` — the `primary` tag marks that row.
@@ -34,7 +40,7 @@ import {
   modelSetSelected,
   modelValidateKey,
 } from '@/lib/commands';
-import { providerLabel, type ProviderDef } from '@/lib/providers';
+import { CLI_BINS, providerLabel, type ProviderDef } from '@/lib/providers';
 import {
   BTN_LG,
   BTN_LINK,
@@ -111,8 +117,18 @@ export const ProviderCard = ({
 
   const masked = status?.keys.find(([p]) => p === def.id)?.[1] ?? null;
   const compatConfigured = !!config?.compat.base_url;
+  /** The `agents_status` row for cli defs — detection, never stored keys. */
+  const agent = def.cli
+    ? data.agents.find((a) => a.id === def.id)
+    : undefined;
   const isSet =
-    def.id === 'ollama' ? false : def.compat ? compatConfigured : !!masked;
+    def.id === 'ollama'
+      ? false
+      : def.cli
+        ? (agent?.installed ?? false)
+        : def.compat
+          ? compatConfigured
+          : !!masked;
   /** This provider's remembered model (`providers.models.<id>`). */
   const remembered = config?.providers.models[def.id] ?? '';
   /** What the provider would answer with — memory or the static default
@@ -123,9 +139,11 @@ export const ProviderCard = ({
    * ON when the provider could actually answer — key where one is
    * required (hosted providers always resolve a model via the static
    * first), `base_url` + a picked model for a compatible endpoint, a
-   * picked model for Ollama. Turning OFF is always allowed. */
-  const usable =
-    def.id === 'ollama'
+   * picked model for Ollama, a resolved binary for a cli agent.
+   * Turning OFF is always allowed. */
+  const usable = def.cli
+    ? !!agent?.installed
+    : def.id === 'ollama'
       ? remembered !== ''
       : def.compat
         ? compatConfigured && remembered !== ''
@@ -133,17 +151,23 @@ export const ProviderCard = ({
   /** Why the switch won't turn on — surfaced as the tooltip. */
   const enableHint = usable
     ? undefined
-    : def.id === 'ollama'
-      ? 'Pick a model first — expand and check the daemon'
-      : def.compat
-        ? compatConfigured
-          ? 'Pick a model first'
-          : 'Set the endpoint first'
-        : 'Save an API key first';
+    : def.cli
+      ? 'Install the CLI first'
+      : def.id === 'ollama'
+        ? 'Pick a model first — expand and check the daemon'
+        : def.compat
+          ? compatConfigured
+            ? 'Pick a model first'
+            : 'Set the endpoint first'
+          : 'Save an API key first';
 
-  // Prototype state text: masked key + chosen model (`…7B2q · gpt-4o`).
-  const stateText =
-    def.id === 'ollama'
+  // Prototype state text: masked key + chosen model (`…7B2q · gpt-4o`);
+  // a cli row shows its resolved binary path + probed version instead.
+  const stateText = def.cli
+    ? agent?.installed
+      ? [agent.resolved_path, agent.version].filter(Boolean).join(' · ')
+      : 'not installed'
+    : def.id === 'ollama'
       ? 'local · no key needed'
       : def.compat
         ? compatConfigured
@@ -406,7 +430,36 @@ export const ProviderCard = ({
           </>
         )}
 
-        {def.id !== 'ollama' && (
+        {def.cli && (
+          <>
+            {agent?.installed ? (
+              <p className={cn(PROV_NOTE, 'mt-0 mb-2.5')}>
+                <span className={NUM}>{agent.resolved_path}</span>
+                {agent.version && (
+                  <>
+                    {' '}
+                    · <span className={NUM}>{agent.version}</span>
+                  </>
+                )}
+              </p>
+            ) : (
+              <p className={cn(PROV_NOTE, 'mt-0 mb-2.5')}>
+                {CLI_BINS[def.id] ?? def.id} not found on PATH — install it
+                and reopen Settings
+              </p>
+            )}
+            {agent?.workdir && (
+              <p className={cn(PROV_NOTE, 'mt-0 mb-2.5')}>
+                works in <span className={NUM}>{agent.workdir}</span>
+              </p>
+            )}
+            <p className={cn(PROV_NOTE, 'mt-0 mb-2.5')}>
+              Runs its own tools in that folder — the chat shows text only.
+            </p>
+          </>
+        )}
+
+        {def.id !== 'ollama' && !def.cli && (
           <div className='mt-1.5 flex items-center gap-1.5'>
             {/* A saved key fills the field as the backend's `…last4`
                 mask (readOnly, type=text so the mask stays readable);
@@ -510,7 +563,7 @@ export const ProviderCard = ({
 
         <div className='mt-2.5 flex items-center gap-2'>
           <span className={LBL}>Model</span>
-          {def.compat ? (
+          {def.compat || def.cli ? (
             <>
               <Input
                 className={FIELD}
@@ -523,9 +576,15 @@ export const ProviderCard = ({
                   modelText.trim() &&
                   chooseModel(modelText.trim())
                 }
-                placeholder='model id — e.g. llama-3.3-70b-versatile'
+                placeholder={
+                  def.cli
+                    ? 'model — blank uses the CLI’s default'
+                    : 'model id — e.g. llama-3.3-70b-versatile'
+                }
                 autoComplete='off'
-                aria-label='Compatible model id'
+                aria-label={
+                  def.cli ? `${label} model` : 'Compatible model id'
+                }
               />
               <datalist id={`models-${def.id}`}>
                 {(models ?? []).map((m) => (

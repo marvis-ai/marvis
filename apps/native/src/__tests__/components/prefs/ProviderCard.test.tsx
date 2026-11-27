@@ -1,0 +1,181 @@
+/// <reference types="bun-types" />
+import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
+import { GlobalWindow } from 'happy-dom';
+import { act } from 'react';
+import type { AgentStatus, Config } from '@/lib/commands';
+import type { PrefsData } from '@/components/prefs/types';
+import { providerFor } from '@/lib/providers';
+
+// A module-scope window lets react-dom import; each test re-seats the
+// globals — other files' tests swap in their own GlobalWindow mid-suite.
+let win = new GlobalWindow();
+Object.assign(globalThis, {
+  window: win,
+  document: win.document,
+  navigator: win.navigator,
+  IS_REACT_ACT_ENVIRONMENT: true,
+});
+const { createRoot } = await import('react-dom/client');
+
+const calls: (string | number | boolean | null)[][] = [];
+mock.module('@tauri-apps/api/core', () => ({
+  convertFileSrc: (path: string) => path,
+  invoke: (command: string, args?: Record<string, unknown>) => {
+    if (command === 'model_list_available')
+      return Promise.resolve(['devin-1', 'devin-mini']);
+    if (command === 'model_set_selected') {
+      calls.push([
+        'model_set_selected',
+        args!.provider as string,
+        args!.model as string,
+      ]);
+      return Promise.resolve({
+        provider: args!.provider,
+        model: args!.model,
+      });
+    }
+    if (command === 'model_get_selected') return Promise.resolve(null);
+    if (command === 'provider_set_enabled') return Promise.resolve(config);
+    throw new Error(`Unexpected command: ${command}`);
+  },
+}));
+
+const { ProviderCard } = await import('@/components/prefs/ProviderCard');
+
+const config = (devinModel = '') =>
+  ({
+    providers: {
+      order: [],
+      disabled: [],
+      models: devinModel ? { devin: devinModel } : {},
+    },
+    compat: { name: '', base_url: '' },
+  }) as unknown as Config;
+
+const installed: AgentStatus = {
+  id: 'devin',
+  installed: true,
+  resolved_path: '/opt/devin/bin/devin',
+  version: 'devin 0.4.2',
+  auth_hint: 'run `devin auth login` to sign in',
+  workdir: '/Users/test/work',
+};
+const missing: AgentStatus = {
+  ...installed,
+  installed: false,
+  resolved_path: '',
+  version: '',
+};
+
+const prefsData = (agents: AgentStatus[], c: Config): PrefsData => ({
+  status: { keys: [] },
+  config: c,
+  selected: null,
+  agents,
+  setStatus: () => {},
+  setConfig: () => {},
+  setSelected: () => {},
+});
+
+const drag = {
+  grip: { onDragStart: () => {}, onDragEnd: () => {}, onKeyDown: () => {} },
+  row: { onDragOver: () => {}, onDragLeave: () => {}, onDrop: () => {} },
+  active: false,
+  over: false,
+};
+
+const render = (agents: AgentStatus[], c = config()) =>
+  act(async () =>
+    root.render(
+      <ProviderCard
+        def={providerFor('devin')!}
+        data={prefsData(agents, c)}
+        enabled={false}
+        isPrimary={false}
+        onToggleEnabled={() => {}}
+        drag={drag}
+      />,
+    ),
+  );
+
+const enableSwitch = () =>
+  host.querySelector('button[role="switch"]') as HTMLButtonElement | null;
+const expander = () =>
+  host.querySelector('button[aria-expanded]') as HTMLButtonElement;
+
+let host: HTMLDivElement;
+let root: ReturnType<typeof createRoot>;
+beforeEach(() => {
+  calls.length = 0;
+  // Fresh realm per test — `host`, rendered inputs, and `win` stay in one
+  // happy-dom document no matter what earlier files left behind.
+  win = new GlobalWindow();
+  Object.assign(globalThis, {
+    window: win,
+    document: win.document,
+    navigator: win.navigator,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  root = createRoot(host);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+});
+
+test('cli row hides the key field and enables only when installed', async () => {
+  await render([missing]);
+  expect(host.querySelector('input[aria-label="Devin API key"]')).toBeNull();
+  expect(enableSwitch()!.disabled).toBe(true);
+
+  await render([installed]);
+  expect(host.querySelector('input[aria-label="Devin API key"]')).toBeNull();
+  expect(enableSwitch()!.disabled).toBe(false);
+});
+
+test('cli row free-text model writes model_set_selected', async () => {
+  // The free-text model is seeded from `providers.models.devin`; blur
+  // commits it through `chooseModel` → `model_set_selected`.
+  await render([installed], config('devin-1'));
+  await act(async () => expander().click());
+  const input = host.querySelector(
+    'input[aria-label="Devin model"]',
+  ) as HTMLInputElement;
+  expect(input).not.toBeNull();
+  expect(input.value).toBe('devin-1');
+  // The datalist offers the live model list without constraining text.
+  const options = [
+    ...host.querySelectorAll('datalist#models-devin option'),
+  ].map((o) => (o as HTMLOptionElement).value);
+  expect(options).toEqual(['devin-1', 'devin-mini']);
+  await act(async () =>
+    input.dispatchEvent(
+      new win.FocusEvent('focusout', { bubbles: true }) as unknown as Event,
+    ),
+  );
+  expect(calls).toContainEqual(['model_set_selected', 'devin', 'devin-1']);
+});
+
+test('cli row shows path · version when installed', async () => {
+  await render([installed]);
+  expect(host.textContent).toContain('/opt/devin/bin/devin');
+  expect(host.textContent).toContain('devin 0.4.2');
+  // The open body repeats the detection and adds the resolved workdir.
+  await act(async () => expander().click());
+  expect(host.textContent).toContain('/Users/test/work');
+});
+
+test('cli row shows install hint when the binary is missing', async () => {
+  await render([missing]);
+  expect(host.textContent).toContain('not installed');
+  await act(async () => expander().click());
+  expect(host.textContent).toContain(
+    'devin not found on PATH — install it and reopen Settings',
+  );
+  expect(enableSwitch()!.disabled).toBe(true);
+  expect(
+    host.querySelector('span[title="Install the CLI first"]'),
+  ).not.toBeNull();
+});

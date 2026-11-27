@@ -492,7 +492,9 @@ const ByokStep = ({
       </p>
 
       <div className='mt-3.5 mb-3 flex flex-wrap gap-1.5'>
-        {PROVIDERS.map((p) => (
+        {/* Cli agent defs are detection-only rows — the BYOK step only
+            offers providers the wizard can actually configure. */}
+        {PROVIDERS.filter((d) => !d.cli).map((p) => (
           <button
             key={p.id}
             type='button'

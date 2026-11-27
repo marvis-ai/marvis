@@ -168,6 +168,31 @@ export interface Memory {
   updated_at: number;
 }
 
+/** `[agents.<id>]` entry — binary path override, per-agent spawn cwd,
+ *  and raw extra argv appended to every invocation. */
+export interface AgentEntry {
+  command: string;
+  workdir: string;
+  extra_args: string[];
+}
+
+/** `[agents]` section — local coding-agent CLIs. The shared `workdir`
+ *  is the spawn cwd for agents without a per-entry override. */
+export interface AgentPrefs {
+  workdir: string;
+  agents: Record<string, AgentEntry>;
+}
+
+/** `agents_status` row — detection for Settings → Providers cli rows. */
+export interface AgentStatus {
+  id: string;
+  installed: boolean;
+  resolved_path: string;
+  version: string;
+  auth_hint: string;
+  workdir: string;
+}
+
 /** `config_get` / `config_set` return / `config:changed` payload. */
 export interface Config {
   app: AppPrefs;
@@ -180,6 +205,7 @@ export interface Config {
   vision: VisionPrefs;
   prompts: PromptPrefs;
   memory: MemoryPrefs;
+  agents: AgentPrefs;
 }
 
 /** `session_list` row (storage.rs `Session`; `kind` is the `type` column). */
@@ -299,6 +325,14 @@ export const providersReorder = (order: string[]) =>
 /** Flip one provider's enabled switch (`providers.disabled`). */
 export const providerSetEnabled = (provider: string, enabled: boolean) =>
   invoke<Config>('provider_set_enabled', { provider, enabled });
+
+// ---------------------------------------------------------------------------
+// agents — local coding-agent CLIs
+// ---------------------------------------------------------------------------
+
+/** Probe every cli agent's binary — installed?, where, which version.
+ *  Read-only; missing binaries resolve as data, not errors. */
+export const agentsStatus = () => invoke<AgentStatus[]>('agents_status');
 
 // ---------------------------------------------------------------------------
 // ask

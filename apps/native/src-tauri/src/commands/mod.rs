@@ -2,6 +2,7 @@
 //! `crate::run`'s `tauri::generate_handler!`; every name is re-exported at
 //! crate root so command internals keep resolving as `crate::helper`.
 
+mod agents;
 mod ask;
 mod capture;
 mod config;
@@ -18,6 +19,7 @@ mod voice_models;
 mod voiceprint;
 mod windows;
 
+pub(crate) use agents::*;
 pub(crate) use ask::*;
 pub(crate) use capture::*;
 pub(crate) use config::*;

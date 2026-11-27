@@ -394,13 +394,11 @@ pub struct AgentEntry {
 
 impl AgentPrefs {
     /// The configured entry for `id` — defaults when absent.
-    #[allow(dead_code)] // consumed by the agents spawn path (agents feature)
     pub fn entry_for(&self, id: &str) -> AgentEntry {
         self.entries.get(id).cloned().unwrap_or_default()
     }
 
     /// Spawn cwd resolution: per-agent override → shared → home dir.
-    #[allow(dead_code)] // consumed by the agents spawn path (agents feature)
     pub fn workdir_for(&self, id: &str) -> String {
         if let Some(w) = self
             .entries

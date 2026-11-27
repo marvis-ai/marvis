@@ -174,6 +174,7 @@ pub struct AgentProvider {
 
 impl AgentProvider {
     /// Test/dev constructor — `bin` is taken verbatim.
+    #[allow(dead_code)] // test-only seam — prod construction goes through make_agent_provider
     pub(crate) fn for_test(spec: &'static AgentSpec, bin: PathBuf) -> Self {
         Self {
             spec,
@@ -456,6 +457,38 @@ pub fn make_agent_provider(
     Some(Box::new(AgentProvider::new(
         spec, bin, model, entry, workdir,
     )))
+}
+
+/// `devin models list --format json` → model ids for the Settings
+/// datalist. Any failure → empty (the every-failure-is-[] contract
+/// `model_list_available` already keeps for Ollama/compatible).
+pub async fn devin_models(bin: &Path, workdir: &str) -> Vec<String> {
+    let fut = tokio::process::Command::new(bin)
+        .args(["models", "list", "--format", "json"])
+        .current_dir(workdir)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let Ok(Ok(o)) = tokio::time::timeout(VALIDATE_TIMEOUT, fut).await else {
+        return Vec::new();
+    };
+    if !o.status.success() {
+        return Vec::new();
+    }
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&o.stdout) else {
+        return Vec::new();
+    };
+    // Accept either a bare array or {"models":[…]}; each entry's id/name.
+    let list = v.as_array().or_else(|| v["models"].as_array());
+    list.map(|arr| {
+        arr.iter()
+            .filter_map(|m| {
+                m["id"].as_str().or_else(|| m["name"].as_str()).map(String::from)
+            })
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 /// Plain-text passthrough: `devin -p` writes the reply to stdout.

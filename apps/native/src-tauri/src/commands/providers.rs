@@ -109,6 +109,26 @@ pub(crate) fn provider_candidates(cfg: &Config, ks: &Keystore) -> Vec<ProviderCa
         .filter(|id| cfg.providers.is_enabled(id))
         .filter_map(|id| {
             let kind = ProviderKind::from_str(id)?;
+            let model = cfg.providers.model_for(id);
+            if model.is_empty() && !kind.model_optional() {
+                return None; // live-list provider with nothing selected
+            }
+            if kind.is_cli() {
+                // Agents: no key, no required model — but the binary
+                // must resolve or the candidate can't answer.
+                let entry = cfg.agents.entry_for(id);
+                let spec = llm::agents::spec_for(kind)?;
+                if llm::agents::resolve_binary(&entry, spec).is_none() {
+                    return None; // CLI not installed — never head the chain
+                }
+                let workdir = cfg.agents.workdir_for(id);
+                return llm::agents::make_agent_provider(kind, model.clone(), entry, workdir)
+                    .map(|provider| ProviderCandidate {
+                        id: id.clone(),
+                        provider: std::sync::Arc::from(provider),
+                        model,
+                    });
+            }
             let api_key = ks.key(id);
             if api_key.is_none() && !kind.key_optional() {
                 return None; // no key — can't answer
@@ -116,10 +136,6 @@ pub(crate) fn provider_candidates(cfg: &Config, ks: &Keystore) -> Vec<ProviderCa
             let base_url = Some(cfg.compat.base_url.clone()).filter(|u| !u.is_empty());
             if kind == ProviderKind::Compatible && base_url.is_none() {
                 return None; // endpoint never configured
-            }
-            let model = cfg.providers.model_for(id);
-            if model.is_empty() {
-                return None; // live-list provider with nothing selected
             }
             Some(ProviderCandidate {
                 id: id.clone(),
@@ -431,6 +447,22 @@ pub(crate) async fn model_list_available(app: AppHandle, provider: String) -> Ve
                     .collect()
             } else {
                 live
+            }
+        }
+        Some(ProviderKind::Devin) => {
+            let state = app.state::<AppState>();
+            let (bin, workdir) = {
+                let cfg = state.config.lock();
+                let entry = cfg.agents.entry_for("devin");
+                (
+                    llm::agents::spec_for(ProviderKind::Devin)
+                        .and_then(|s| llm::agents::resolve_binary(&entry, s)),
+                    cfg.agents.workdir_for("devin"),
+                )
+            };
+            match bin {
+                Some(bin) => llm::agents::devin_models(&bin, &workdir).await,
+                None => Vec::new(),
             }
         }
         Some(kind) => llm::static_models(kind)

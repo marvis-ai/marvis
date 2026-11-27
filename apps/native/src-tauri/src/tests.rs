@@ -654,6 +654,16 @@ fn provider_chain_falls_back_past_unusable_providers() {
     {
         let mut cfg = state.config.lock();
         // openai first but no key; gemini disabled; anthropic wins.
+        // Pin order to the API ids — whether agent CLIs are installed
+        // is environment-dependent, not what this test exercises.
+        cfg.providers.order = vec![
+            "openai".into(),
+            "gemini".into(),
+            "anthropic".into(),
+            "openrouter".into(),
+            "ollama".into(),
+            "compatible".into(),
+        ];
         cfg.providers.disabled = vec!["gemini".into()];
     }
     let (cfg, ks) = (state.config.lock(), state.keystore.lock());
@@ -672,6 +682,16 @@ fn provider_chain_keeps_keyless_providers_with_models() {
     let state = AppState::for_test(&tmp);
     {
         let mut cfg = state.config.lock();
+        // Pin order to the API ids — installed agent CLIs would
+        // otherwise join the chain, which isn't this test's subject.
+        cfg.providers.order = vec![
+            "openai".into(),
+            "anthropic".into(),
+            "gemini".into(),
+            "openrouter".into(),
+            "ollama".into(),
+            "compatible".into(),
+        ];
         cfg.providers
             .models
             .insert("ollama".into(), "qwen3:8b".into());
@@ -697,6 +717,16 @@ fn provider_chain_requires_a_base_url_for_compatible() {
     let state = AppState::for_test(&tmp);
     {
         let mut cfg = state.config.lock();
+        // Pin order to the API ids — installed agent CLIs would
+        // otherwise join the chain, which isn't this test's subject.
+        cfg.providers.order = vec![
+            "openai".into(),
+            "anthropic".into(),
+            "gemini".into(),
+            "openrouter".into(),
+            "ollama".into(),
+            "compatible".into(),
+        ];
         cfg.providers
             .models
             .insert("compatible".into(), "llama-3.3-70b".into());
@@ -806,4 +836,26 @@ fn memory_commands_and_event_are_registered() {
     assert!(source.contains("memory_delete,"));
     assert!(source.contains("memory_history,"));
     assert!(source.contains(concat!("memory", ":changed")));
+}
+
+/// `agents_status` is registered, wraps the spec table, and stays
+/// callable at any gate (status probes are read-only).
+#[test]
+fn agents_status_is_in_the_command_contract() {
+    let lib = include_str!("lib.rs");
+    assert!(lib.contains(concat!("agents", "_status,")));
+    let src = include_str!("commands/agents.rs");
+    assert!(src.contains("pub(crate) async fn agents_status("));
+    assert!(src.contains("spec_for("));
+    assert!(src.contains("resolve_binary("));
+}
+
+/// Agent candidates: no key requirement, no model requirement, but the
+/// binary must resolve — a missing CLI must never head the chain.
+#[test]
+fn agent_candidates_require_resolvable_binary() {
+    let src = include_str!("commands/providers.rs");
+    assert!(src.contains("kind.is_cli()"));
+    assert!(src.contains("resolve_binary("));
+    assert!(src.contains("model_optional()"));
 }

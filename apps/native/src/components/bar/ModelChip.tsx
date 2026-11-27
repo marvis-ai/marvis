@@ -31,12 +31,12 @@ export const ModelChip = ({
   return (
     <span
       title={full}
-      className='group flex h-7 flex-none cursor-default items-center gap-1.5 rounded-full bg-fg-soft px-2 text-[11.5px] font-medium text-foreground transition-colors duration-(--motion-fast) hover:bg-[color-mix(in_oklch,var(--fg)_14%,transparent)]'>
+      className='group flex flex-none cursor-default items-center gap-1.5 text-[11.5px] font-medium text-foreground'>
       <ProviderIcon
         provider={selection?.provider ?? ''}
         compatName={config?.compat.name ?? ''}
         compatBase={config?.compat.base_url ?? ''}
-        className='size-3.5 text-[11px]'
+        className='size-5'
       />
       <span className='max-w-0 overflow-hidden whitespace-nowrap transition-all duration-(--motion-fast) group-hover:max-w-36'>
         {reveal}

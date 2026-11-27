@@ -80,7 +80,7 @@ const render = (selection: ModelSelection | null) =>
 
 const chip = () => host.querySelector('button') as HTMLButtonElement;
 const settingsLink = () =>
-  [...host.querySelectorAll('button')].find(
+  [...document.querySelectorAll('button')].find(
     (b) => b.textContent === 'Execution settings',
   ) as HTMLButtonElement;
 
@@ -121,7 +121,7 @@ test('the chip labels provider · model; an empty chain reads No provider', asyn
 test('click opens the popover; a pick fires model_set_selected', async () => {
   await render(devinSel);
   await act(async () => chip().click());
-  const select = host.querySelector(
+  const select = document.querySelector(
     'select[aria-label="Devin model"]',
   ) as HTMLSelectElement;
   expect(select).not.toBeNull();
@@ -135,7 +135,7 @@ test('click opens the popover; a pick fires model_set_selected', async () => {
   // The resolved chain head is handed back to the bar.
   expect(selections).toEqual([{ provider: 'devin', model: 'devin-mini' }]);
   // A pick closes the popover.
-  expect(host.querySelector('select[aria-label="Devin model"]')).toBeNull();
+  expect(document.querySelector('select[aria-label="Devin model"]')).toBeNull();
 });
 
 test('the popover still opens when providers.efforts is absent entirely', async () => {
@@ -144,7 +144,7 @@ test('the popover still opens when providers.efforts is absent entirely', async 
   await render(devinSel);
   await act(async () => chip().click());
   expect(
-    host.querySelector('select[aria-label="Devin model"]'),
+    document.querySelector('select[aria-label="Devin model"]'),
   ).not.toBeNull();
 });
 

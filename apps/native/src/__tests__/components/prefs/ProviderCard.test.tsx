@@ -150,7 +150,7 @@ test('cli row model trigger opens the popover; a pick writes model_set_selected'
   ) as HTMLButtonElement;
   expect(trigger).not.toBeUndefined();
   await act(async () => trigger.click());
-  const select = host.querySelector(
+  const select = document.querySelector(
     'select[aria-label="Devin model"]',
   ) as HTMLSelectElement;
   expect(select).not.toBeNull();
@@ -167,7 +167,7 @@ test('cli row model trigger opens the popover; a pick writes model_set_selected'
   );
   expect(calls).toContainEqual(['model_set_selected', 'devin', 'devin-mini']);
   // A pick closes the popover.
-  expect(host.querySelector('select[aria-label="Devin model"]')).toBeNull();
+  expect(document.querySelector('select[aria-label="Devin model"]')).toBeNull();
 });
 
 test('cli row shows path · version when installed', async () => {

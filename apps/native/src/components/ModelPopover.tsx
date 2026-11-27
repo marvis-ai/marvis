@@ -4,8 +4,15 @@
  * list, else `suggestedModels` datalist, else free-text), EFFORT row
  * (only when the def exposes a surface), footer (Synced-from-CLI badge
  * + a settings deep-link). Model listing self-fetches on mount.
+ *
+ * Positioning: the popover is PORTALED to `document.body` and placed
+ * with `position: fixed` measured from an invisible anchor marker —
+ * an `absolute` box inside the card's scroll column can be clipped by
+ * `overflow`, trapped by a stacking context, or opened below the fold;
+ * none of that applies here. `placement` stays the preferred side.
  */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Input } from '@marvis/ui';
 import { modelListAvailable } from '@/lib/commands';
 import type { ProviderDef } from '@/lib/providers';
@@ -32,31 +39,11 @@ export const ModelPopover = ({
 }) => {
   const [models, setModels] = useState<string[]>([]);
   const [modelText, setModelText] = useState(rememberedModel);
-  const [dir, setDir] = useState(placement);
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(
+    null,
+  );
+  const anchorRef = useRef<HTMLSpanElement>(null);
   const ref = useRef<HTMLDivElement>(null);
-
-  // `placement` is only the preferred direction — a card near the
-  // window's bottom edge would open `down` below the fold. Measure and
-  // flip to whichever side actually has room.
-  useLayoutEffect(() => {
-    const el = ref.current;
-    const anchor = el?.parentElement;
-    if (!el || !anchor) return;
-    const r = anchor.getBoundingClientRect();
-    if (!r.bottom) return;
-    const need = el.offsetHeight + 8;
-    const below = window.innerHeight - r.bottom;
-    const above = r.top;
-    setDir(
-      placement === 'down'
-        ? below >= need || below >= above
-          ? 'down'
-          : 'up'
-        : above >= need || above >= below
-          ? 'up'
-          : 'down',
-    );
-  }, [placement, models.length]);
 
   useEffect(() => {
     void modelListAvailable(def.id)
@@ -78,6 +65,43 @@ export const ModelPopover = ({
     };
   }, [onClose]);
 
+  // Measure the anchor marker's parent (the trigger's wrapper) and pin
+  // the portaled popover to it. Flip to whichever side fits; when the
+  // anchor is scrolled out of / unmounted (zero rect) keep it hidden.
+  const place = () => {
+    const anchor = anchorRef.current?.parentElement;
+    const el = ref.current;
+    if (!anchor || !el) return;
+    const a = anchor.getBoundingClientRect();
+    if (!a.bottom) {
+      setPos(null);
+      return;
+    }
+    const need = el.offsetHeight + 8;
+    const below = window.innerHeight - a.bottom;
+    const above = a.top;
+    const down =
+      placement === 'down'
+        ? below >= need || below >= above
+        : !(above >= need || above >= below);
+    setPos({
+      top: down ? a.bottom + 8 : a.top - 8 - el.offsetHeight,
+      left: Math.min(
+        Math.max(a.right - el.offsetWidth, 8),
+        Math.max(window.innerWidth - el.offsetWidth - 8, 8),
+      ),
+    });
+  };
+  useLayoutEffect(place, [placement, models.length]);
+  useEffect(() => {
+    window.addEventListener('scroll', place, true);
+    window.addEventListener('resize', place);
+    return () => {
+      window.removeEventListener('scroll', place, true);
+      window.removeEventListener('resize', place);
+    };
+  });
+
   const options =
     rememberedModel && !models.includes(rememberedModel)
       ? [rememberedModel, ...models]
@@ -88,96 +112,108 @@ export const ModelPopover = ({
   const commitModel = (v: string) => onModel(v.trim());
 
   return (
-    <div
-      ref={ref}
-      className={cn(
-        'absolute right-0 z-50 max-h-[60vh] w-60 overflow-y-auto rounded-xl border border-border bg-surface p-3 shadow-lg',
-        dir === 'up' ? 'bottom-full mb-2' : 'top-full mt-2',
-      )}>
-      <p className={LBL}>Model</p>
-      {options.length > 0 ? (
-        <select
-          className={cn(MODEL_SEL, 'mt-1 w-full')}
-          value={rememberedModel}
-          onChange={(e) => onModel(e.target.value)}
-          aria-label={`${def.label} model`}>
-          <option value=''>{def.cli ? 'CLI default' : 'Default'}</option>
-          {options.map((m) => (
-            <option key={m} value={m}>{m}</option>
-          ))}
-        </select>
-      ) : (
-        <>
-          <Input
-            className={cn(FIELD, 'mt-1')}
-            list={`mp-${def.id}`}
-            value={modelText}
-            onChange={(e) => setModelText(e.target.value)}
-            onBlur={() => commitModel(modelText)}
-            onKeyDown={(e) => e.key === 'Enter' && commitModel(modelText)}
-            placeholder='model — blank uses the CLI’s default'
-            autoComplete='off'
-            aria-label={`${def.label} model`}
-          />
-          <datalist id={`mp-${def.id}`}>
-            {(def.suggestedModels ?? []).map((m) => (
-              <option key={m} value={m} />
-            ))}
-          </datalist>
-        </>
-      )}
-
-      {hasEffort && (
-        <>
-          <p className={cn(LBL, 'mt-2.5')}>Effort</p>
-          {def.effortFree ? (
+    <>
+      <span
+        ref={anchorRef}
+        aria-hidden='true'
+        className='pointer-events-none absolute right-0 top-full h-0 w-0'
+      />
+      {createPortal(
+        <div
+          ref={ref}
+          className='fixed z-50 max-h-[60vh] w-60 overflow-y-auto rounded-xl border border-border bg-surface p-3 shadow-lg'
+          style={{
+            top: pos?.top ?? 0,
+            left: pos?.left ?? 0,
+            visibility: pos ? 'visible' : 'hidden',
+          }}>
+          <p className={LBL}>Model</p>
+          {options.length > 0 ? (
+            <select
+              className={cn(MODEL_SEL, 'mt-1 w-full')}
+              value={rememberedModel}
+              onChange={(e) => onModel(e.target.value)}
+              aria-label={`${def.label} model`}>
+              <option value=''>{def.cli ? 'CLI default' : 'Default'}</option>
+              {options.map((m) => (
+                <option key={m} value={m}>{m}</option>
+              ))}
+            </select>
+          ) : (
             <>
               <Input
                 className={cn(FIELD, 'mt-1')}
-                defaultValue={rememberedEffort}
-                onBlur={(e) => onEffort(e.target.value.trim())}
-                onKeyDown={(e) =>
-                  e.key === 'Enter' &&
-                  onEffort((e.target as HTMLInputElement).value.trim())
-                }
-                placeholder='variant — needs a model set'
-                disabled={!rememberedModel}
-                aria-label={`${def.label} effort`}
+                list={`mp-${def.id}`}
+                value={modelText}
+                onChange={(e) => setModelText(e.target.value)}
+                onBlur={() => commitModel(modelText)}
+                onKeyDown={(e) => e.key === 'Enter' && commitModel(modelText)}
+                placeholder='model — blank uses the CLI’s default'
+                autoComplete='off'
+                aria-label={`${def.label} model`}
               />
-              {!rememberedModel && (
-                <p className={cn(PROV_NOTE, 'mt-1')}>requires a model set</p>
+              <datalist id={`mp-${def.id}`}>
+                {(def.suggestedModels ?? []).map((m) => (
+                  <option key={m} value={m} />
+                ))}
+              </datalist>
+            </>
+          )}
+
+          {hasEffort && (
+            <>
+              <p className={cn(LBL, 'mt-2.5')}>Effort</p>
+              {def.effortFree ? (
+                <>
+                  <Input
+                    className={cn(FIELD, 'mt-1')}
+                    defaultValue={rememberedEffort}
+                    onBlur={(e) => onEffort(e.target.value.trim())}
+                    onKeyDown={(e) =>
+                      e.key === 'Enter' &&
+                      onEffort((e.target as HTMLInputElement).value.trim())
+                    }
+                    placeholder='variant — needs a model set'
+                    disabled={!rememberedModel}
+                    aria-label={`${def.label} effort`}
+                  />
+                  {!rememberedModel && (
+                    <p className={cn(PROV_NOTE, 'mt-1')}>requires a model set</p>
+                  )}
+                </>
+              ) : (
+                <select
+                  className={cn(MODEL_SEL, 'mt-1 w-full')}
+                  value={rememberedEffort}
+                  onChange={(e) => onEffort(e.target.value)}
+                  aria-label={`${def.label} effort`}>
+                  <option value=''>Default</option>
+                  {(def.effortOptions ?? []).map((o) => (
+                    <option key={o} value={o}>{o}</option>
+                  ))}
+                </select>
               )}
             </>
-          ) : (
-            <select
-              className={cn(MODEL_SEL, 'mt-1 w-full')}
-              value={rememberedEffort}
-              onChange={(e) => onEffort(e.target.value)}
-              aria-label={`${def.label} effort`}>
-              <option value=''>Default</option>
-              {(def.effortOptions ?? []).map((o) => (
-                <option key={o} value={o}>{o}</option>
-              ))}
-            </select>
           )}
-        </>
-      )}
 
-      <div className='mt-2.5 flex items-center justify-between'>
-        {def.cli && models.length > 0 ? (
-          <span className={cn(NUM, 'text-[10px] text-muted-foreground')}>
-            Synced from CLI
-          </span>
-        ) : (
-          <span />
-        )}
-        <button
-          type='button'
-          className='text-[11px] font-medium text-accent hover:underline'
-          onClick={onOpenSettings}>
-          Execution settings
-        </button>
-      </div>
-    </div>
+          <div className='mt-2.5 flex items-center justify-between'>
+            {def.cli && models.length > 0 ? (
+              <span className={cn(NUM, 'text-[10px] text-muted-foreground')}>
+                Synced from CLI
+              </span>
+            ) : (
+              <span />
+            )}
+            <button
+              type='button'
+              className='text-[11px] font-medium text-accent hover:underline'
+              onClick={onOpenSettings}>
+              Execution settings
+            </button>
+          </div>
+        </div>,
+        document.body,
+      )}
+    </>
   );
 };

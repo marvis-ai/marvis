@@ -87,19 +87,19 @@ test('a plain cli def has no effort surface at all', async () => {
   // with an empty live list and no suggestions the model falls back to a
   // free-text input + (empty) datalist.
   await render('gemini-cli');
-  expect(host.querySelector('[aria-label="Gemini CLI effort"]')).toBeNull();
-  expect(host.textContent).not.toContain('Effort');
+  expect(document.querySelector('[aria-label="Gemini CLI effort"]')).toBeNull();
+  expect(document.body.textContent).not.toContain('Effort');
   expect(
-    host.querySelector('input[aria-label="Gemini CLI model"]'),
+    document.querySelector('input[aria-label="Gemini CLI model"]'),
   ).not.toBeNull();
   expect(
-    host.querySelectorAll('datalist#mp-gemini-cli option').length,
+    document.querySelectorAll('datalist#mp-gemini-cli option').length,
   ).toBe(0);
 });
 
 test('claude-code renders effort as a select over its fixed options', async () => {
   await render('claude-code', 'sonnet', 'high');
-  const select = host.querySelector(
+  const select = document.querySelector(
     'select[aria-label="Claude Code effort"]',
   ) as HTMLSelectElement | null;
   expect(select).not.toBeNull();
@@ -118,15 +118,15 @@ test('opencode renders effort as a free-text variant field', async () => {
   // `effortFree` merges into `--model` as model#variant — without a model
   // there is nothing to attach the variant to, so the field stays disabled.
   await render('opencode');
-  let input = host.querySelector(
+  let input = document.querySelector(
     'input[aria-label="OpenCode effort"]',
   ) as HTMLInputElement;
   expect(input).not.toBeNull();
   expect(input.disabled).toBe(true);
-  expect(host.textContent).toContain('requires a model set');
+  expect(document.body.textContent).toContain('requires a model set');
 
   await render('opencode', 'openai/gpt-5.2', 'fast');
-  input = host.querySelector(
+  input = document.querySelector(
     'input[aria-label="OpenCode effort"]',
   ) as HTMLInputElement;
   expect(input.disabled).toBe(false);
@@ -137,7 +137,7 @@ test('the model select commits through onModel', async () => {
   // A live list renders the select; a remembered model missing from the
   // list stays pinned as the first option so the pick never looks lost.
   await render('claude-code', 'stale-model');
-  const select = host.querySelector(
+  const select = document.querySelector(
     'select[aria-label="Claude Code model"]',
   ) as HTMLSelectElement;
   expect([...select.options].map((o) => o.value)).toEqual([
@@ -160,7 +160,7 @@ test('the CLI-default option is always present, even with a model remembered', a
   // Revert path: once a model is picked the '' option must stay in the
   // select or there is no way back to the CLI default.
   await render('claude-code', 'sonnet');
-  const select = host.querySelector(
+  const select = document.querySelector(
     'select[aria-label="Claude Code model"]',
   ) as HTMLSelectElement;
   const first = select.options[0];
@@ -172,7 +172,7 @@ test('the empty option reads Default on non-cli defs', async () => {
   // "CLI default" only makes sense for agent defs — an LLM provider's
   // fallback is its catalog defaultModel, so the label stays generic.
   await render('openai');
-  const select = host.querySelector(
+  const select = document.querySelector(
     'select[aria-label="OpenAI model"]',
   ) as HTMLSelectElement;
   const first = select.options[0];
@@ -185,7 +185,7 @@ test('clearing the free-text field commits the empty revert path', async () => {
   // provider default — same destination as the select's `''` option, so
   // the input can't guard it out.
   await render('gemini-cli');
-  const input = host.querySelector(
+  const input = document.querySelector(
     'input[aria-label="Gemini CLI model"]',
   ) as HTMLInputElement;
   // React's input-value tracker only sees changes made through the

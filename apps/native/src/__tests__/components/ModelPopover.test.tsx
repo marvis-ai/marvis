@@ -97,21 +97,22 @@ test('a plain cli def has no effort surface at all', async () => {
   ).toBe(0);
 });
 
-test('claude-code renders effort as a select over its fixed options', async () => {
+test('claude-code renders effort as a listbox over its fixed options', async () => {
   await render('claude-code', 'sonnet', 'high');
-  const select = document.querySelector(
-    'select[aria-label="Claude Code effort"]',
-  ) as HTMLSelectElement | null;
-  expect(select).not.toBeNull();
-  expect([...select!.options].map((o) => o.value)).toEqual([
-    '',
+  const box = document.querySelector(
+    '[role="listbox"][aria-label="Claude Code effort"]',
+  );
+  expect(box).not.toBeNull();
+  const opts = [...box!.querySelectorAll('[role="option"]')];
+  expect(opts.map((o) => o.textContent)).toEqual([
+    'Default',
     'low',
     'medium',
     'high',
     'xhigh',
     'max',
   ]);
-  expect(select!.value).toBe('high');
+  expect(opts[3].getAttribute('aria-selected')).toBe('true');
 });
 
 test('opencode renders effort as a free-text variant field', async () => {
@@ -133,24 +134,24 @@ test('opencode renders effort as a free-text variant field', async () => {
   expect(input.value).toBe('fast');
 });
 
-test('the model select commits through onModel', async () => {
-  // A live list renders the select; a remembered model missing from the
+test('the model listbox commits through onModel', async () => {
+  // A live list renders the listbox; a remembered model missing from the
   // list stays pinned as the first option so the pick never looks lost.
   await render('claude-code', 'stale-model');
-  const select = document.querySelector(
-    'select[aria-label="Claude Code model"]',
-  ) as HTMLSelectElement;
-  expect([...select.options].map((o) => o.value)).toEqual([
-    '',
+  const box = document.querySelector(
+    '[role="listbox"][aria-label="Claude Code model"]',
+  )!;
+  const opts = [...box.querySelectorAll('[role="option"]')];
+  expect(opts.map((o) => o.textContent)).toEqual([
+    'CLI default',
     'stale-model',
     'sonnet',
     'opus',
     'haiku',
   ]);
-  select.value = 'opus';
   await act(async () =>
-    select.dispatchEvent(
-      new win.Event('change', { bubbles: true }) as unknown as Event,
+    opts[3].dispatchEvent(
+      new win.MouseEvent('click', { bubbles: true }) as unknown as Event,
     ),
   );
   expect(modelCalls).toEqual(['opus']);
@@ -158,26 +159,29 @@ test('the model select commits through onModel', async () => {
 
 test('the CLI-default option is always present, even with a model remembered', async () => {
   // Revert path: once a model is picked the '' option must stay in the
-  // select or there is no way back to the CLI default.
+  // listbox or there is no way back to the CLI default.
   await render('claude-code', 'sonnet');
-  const select = document.querySelector(
-    'select[aria-label="Claude Code model"]',
-  ) as HTMLSelectElement;
-  const first = select.options[0];
-  expect(first.value).toBe('');
+  const box = document.querySelector(
+    '[role="listbox"][aria-label="Claude Code model"]',
+  )!;
+  const first = box.querySelector('[role="option"]')!;
   expect(first.textContent).toBe('CLI default');
+  await act(async () =>
+    first.dispatchEvent(
+      new win.MouseEvent('click', { bubbles: true }) as unknown as Event,
+    ),
+  );
+  expect(modelCalls).toEqual(['']);
 });
 
 test('the empty option reads Default on non-cli defs', async () => {
   // "CLI default" only makes sense for agent defs — an LLM provider's
   // fallback is its catalog defaultModel, so the label stays generic.
   await render('openai');
-  const select = document.querySelector(
-    'select[aria-label="OpenAI model"]',
-  ) as HTMLSelectElement;
-  const first = select.options[0];
-  expect(first.value).toBe('');
-  expect(first.textContent).toBe('Default');
+  const box = document.querySelector(
+    '[role="listbox"][aria-label="OpenAI model"]',
+  )!;
+  expect(box.querySelector('[role="option"]')!.textContent).toBe('Default');
 });
 
 test('clearing the free-text field commits the empty revert path', async () => {

@@ -142,7 +142,7 @@ test('cli row hides the key field and enables only when installed', async () => 
 test('cli row model trigger opens the popover; a pick writes model_set_selected', async () => {
   // The cli model field is a trigger button labeled with the remembered
   // model — `ModelPopover` (shared with the bar's chip) holds the picker
-  // and self-fetches the live list into a select.
+  // and self-fetches the live list into a listbox.
   await render([installed], config('devin-1'));
   await act(async () => expander().click());
   const trigger = [...host.querySelectorAll('button')].find(
@@ -150,24 +150,26 @@ test('cli row model trigger opens the popover; a pick writes model_set_selected'
   ) as HTMLButtonElement;
   expect(trigger).not.toBeUndefined();
   await act(async () => trigger.click());
-  const select = document.querySelector(
-    'select[aria-label="Devin model"]',
-  ) as HTMLSelectElement;
-  expect(select).not.toBeNull();
-  expect([...select.options].map((o) => o.value)).toEqual([
-    '',
+  const box = document.querySelector(
+    '[role="listbox"][aria-label="Devin model"]',
+  );
+  expect(box).not.toBeNull();
+  const opts = [...box!.querySelectorAll('[role="option"]')];
+  expect(opts.map((o) => o.textContent)).toEqual([
+    'CLI default',
     'devin-1',
     'devin-mini',
   ]);
-  select.value = 'devin-mini';
   await act(async () =>
-    select.dispatchEvent(
-      new win.Event('change', { bubbles: true }) as unknown as Event,
+    opts[2].dispatchEvent(
+      new win.MouseEvent('click', { bubbles: true }) as unknown as Event,
     ),
   );
   expect(calls).toContainEqual(['model_set_selected', 'devin', 'devin-mini']);
   // A pick closes the popover.
-  expect(document.querySelector('select[aria-label="Devin model"]')).toBeNull();
+  expect(
+    document.querySelector('[role="listbox"][aria-label="Devin model"]'),
+  ).toBeNull();
 });
 
 test('cli row shows path · version when installed', async () => {

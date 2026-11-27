@@ -121,21 +121,25 @@ test('the chip labels provider · model; an empty chain reads No provider', asyn
 test('click opens the popover; a pick fires model_set_selected', async () => {
   await render(devinSel);
   await act(async () => chip().click());
-  const select = document.querySelector(
-    'select[aria-label="Devin model"]',
-  ) as HTMLSelectElement;
-  expect(select).not.toBeNull();
-  select.value = 'devin-mini';
+  const box = document.querySelector(
+    '[role="listbox"][aria-label="Devin model"]',
+  );
+  expect(box).not.toBeNull();
+  const opt = [...box!.querySelectorAll('[role="option"]')].find(
+    (o) => o.textContent === 'devin-mini',
+  )!;
   await act(async () =>
-    select.dispatchEvent(
-      new win.Event('change', { bubbles: true }) as unknown as Event,
+    opt.dispatchEvent(
+      new win.MouseEvent('click', { bubbles: true }) as unknown as Event,
     ),
   );
   expect(calls).toContainEqual(['model_set_selected', 'devin', 'devin-mini']);
   // The resolved chain head is handed back to the bar.
   expect(selections).toEqual([{ provider: 'devin', model: 'devin-mini' }]);
   // A pick closes the popover.
-  expect(document.querySelector('select[aria-label="Devin model"]')).toBeNull();
+  expect(
+    document.querySelector('[role="listbox"][aria-label="Devin model"]'),
+  ).toBeNull();
 });
 
 test('the popover still opens when providers.efforts is absent entirely', async () => {
@@ -144,7 +148,7 @@ test('the popover still opens when providers.efforts is absent entirely', async 
   await render(devinSel);
   await act(async () => chip().click());
   expect(
-    document.querySelector('select[aria-label="Devin model"]'),
+    document.querySelector('[role="listbox"][aria-label="Devin model"]'),
   ).not.toBeNull();
 });
 

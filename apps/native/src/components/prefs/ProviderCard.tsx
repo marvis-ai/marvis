@@ -579,7 +579,7 @@ export const ProviderCard = ({
                 type='button'
                 className={cn(
                   FIELD,
-                  'flex-1 text-left',
+                  'flex-1 cursor-pointer text-left',
                   !remembered && 'text-muted-foreground',
                 )}
                 onClick={() => setModelOpen((o) => !o)}>

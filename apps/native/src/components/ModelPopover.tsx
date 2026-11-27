@@ -1,9 +1,14 @@
 /**
  * The shared model+effort popover — the Agents-tab card's model field
- * and the bar's ModelChip both open it. MODEL row (select over the live
- * list, else `suggestedModels` datalist, else free-text), EFFORT row
- * (only when the def exposes a surface), footer (Synced-from-CLI badge
- * + a settings deep-link). Model listing self-fetches on mount.
+ * and the bar's ModelChip both open it. MODEL row (a DOM listbox over
+ * the live list, plus free-text for cli defs), EFFORT row (only when
+ * the def exposes a surface), footer (Synced-from-CLI badge + a
+ * settings deep-link). Model listing self-fetches on mount.
+ *
+ * Native <select>/<datalist> are deliberately avoided — their popups
+ * are native overlays that can fail to appear inside a fixed portal in
+ * the frameless webview. The listbox is plain buttons; nothing can
+ * suppress it.
  *
  * Positioning: the popover is PORTALED to `document.body` and placed
  * with `position: fixed` measured from an invisible anchor marker —
@@ -13,10 +18,33 @@
  */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Input } from '@marvis/ui';
+import { CheckIcon, Input } from '@marvis/ui';
 import { modelListAvailable } from '@/lib/commands';
 import type { ProviderDef } from '@/lib/providers';
-import { FIELD, LBL, MODEL_SEL, NUM, PROV_NOTE, cn } from '@/lib/classes';
+import { FIELD, LBL, NUM, PROV_NOTE, cn } from '@/lib/classes';
+
+const OPT =
+  'flex w-full cursor-pointer items-center gap-2 px-2 py-1.5 text-left font-mono text-[11.5px] text-foreground transition-colors duration-(--motion-fast) hover:bg-fg-soft';
+
+const Opt = ({
+  label,
+  selected,
+  onPick,
+}: {
+  label: string;
+  selected: boolean;
+  onPick: () => void;
+}) => (
+  <button
+    type='button'
+    role='option'
+    aria-selected={selected}
+    className={OPT}
+    onClick={onPick}>
+    <span className='min-w-0 flex-1 truncate'>{label}</span>
+    {selected && <CheckIcon className='size-3 flex-none text-accent' />}
+  </button>
+);
 
 export const ModelPopover = ({
   def,
@@ -128,18 +156,27 @@ export const ModelPopover = ({
             visibility: pos ? 'visible' : 'hidden',
           }}>
           <p className={LBL}>Model</p>
-          {options.length > 0 ? (
-            <select
-              className={cn(MODEL_SEL, 'mt-1 w-full')}
-              value={rememberedModel}
-              onChange={(e) => onModel(e.target.value)}
-              aria-label={`${def.label} model`}>
-              <option value=''>{def.cli ? 'CLI default' : 'Default'}</option>
+          {options.length > 0 && (
+            <div
+              role='listbox'
+              aria-label={`${def.label} model`}
+              className='mt-1 max-h-44 overflow-y-auto rounded-lg border border-border bg-input-well py-0.5'>
+              <Opt
+                label={def.cli ? 'CLI default' : 'Default'}
+                selected={rememberedModel === ''}
+                onPick={() => onModel('')}
+              />
               {options.map((m) => (
-                <option key={m} value={m}>{m}</option>
+                <Opt
+                  key={m}
+                  label={m}
+                  selected={rememberedModel === m}
+                  onPick={() => onModel(m)}
+                />
               ))}
-            </select>
-          ) : (
+            </div>
+          )}
+          {def.cli && (
             <>
               <Input
                 className={cn(FIELD, 'mt-1')}
@@ -182,16 +219,24 @@ export const ModelPopover = ({
                   )}
                 </>
               ) : (
-                <select
-                  className={cn(MODEL_SEL, 'mt-1 w-full')}
-                  value={rememberedEffort}
-                  onChange={(e) => onEffort(e.target.value)}
-                  aria-label={`${def.label} effort`}>
-                  <option value=''>Default</option>
+                <div
+                  role='listbox'
+                  aria-label={`${def.label} effort`}
+                  className='mt-1 overflow-y-auto rounded-lg border border-border bg-input-well py-0.5'>
+                  <Opt
+                    label='Default'
+                    selected={rememberedEffort === ''}
+                    onPick={() => onEffort('')}
+                  />
                   {(def.effortOptions ?? []).map((o) => (
-                    <option key={o} value={o}>{o}</option>
+                    <Opt
+                      key={o}
+                      label={o}
+                      selected={rememberedEffort === o}
+                      onPick={() => onEffort(o)}
+                    />
                   ))}
-                </select>
+                </div>
               )}
             </>
           )}
@@ -206,7 +251,7 @@ export const ModelPopover = ({
             )}
             <button
               type='button'
-              className='text-[11px] font-medium text-accent hover:underline'
+              className='cursor-pointer text-[11px] font-medium text-accent hover:underline'
               onClick={onOpenSettings}>
               Execution settings
             </button>

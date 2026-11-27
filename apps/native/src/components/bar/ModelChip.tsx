@@ -38,7 +38,7 @@ export const ModelChip = ({
         title={label}
         disabled={!def}
         onClick={() => setOpen(true)}
-        className='flex h-7 max-w-40 items-center gap-1.5 rounded-full bg-fg-soft px-2.5 text-[11.5px] font-medium text-foreground transition-colors duration-(--motion-fast) hover:bg-[color-mix(in_oklch,var(--fg)_14%,transparent)]'>
+        className='flex h-7 max-w-40 cursor-pointer items-center gap-1.5 rounded-full bg-fg-soft px-2.5 text-[11.5px] font-medium text-foreground transition-colors duration-(--motion-fast) hover:bg-[color-mix(in_oklch,var(--fg)_14%,transparent)]'>
         <span
           className={cn(
             'size-1.5 flex-none rounded-full',

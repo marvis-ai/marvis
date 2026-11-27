@@ -479,16 +479,37 @@ pub async fn devin_models(bin: &Path, workdir: &str) -> Vec<String> {
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(&o.stdout) else {
         return Vec::new();
     };
-    // Accept either a bare array or {"models":[…]}; each entry's id/name.
-    let list = v.as_array().or_else(|| v["models"].as_array());
-    list.map(|arr| {
-        arr.iter()
+    parse_devin_models(&v)
+}
+
+/// `models list --format json` → model ids. Observed shape (devin
+/// 3000.x): `{"families":[{"variants":[{"model_uid":"swe-2-1",…}]}]}` —
+/// flatten every family's variants. Older/alternate shapes: a bare
+/// array or `{"models":[…]}` of id/name entries.
+fn parse_devin_models(v: &Value) -> Vec<String> {
+    if let Some(families) = v["families"].as_array() {
+        return families
+            .iter()
+            .flat_map(|f| f["variants"].as_array().into_iter().flatten())
             .filter_map(|m| {
-                m["id"].as_str().or_else(|| m["name"].as_str()).map(String::from)
+                m["model_uid"]
+                    .as_str()
+                    .or_else(|| m["id"].as_str())
+                    .or_else(|| m["name"].as_str())
+                    .map(String::from)
             })
-            .collect()
-    })
-    .unwrap_or_default()
+            .collect();
+    }
+    v.as_array()
+        .or_else(|| v["models"].as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| {
+                    m["id"].as_str().or_else(|| m["name"].as_str()).map(String::from)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Plain-text passthrough: `devin -p` writes the reply to stdout.
@@ -894,6 +915,34 @@ mod tests {
         assert_eq!(c[0].token.as_deref(), Some("new part"));
         assert!(p.line(r#"{"type":"tool_use","part":{"tool":"bash"}}"#).unwrap().is_empty());
         assert!(p.line(r#"{"type":"error","error":{"data":{"message":"nope"}}}"#).is_err());
+    }
+
+    #[test]
+    fn devin_models_flatten_family_variants() {
+        // Fixture trimmed from `devin models list --format json`
+        // (devin 3000.14.x): families wrap variants, ids live on
+        // `model_uid` — never on the family itself.
+        let v: Value = serde_json::from_str(
+            r#"{"families":[
+                {"family_label":"Adaptive","slug":"adaptive","variants":[
+                    {"model_uid":"adaptive","label":"Adaptive"}]},
+                {"family_label":"SWE-2.1","slug":"swe-2.1","variants":[
+                    {"model_uid":"swe-2-1-medium","label":"SWE-2.1 Medium"},
+                    {"model_uid":"swe-2-1","label":"SWE-2.1"}]}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            parse_devin_models(&v),
+            ["adaptive", "swe-2-1-medium", "swe-2-1"]
+        );
+        // Legacy shapes still parse.
+        let legacy: Value =
+            serde_json::from_str(r#"{"models":[{"id":"m1"},{"name":"m2"}]}"#).unwrap();
+        assert_eq!(parse_devin_models(&legacy), ["m1", "m2"]);
+        let bare: Value = serde_json::from_str(r#"[{"id":"x"}]"#).unwrap();
+        assert_eq!(parse_devin_models(&bare), ["x"]);
+        assert!(parse_devin_models(&serde_json::json!({"nope": 1})).is_empty());
     }
 
     #[test]

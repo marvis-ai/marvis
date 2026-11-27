@@ -2,45 +2,21 @@
 
 import { useTheme } from 'next-themes';
 import { useSyncExternalStore } from 'react';
-import { MoonIcon, SunIcon } from '@marvis/ui';
-import { MarvisAppIcon } from './icons';
+import { MicIcon, MonitorIcon, MoonIcon, SunIcon, VideoIcon, XIcon } from '@marvis/ui';
 import { MvAskPanel, MvBar, MvListen } from './mv';
-import { leadTop, sectionStack } from './styles';
 
 const noopSubscribe = () => () => {};
 
-/* The bar's real states, faithful to Bar.tsx (design.md §6): the resting
- * capsule plus the two gates — main and needs_permission. */
-const GATES: {
-  id: string;
-  title: string;
-  desc: string;
-  gate: 'main' | 'mini' | 'permission';
-  label: string;
-}[] = [
-  {
-    id: 'shot-state-mini',
-    title: 'At rest — a capsule',
-    desc: 'The bar idles as a 172px capsule: iris, screen-capture toggle, the Listen recorder, and history. Click the iris or just start typing — it morphs open.',
-    gate: 'mini',
-    label: 'state: mini',
-  },
-  {
-    id: 'shot-gate-main',
-    title: 'Ready to ask',
-    desc: 'The default gate. Type — or dictate with the mic — and ⌘⏎ (Ctrl+Enter on Windows/Linux) sends the latest screen frame with your question.',
-    gate: 'main',
-    label: 'gate: main',
-  },
-  {
-    id: 'shot-gate-permission',
-    title: 'Permission needed',
-    desc: 'Without Screen Recording, Marvis can’t see your screen — so the bar asks before anything else.',
-    gate: 'permission',
-    label: 'gate: needs_permission',
-  },
+const TILES: { initials: string; name: string; cls: string }[] = [
+  { initials: 'AK', name: 'Ava', cls: 'av-1' },
+  { initials: 'JO', name: 'Jonah', cls: 'av-2' },
+  { initials: 'MR', name: 'Meera', cls: 'av-3' },
+  { initials: 'RS', name: 'Rui', cls: 'av-4' },
 ];
 
+/* § 02 Interface — the app's real views as numbered datasheet plates.
+ * Keeps the production light/dark toggle: the specimens are honest either
+ * way. Ported from design-demos/dir-4.html. */
 export const InterfaceSection = () => {
   const { theme, setTheme } = useTheme();
   /* mounted comes from useSyncExternalStore: getServerSnapshot holds 'light'
@@ -55,23 +31,28 @@ export const InterfaceSection = () => {
 
   return (
     <section
-      className='section'
+      className='entry frame'
       id='interface'
       data-od-id='interface'>
-      <div
-        className='container stack shots'
-        style={sectionStack}>
+      <div className='e-rail'>
+        <div className='e-rail-inner'>
+          <div className='e-no'>§ 02</div>
+          <div className='e-name'>
+            Interface
+            <br />
+            plates 1–5
+          </div>
+        </div>
+      </div>
+      <div className='e-body'>
         <div className='iface-head'>
-          <div style={{ maxWidth: '42ch' }}>
-            <p className='eyebrow'>The interface</p>
+          <div>
             <h2>One bar. Cards when you need them.</h2>
-            <p
-              className='lead'
-              style={leadTop}>
-              Everything floats above your work — a capsule at rest, an input
-              for asks, and cards for chat, listen, and history in one grown
-              window. These are the app&rsquo;s real views, recreated
-              faithfully. The toggle swaps in its dark theme.
+            <p className='e-lead'>
+              A capsule at rest, an input for asks, one grown window for chat,
+              listen, and history — floating above your work. These are the
+              app&rsquo;s real views, recreated faithfully; the toggle swaps in
+              its dark theme.
             </p>
           </div>
           <div
@@ -98,41 +79,105 @@ export const InterfaceSection = () => {
           </div>
         </div>
 
-        <figure
-          className='shot'
-          data-od-id='shot-desktop'>
-          <div className='shot-desktop'>
-            <div className='shot-menubar'>
-              <span>Finder</span>
-              <span className='dim'>File</span>
-              <span className='dim'>Edit</span>
-              <span className='dim'>View</span>
-              <span className='dim max-[480px]:hidden'>Go</span>
-              <span className='dim max-[480px]:hidden'>Window</span>
-              <span className='dim max-[480px]:hidden'>Help</span>
-              <span className='shot-clock whitespace-nowrap'>Fri 9:41 AM</span>
-            </div>
+        <div className='plate'>
+          <div className='plate-cap'>
+            <span>
+              <span className='pno'>PLATE 1</span> — resting capsule · 172 px
+            </span>
+            <span>state: idle</span>
+          </div>
+          <div className='plate-frame'>
+            <MvBar gate='mini' />
+          </div>
+        </div>
+
+        <div className='plate'>
+          <div className='plate-cap'>
+            <span>
+              <span className='pno'>PLATE 2</span> — input, grown · 353 → 600 px
+            </span>
+            <span>state: main</span>
+          </div>
+          <div className='plate-frame'>
+            <MvBar gate='main' />
+          </div>
+        </div>
+
+        <div className='plate'>
+          <div className='plate-cap'>
+            <span>
+              <span className='pno'>PLATE 3</span> — permission gate
+            </span>
+            <span>state: needs_permission</span>
+          </div>
+          <div className='plate-frame'>
+            <MvBar gate='permission' />
+          </div>
+        </div>
+
+        <div className='plate'>
+          <div className='plate-cap'>
+            <span>
+              <span className='pno'>PLATE 4</span> — listen card · in situ over
+              a meeting
+            </span>
+            <span>state: listening</span>
+          </div>
+          <div
+            className='plate-frame'
+            style={{ padding: 'clamp(12px,2.4vw,28px)' }}>
             <div
-              className='ghost-win'
+              className='meet'
               aria-hidden='true'>
-              <div className='gw-chrome'>
-                <i />
-                <i />
-                <i />
-                <span className='gw-url'>Design sync — agenda</span>
+              <div className='meet-chrome'>
+                <span className='dot' />
+                <span className='dot' />
+                <span className='dot' />
+                <span className='meta'>Design sync — 4 participants</span>
               </div>
-              <div className='gw-lines'>
-                <i style={{ width: '82%' }} />
-                <i style={{ width: '64%' }} />
-                <i style={{ width: '71%' }} />
-                <i style={{ width: '48%' }} />
-                <i style={{ width: '77%' }} />
-                <i style={{ width: '58%' }} />
+              <div className='meet-body'>
+                {TILES.map((t) => (
+                  <div
+                    key={t.name}
+                    className='meet-tile'>
+                    <span className={`meet-av ${t.cls}`}>{t.initials}</span>
+                    <span className='meet-name'>{t.name}</span>
+                  </div>
+                ))}
               </div>
+              <div className='meet-bar'>
+                <span className='meet-btn'>
+                  <MicIcon />
+                </span>
+                <span className='meet-btn'>
+                  <VideoIcon />
+                </span>
+                <span className='meet-btn'>
+                  <MonitorIcon />
+                </span>
+                <span className='meet-btn is-leave'>
+                  <XIcon />
+                </span>
+              </div>
+              <MvListen
+                className='marvis-panel'
+                data-od-id='listen-panel'
+              />
             </div>
-            <MvBar className='shot-bar' />
+          </div>
+        </div>
+
+        <div className='plate'>
+          <div className='plate-cap'>
+            <span>
+              <span className='pno'>PLATE 5</span> — ask panel · markdown answer
+              stream
+            </span>
+            <span>state: answered</span>
+          </div>
+          <div className='plate-frame'>
             <MvAskPanel
-              className='shot-ask'
+              className='shot-ask-flat'
               question='Where do my API keys actually live?'>
               <p>
                 In <code>keys.json</code> inside <code>~/.marvis</code> — a
@@ -143,70 +188,8 @@ export const InterfaceSection = () => {
                 <span className='mv-caret' />
               </p>
             </MvAskPanel>
-            <div
-              className='shot-dock'
-              aria-hidden='true'>
-              <i />
-              <i />
-              <i />
-              <i />
-              <i />
-              <MarvisAppIcon />
-            </div>
           </div>
-          <figcaption className='shot-cap'>
-            <span>bar · 172px idle → 600px grown · always on top</span>
-            <span>ask panel · 600px · drops 8px below the bar</span>
-            <span>frameless translucent webviews</span>
-          </figcaption>
-        </figure>
-
-        <div className='grid-3'>
-          {GATES.map((gate) => (
-            <figure
-              key={gate.id}
-              className='shot'
-              data-od-id={gate.id}>
-              <div className='shot-pad'>
-                <h3>{gate.title}</h3>
-                <p>{gate.desc}</p>
-              </div>
-              <div className='mv-stage'>
-                <MvBar
-                  gate={gate.gate}
-                  style={{ marginInline: 'auto' }}
-                />
-              </div>
-              <figcaption className='gate-label'>{gate.label}</figcaption>
-            </figure>
-          ))}
         </div>
-
-        <figure
-          className='shot'
-          data-od-id='shot-listen'>
-          <div className='shot-pad'>
-            <p className='eyebrow'>Listen</p>
-            <h3>The transcript writes itself.</h3>
-            <p>
-              Mic and system audio become a speaker-labeled document while the
-              call runs — pause and resume, filter by voice, copy it all. Every
-              five turns a TLDR lands with follow-ups you can fire straight into
-              the session&rsquo;s own chat. Finished meetings stay readable from
-              History.
-            </p>
-          </div>
-          <div className='mv-stage-center'>
-            <MvListen />
-          </div>
-          <figcaption className='shot-cap'>
-            <span>listen card · 600px</span>
-            <span>
-              one window, grown — chat · listen · history share the band
-            </span>
-            <span>rolling summary every 5 turns</span>
-          </figcaption>
-        </figure>
       </div>
     </section>
   );

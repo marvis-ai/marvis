@@ -84,14 +84,14 @@
 
   /* ─── Typography ───────────────────────────────────────────────── */
   --font-display:
-    'NotionInter', var(--font-inter, 'Inter'), 'Inter', -apple-system,
-    system-ui, 'Segoe UI', Helvetica, Arial, sans-serif;
+    var(--font-archivo, 'Archivo'), 'Archivo', var(--font-inter, 'Inter'),
+    'Inter', -apple-system, system-ui, 'Segoe UI', Helvetica, Arial, sans-serif;
   --font-body:
-    'NotionInter', var(--font-inter, 'Inter'), 'Inter', -apple-system,
-    system-ui, 'Segoe UI', Helvetica, Arial, sans-serif;
+    var(--font-archivo, 'Archivo'), 'Archivo', var(--font-inter, 'Inter'),
+    'Inter', -apple-system, system-ui, 'Segoe UI', Helvetica, Arial, sans-serif;
   --font-wordmark: var(--font-galada, 'Galada'), 'Galada', var(--font-display);
   --font-mono:
-    ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Monaco, Consolas,
+    var(--font-ibm-plex-mono, 'IBM Plex Mono'), 'IBM Plex Mono', ui-monospace,
     monospace;
 
   /* Type scale — DESIGN.md §Typography Hierarchy.
@@ -134,9 +134,9 @@
   --space-12: 48px;
 
   /* Section rhythm — DESIGN.md §Responsive Behavior. */
-  --section-y-desktop: 80px;
-  --section-y-tablet: 48px;
-  --section-y-phone: 32px;
+  --section-y-desktop: 96px;
+  --section-y-tablet: 56px;
+  --section-y-phone: 40px;
 
   /* ─── Radius ───────────────────────────────────────────────────── */
   /* Micro 4px for buttons/inputs; standard 12px for cards; pill for
@@ -165,10 +165,11 @@
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
 
   /* ─── Layout ───────────────────────────────────────────────────── */
-  --container-max: 1200px;
-  --container-gutter-desktop: 24px;
-  --container-gutter-tablet: 16px;
-  --container-gutter-phone: 12px;
+  --container-max: 1440px;
+  --container-max-wide: 1680px;
+  --container-gutter-desktop: 48px;
+  --container-gutter-tablet: 24px;
+  --container-gutter-phone: 20px;
 }
 
 /* ─── reset & base ────────────────────────────────────────────── */
@@ -235,6 +236,14 @@ button:focus-visible {
   padding-inline: var(--container-gutter-desktop);
 }
 
+/* Wide measure for the visual scenes — the meeting window and the shot
+ * figures read better nearly full-bleed than boxed inside the text grid. */
+.container-wide {
+  max-width: var(--container-max-wide);
+  margin-inline: auto;
+  padding-inline: var(--container-gutter-desktop);
+}
+
 .section {
   padding-block: var(--section-y-desktop);
   scroll-margin-top: 72px;
@@ -242,6 +251,14 @@ button:focus-visible {
 
 .section + .section {
   border-top: 1px solid var(--border);
+}
+
+/* Inner rhythm of a section — header block to body block. Contracts on
+ * smaller screens where 56px reads as a gap, not a pause. */
+.section-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 72px;
 }
 
 .stack {
@@ -284,17 +301,23 @@ button:focus-visible {
     grid-template-columns: 1fr;
   }
 
-  .container {
+  .container,
+  .container-wide {
     padding-inline: var(--container-gutter-tablet);
   }
 
   .section {
     padding-block: var(--section-y-tablet);
   }
+
+  .section-stack {
+    gap: 40px;
+  }
 }
 
 @media (max-width: 480px) {
-  .container {
+  .container,
+  .container-wide {
     padding-inline: var(--container-gutter-phone);
   }
 
@@ -307,7 +330,7 @@ button:focus-visible {
 .h1,
 h1 {
   font-family: var(--font-display);
-  font-size: clamp(40px, 5.4vw, var(--text-4xl));
+  font-size: clamp(34px, 5.4vw, var(--text-4xl));
   font-weight: 700;
   line-height: var(--leading-tight);
   letter-spacing: var(--tracking-display);
@@ -317,7 +340,7 @@ h1 {
 .h2,
 h2 {
   font-family: var(--font-display);
-  font-size: clamp(30px, 4vw, var(--text-3xl));
+  font-size: clamp(28px, 4vw, var(--text-3xl));
   font-weight: 700;
   line-height: var(--leading-tight);
   letter-spacing: -0.031em;
@@ -334,10 +357,16 @@ h3 {
   margin: 0;
 }
 
+/* One shared measure for every section's eyebrow + h2 + lead block —
+ * sized for the 48px display font so headings break in ~2 lines. */
+.section-head {
+  max-width: 720px;
+}
+
 .lead {
-  font-size: var(--text-lg);
+  font-size: clamp(16px, 1.5vw, var(--text-lg));
   font-weight: 600;
-  line-height: 1.4;
+  line-height: 1.45;
   letter-spacing: -0.006em;
   color: var(--muted);
   max-width: 58ch;
@@ -545,6 +574,16 @@ h3 {
   border-radius: var(--radius-md);
   color: var(--fg-2);
   margin-bottom: var(--space-5);
+  transition:
+    border-color var(--motion-base) var(--ease-standard),
+    color var(--motion-base) var(--ease-standard),
+    transform var(--motion-base) var(--ease-standard);
+}
+
+.feature:hover .feature-mark {
+  border-color: color-mix(in oklch, var(--accent) 55%, var(--border));
+  color: var(--accent-text);
+  transform: translateY(-2px);
 }
 
 .feature .feature-mark svg {
@@ -593,6 +632,25 @@ h3 {
   font-size: 0.5em;
   opacity: 0.6;
   margin-left: 2px;
+}
+
+/* phone: number and label share a row — same facts in half the height. */
+@media (max-width: 640px) {
+  .stat {
+    display: grid;
+    grid-template-columns: 76px 1fr;
+    gap: var(--space-4);
+    align-items: baseline;
+    padding-top: var(--space-4);
+  }
+
+  .stat .stat-num {
+    font-size: 30px;
+  }
+
+  .stat .stat-label {
+    margin-top: 0;
+  }
 }
 
 /* ─── pill / tag ──────────────────────────────────────────────── */
@@ -669,6 +727,61 @@ h3 {
   white-space: nowrap;
 }
 
+@media (max-width: 640px) {
+  .ds-table th,
+  .ds-table td {
+    padding: 10px 10px;
+  }
+}
+
+/* ─── comparison table ────────────────────────────────────────── */
+/* Desktop: a normal three-column .ds-table. On phones the cloud column
+ * would only exist behind a horizontal scroll — so each row collapses
+ * into a stacked block: dimension header, Marvis answer, cloud answer. */
+@media (max-width: 640px) {
+  .cmp-table {
+    min-width: 0 !important;
+  }
+
+  .cmp-table thead {
+    display: none;
+  }
+
+  .cmp-table tbody,
+  .cmp-table tr {
+    display: block;
+  }
+
+  .cmp-table tbody tr {
+    padding: 14px 16px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .cmp-table tbody tr:last-child {
+    border-bottom: 0;
+  }
+
+  .cmp-table tbody tr:hover {
+    background: transparent;
+  }
+
+  .cmp-table td {
+    display: block;
+    border-bottom: 0;
+    padding: 0;
+    text-align: left !important;
+  }
+
+  .cmp-table td + td {
+    margin-top: 8px;
+  }
+
+  .cmp-table td:first-child {
+    font-weight: 600;
+    margin-bottom: 10px;
+  }
+}
+
 /* ─── faq ─────────────────────────────────────────────────────── */
 .faq-list {
   display: flex;
@@ -728,6 +841,18 @@ h3 {
 
 .faq-answer p {
   margin: 0;
+}
+
+@media (max-width: 640px) {
+  .faq-summary {
+    padding: 15px 16px;
+    font-size: 15px;
+  }
+
+  .faq-answer {
+    padding: 0 16px 15px;
+    font-size: 14px;
+  }
 }
 
 /* ─── dark section ────────────────────────────────────────────── */
@@ -802,6 +927,18 @@ h3 {
   gap: var(--space-3);
   flex-wrap: wrap;
   justify-content: center;
+}
+
+.hero-cta .btn {
+  justify-content: center;
+}
+
+@media (max-width: 480px) {
+  .hero-cta {
+    flex-direction: column;
+    align-items: stretch;
+    display: flex;
+  }
 }
 
 .hero-meta {
@@ -1111,14 +1248,20 @@ h3 {
 }
 
 /* hero scene — a generic meeting window under the floating bar:
-   2×2 participant tiles + call toolbar; the Listen card floats over it */
+   2×2 participant tiles + call toolbar; the Listen card docks in flow
+   below them so the whole scene stays visible at any width (the plate
+   frame is a centering flex context — without width:100% the window
+   shrink-wraps to its tiles and the card overflows/clips) */
 .meet {
   position: relative;
+  width: 100%;
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   overflow: hidden;
   box-shadow: var(--elev-raised);
+  max-width: 1360px;
+  margin-inline: auto;
 }
 
 .meet-chrome {
@@ -1145,7 +1288,7 @@ h3 {
   grid-template-columns: 1fr 1fr;
   gap: 10px;
   padding: 14px;
-  min-height: 380px;
+  min-height: clamp(170px, 20vw, 270px);
 }
 
 .meet-tile {
@@ -1191,10 +1334,10 @@ h3 {
 }
 
 .meet-bar {
-  position: absolute;
-  left: 50%;
-  bottom: 14px;
-  transform: translateX(-50%);
+  position: relative;
+  z-index: 2;
+  width: fit-content;
+  margin: -21px auto 10px;
   display: flex;
   gap: 8px;
   padding: 6px 8px;
@@ -1225,25 +1368,19 @@ h3 {
   color: var(--danger);
 }
 
-.marvis-panel {
-  position: absolute;
-  z-index: 2;
-  right: 20px;
-  bottom: 20px;
-  width: min(600px, calc(100% - 220px));
+/* the listen card docks in flow inside the meeting window: faithful 600px
+ * card width, centered, always inset 14px from the window edge — nothing
+ * absolute, so nothing can clip or cover the tiles at any viewport.
+ * (.meet prefix out-specifies .mv-listen's own width:600px.) */
+.meet .marvis-panel {
+  position: static;
+  width: min(600px, calc(100% - 28px));
+  margin: 0 auto 14px;
 }
 
 @media (max-width: 640px) {
   .meet-body {
-    min-height: 0;
-  }
-}
-
-@media (max-width: 1180px) {
-  .marvis-panel {
-    position: static;
-    width: auto;
-    margin: 0 var(--space-4) var(--space-4);
+    grid-template-columns: 1fr 1fr;
   }
 }
 
@@ -1260,6 +1397,22 @@ h3 {
 
 .filetree .dim {
   color: color-mix(in oklch, var(--bg) 48%, var(--fg-2));
+}
+
+/* phone: the annotations would clip mid-word inside the scroll area —
+   wrap them onto their own line instead so nothing is hidden. */
+@media (max-width: 640px) {
+  .filetree {
+    white-space: pre-wrap;
+    font-size: 12px;
+    overflow-x: clip;
+  }
+
+  .filetree .dim {
+    display: block;
+    padding-left: 2ch;
+    line-height: 1.6;
+  }
 }
 
 /* ─── log row (platforms) ─────────────────────────────────────── */
@@ -1730,10 +1883,33 @@ h3 {
     top: 150px;
   }
 
+  .shot-pad {
+    padding: 20px 18px 4px;
+  }
+
   .mv-stage,
   .mv-stage-center {
     margin-inline: 8px;
     padding-inline: 8px;
+  }
+
+  /* the grown bar's controls must fit the smaller stage — tighten the
+     pill's chrome so buttons never clip at the card edge. */
+  .mv-stage .mv-bar-inner,
+  .mv-stage-center .mv-bar-inner {
+    padding: 0 8px;
+    gap: 4px;
+  }
+
+  .mv-stage .mv-btn,
+  .mv-stage-center .mv-btn {
+    padding: 0 7px;
+    font-size: 11px;
+  }
+
+  .mv-stage .mv-perm,
+  .mv-stage-center .mv-perm {
+    font-size: 11px;
   }
 }
 
@@ -2103,3 +2279,1287 @@ h3 {
   color: var(--muted);
   font-size: 15px;
 }
+
+/* ═══════════════════════════════════════════════════════════════════
+ * DATASHEET LAYER — ported from design-demos/dir-4.html (user-approved
+ * fusion direction: spec sheet body × poster voice). Source of truth for
+ * values is dir-4.html; do not tune here without syncing the demo.
+ * ═══════════════════════════════════════════════════════════════════ */
+
+/* dir-4 base overrides — paper-edge surround + ink */
+body {
+  background: #e3e1d6;
+}
+html {
+  scroll-behavior: smooth;
+}
+
+:root {
+  --paper: #f5f2eb;
+  --paper-2: #efece3;
+  --ink: #22211c;
+  --ink-2: #4a4841;
+  --mute: #6e6b60;
+  --faint: #757266;
+  --hair: rgba(34, 33, 28, 0.16);
+  --hair-soft: rgba(34, 33, 28, 0.09);
+  --slate: #4e7286;
+  --green: #2f7d51;
+  --mv-fg: #23292e;
+  --mv-muted-fg: #78828a;
+  --mv-border: #e4e7e9;
+}
+
+.mono {
+  font-family: 'IBM Plex Mono', ui-monospace, monospace;
+}
+
+.num {
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 0.94em;
+  color: var(--slate);
+}
+
+/* ---------- datasheet frame ---------- */
+.frame {
+  max-width: 1320px;
+  margin: 0 auto;
+  padding: 0 32px;
+  border-left: 1px solid var(--hair-soft);
+  border-right: 1px solid var(--hair-soft);
+}
+
+@media (max-width: 760px) {
+  .frame {
+    padding: 0 18px;
+  }
+}
+
+/* ---------- top strip: the catalog header ---------- */
+header.sheet {
+  border-bottom: 2px solid var(--ink);
+  padding: 18px 0 0;
+}
+
+.sheet-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 24px;
+  padding: 14px 0;
+  border-top: 1px solid var(--hair-soft);
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+}
+
+.sheet-row .cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.sheet-row .k {
+  color: var(--mute);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.12em;
+}
+
+.sheet-row .v {
+  color: var(--ink);
+  font-weight: 500;
+  font-size: 12px;
+}
+
+.sheet-row .v.slate {
+  color: var(--slate);
+}
+
+.masthead {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  padding: 8px 0 20px;
+  gap: 24px;
+  flex-wrap: wrap;
+}
+
+.masthead .brandline {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.masthead svg.mark {
+  width: 34px;
+  height: 34px;
+}
+
+.wordmark {
+  font-family: 'Galada', cursive;
+  font-size: 30px;
+  line-height: 1;
+}
+
+.masthead .catno {
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 12px;
+  color: var(--mute);
+  letter-spacing: 0.08em;
+  text-align: right;
+  line-height: 1.8;
+}
+
+@media (max-width: 860px) {
+  .sheet-row {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+/* nav — index strip */
+nav.index {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  background: var(--paper);
+  border-bottom: 1px solid var(--hair);
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 11px;
+  letter-spacing: 0.03em;
+}
+
+nav.index .frame {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  overflow-x: auto;
+}
+
+nav.index a {
+  padding: 11px 16px;
+  border-right: 1px solid var(--hair-soft);
+  white-space: nowrap;
+  color: var(--ink-2);
+  transition:
+    background 0.15s,
+    color 0.15s;
+}
+
+nav.index a:first-child {
+  border-left: 1px solid var(--hair-soft);
+}
+
+nav.index a:hover {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+nav.index a .n {
+  color: var(--mute);
+  margin-right: 6px;
+}
+
+nav.index a:hover .n {
+  color: var(--slate);
+}
+
+nav.index .gh {
+  margin-left: auto;
+  border-left: 1px solid var(--hair-soft);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+nav.index .gh svg {
+  width: 12px;
+  height: 12px;
+  vertical-align: -1px;
+  margin-right: 5px;
+}
+
+@media (max-width: 760px) {
+  nav.index .frame {
+    padding: 0 0;
+  }
+  nav.index a {
+    padding: 11px 12px;
+  }
+  /* mobile: the GitHub cell collapses to the bare mark — the star count
+   * label is a desktop affordance */
+  nav.index .gh .gh-label {
+    display: none;
+  }
+  nav.index .gh svg {
+    margin-right: 0;
+    width: 14px;
+    height: 14px;
+  }
+}
+
+/* ---------- hero as datasheet title block ---------- */
+.hero {
+  border-bottom: 1px solid var(--hair);
+  padding: clamp(48px, 8vh, 96px) 0 clamp(40px, 6vh, 72px);
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  gap: 32px;
+}
+
+.rail {
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 12px;
+  color: var(--mute);
+  letter-spacing: 0.1em;
+  line-height: 2;
+}
+
+.rail .big {
+  font-size: 13px;
+  color: var(--slate);
+  font-weight: 500;
+}
+
+.hero .sub {
+  margin-top: 28px;
+  max-width: 600px;
+  font-size: 16px;
+  line-height: 1.7;
+  color: var(--ink-2);
+}
+
+.hero-actions {
+  margin-top: 34px;
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+
+.btn-order {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--ink);
+  color: var(--paper);
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  padding: 13px 24px;
+  text-transform: uppercase;
+  transition: background 0.2s;
+}
+
+.btn-order:hover {
+  background: var(--slate);
+}
+
+.btn-ghost-m {
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+  border-bottom: 1px solid var(--hair);
+  padding-bottom: 2px;
+}
+
+.btn-ghost-m:hover {
+  color: var(--slate);
+  border-color: var(--slate);
+}
+
+.hero-tags {
+  margin-top: 26px;
+  display: flex;
+  gap: 22px;
+  flex-wrap: wrap;
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 11px;
+  color: var(--mute);
+  letter-spacing: 0.03em;
+}
+
+.hero-tags span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.hero-tags i {
+  width: 6px;
+  height: 6px;
+  background: var(--green);
+  border-radius: 50%;
+}
+
+@media (max-width: 860px) {
+  .hero {
+    grid-template-columns: 1fr;
+    gap: 18px;
+  }
+  .rail {
+    display: flex;
+    gap: 18px;
+  }
+}
+
+/* ---------- catalog entries ---------- */
+.entry {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  gap: 32px;
+  padding: clamp(40px, 6vh, 72px) 0;
+  border-bottom: 1px solid var(--hair);
+}
+
+.entry:last-child {
+  border-bottom: none;
+}
+
+@media (max-width: 860px) {
+  .entry {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+}
+
+.e-rail {
+  position: relative;
+  padding-left: 24px;
+}
+
+@media (min-width: 480px) {
+  .e-body {
+    padding-right: 24px;
+  }
+}
+
+.e-rail-inner {
+  position: sticky;
+  top: 64px;
+}
+
+.e-no {
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 12px;
+  color: var(--slate);
+  font-weight: 500;
+  letter-spacing: 0.08em;
+}
+
+.e-name {
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 12px;
+  color: var(--mute);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  margin-top: 6px;
+  line-height: 1.9;
+}
+
+.e-body h2 {
+  font-size: clamp(24px, 2.8vw, 34px);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.12;
+}
+
+.e-lead {
+  margin-top: 14px;
+  max-width: 560px;
+  color: var(--ink-2);
+  font-size: 15px;
+  line-height: 1.7;
+}
+
+.e-lead-sm {
+  margin-top: 12px;
+  max-width: 560px;
+  color: var(--mute);
+  font-size: 13.5px;
+  line-height: 1.7;
+}
+
+/* spec rows — the datasheet's core shape */
+.spec-rows {
+  margin-top: 30px;
+  border-top: 1px solid var(--hair);
+}
+
+.sr {
+  display: grid;
+  grid-template-columns: minmax(140px, 240px) 1fr;
+  gap: 20px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--hair-soft);
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.sr .sk {
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 12px;
+  color: var(--mute);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding-top: 2px;
+}
+
+.sr .sv {
+  color: var(--ink);
+  max-width: 620px;
+}
+
+.sr .sv .note {
+  display: block;
+  margin-top: 4px;
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 12px;
+  color: var(--slate);
+}
+
+@media (max-width: 640px) {
+  .sr {
+    grid-template-columns: 1fr;
+    gap: 4px;
+    padding: 10px 0;
+  }
+}
+
+/* plates — product views as numbered figures */
+.plate {
+  margin-top: 34px;
+}
+
+.plate-cap {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 12px;
+  color: var(--mute);
+  letter-spacing: 0.06em;
+  padding: 8px 12px 10px;
+  text-transform: uppercase;
+}
+
+.plate-cap .pno {
+  color: var(--slate);
+  font-weight: 500;
+}
+
+.plate-frame {
+  border: 1px solid var(--hair);
+  background: var(--paper-2);
+  padding: clamp(16px, 2.8vw, 32px);
+  display: flex;
+  justify-content: center;
+}
+
+/* filetree plate */
+.filetree {
+  width: 100%;
+  max-width: 640px;
+  margin: 0 auto;
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 12.5px;
+  line-height: 2;
+  color: var(--ink);
+  white-space: pre;
+  background: #fff;
+  border: 1px solid var(--hair);
+  padding: 24px 28px;
+}
+
+.filetree .dim {
+  color: var(--faint);
+  font-size: 11px;
+}
+
+@media (max-width: 640px) {
+  .filetree {
+    white-space: pre-wrap;
+  }
+  .filetree .dim {
+    display: block;
+    padding-left: 2.5ch;
+  }
+}
+
+/* stat blocks — spec numerals */
+.statgrid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  border: 1px solid var(--hair);
+  margin-top: 34px;
+}
+
+.statcell {
+  padding: 22px 24px;
+  border-right: 1px solid var(--hair);
+}
+
+.statcell:last-child {
+  border-right: none;
+}
+
+.statcell .n {
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 44px;
+  font-weight: 500;
+  letter-spacing: -0.03em;
+  line-height: 1;
+}
+
+.statcell .n small {
+  font-size: 20px;
+  color: var(--mute);
+}
+
+.statcell .sk {
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 11.5px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--faint);
+  margin-top: 8px;
+}
+
+.statcell p {
+  margin-top: 10px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  line-height: 1.6;
+}
+
+@media (max-width: 760px) {
+  .statgrid {
+    grid-template-columns: 1fr;
+  }
+  .statcell {
+    border-right: none;
+    border-bottom: 1px solid var(--hair);
+  }
+  .statcell:last-child {
+    border-bottom: none;
+  }
+}
+
+/* hotkey rows */
+.hk-wrap {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 40px;
+  margin-top: 30px;
+}
+
+@media (max-width: 760px) {
+  .hk-wrap {
+    grid-template-columns: 1fr;
+  }
+}
+
+.kbd {
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 11px;
+  color: var(--ink);
+  border: 1px solid var(--hair);
+  border-bottom-width: 2px;
+  padding: 3px 9px;
+  background: #fff;
+  white-space: nowrap;
+}
+
+.deeplink {
+  margin-top: 30px;
+  border: 1px solid var(--hair);
+  padding: 18px 22px;
+  background: #fff;
+}
+
+.deeplink .num {
+  font-size: 13px;
+}
+
+.deeplink p.d {
+  margin-top: 8px;
+  font-size: 13.5px;
+  color: var(--ink-2);
+}
+
+/* providers */
+.tagrow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.tagm {
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 11.5px;
+  color: var(--ink);
+  border: 1px solid var(--hair);
+  padding: 6px 13px;
+  background: #fff;
+  letter-spacing: 0.02em;
+}
+
+.avail {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 11px;
+  color: var(--green);
+  letter-spacing: 0.04em;
+}
+
+.avail i {
+  width: 6px;
+  height: 6px;
+  background: var(--green);
+  border-radius: 50%;
+}
+
+/* comparison table */
+.cmp {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 30px;
+  border: 1px solid var(--hair);
+}
+
+.cmp th {
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 11.5px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  text-align: left;
+  color: var(--paper);
+  background: var(--ink);
+  padding: 10px 14px;
+  font-weight: 500;
+}
+
+.cmp td {
+  padding: 13px 14px;
+  border-bottom: 1px solid var(--hair-soft);
+  border-right: 1px solid var(--hair-soft);
+  vertical-align: top;
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+.cmp td:last-child {
+  border-right: none;
+}
+
+.cmp tr:last-child td {
+  border-bottom: none;
+}
+
+.cmp td.dim-name {
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 12px;
+  color: var(--mute);
+  letter-spacing: 0.04em;
+  width: 20%;
+  text-transform: uppercase;
+  padding-top: 15px;
+}
+
+.cmp td.good {
+  color: var(--ink);
+}
+
+.cmp td.good::before {
+  content: '✓ ';
+  color: var(--slate);
+  font-weight: 600;
+}
+
+.cmp td.bad {
+  color: var(--mute);
+}
+
+.cmp td.bad::before {
+  content: '× ';
+}
+
+@media (max-width: 680px) {
+  .cmp thead {
+    display: none;
+  }
+  .cmp,
+  .cmp tbody,
+  .cmp tr,
+  .cmp td {
+    display: block;
+    width: 100%;
+  }
+  .cmp tr {
+    border-bottom: 1px solid var(--hair);
+    padding: 10px 0;
+  }
+  .cmp td {
+    border: none;
+    padding: 4px 14px;
+  }
+  .cmp td.dim-name {
+    padding-top: 4px;
+  }
+}
+
+/* faq */
+details {
+  border-bottom: 1px solid var(--hair-soft);
+}
+
+details:first-of-type {
+  border-top: 1px solid var(--hair);
+}
+
+summary {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 15px 0;
+  cursor: pointer;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  list-style: none;
+}
+
+summary::-webkit-details-marker {
+  display: none;
+}
+
+summary .qn {
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 12px;
+  color: var(--faint);
+  margin-right: 12px;
+  font-weight: 400;
+}
+
+summary svg {
+  width: 12px;
+  height: 12px;
+  color: var(--mute);
+  flex: none;
+  transition: transform 0.25s;
+}
+
+details[open] summary svg {
+  transform: rotate(180deg);
+}
+
+.faq-a {
+  padding: 0 0 18px;
+  color: var(--ink-2);
+  font-size: 14px;
+  line-height: 1.7;
+  max-width: 600px;
+}
+
+.faq-list {
+  margin-top: 26px;
+}
+
+/* download — the order form */
+.order {
+  border: 2px solid var(--ink);
+  margin-top: 8px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+
+.order-l {
+  padding: clamp(28px, 4vw, 48px);
+  border-right: 1px solid var(--hair);
+}
+
+.order-l h2 {
+  font-size: clamp(28px, 3.4vw, 44px);
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.05;
+}
+
+.order-r {
+  padding: clamp(28px, 4vw, 48px);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0;
+}
+
+.order-row {
+  display: flex;
+  justify-content: space-between;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--hair-soft);
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 12px;
+}
+
+.order-row .k {
+  color: var(--mute);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  font-size: 11px;
+  padding-top: 2px;
+}
+
+.order-row .v {
+  font-weight: 500;
+}
+
+.order-cta {
+  margin-top: 26px;
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 860px) {
+  .order {
+    grid-template-columns: 1fr;
+  }
+  .order-l {
+    border-right: none;
+    border-bottom: 1px solid var(--hair);
+  }
+}
+
+/* footer */
+footer.sheet-end {
+  padding: 34px 0 44px;
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 11px;
+  color: var(--mute);
+}
+
+.end-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 20px;
+  flex-wrap: wrap;
+  align-items: center;
+  border-top: 1px solid var(--hair);
+  padding-top: 20px;
+}
+
+.end-row .fl {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.end-row svg {
+  width: 18px;
+  height: 18px;
+}
+
+.end-row nav {
+  display: flex;
+  gap: 20px;
+}
+
+.end-row a:hover {
+  color: var(--slate);
+}
+
+.colophon {
+  margin-top: 18px;
+  color: var(--mute);
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  line-height: 1.9;
+}
+
+/* ============ DIR-4 FUSION — spec sheet body, poster voice ============ */
+:root {
+  --paper: #faf9f4;
+  --paper-2: #f1efe8;
+  --paper-edge: #e3e1d6;
+  --ink: #161615;
+  --black: #0e0e0c;
+  --slate-deep: #4e7286;
+}
+
+/* the document as object — continuous sheet, visible horizontal margins */
+.frame {
+  background: var(--paper);
+  border-left: 1px solid var(--hair);
+  border-right: 1px solid var(--hair);
+}
+
+@media (max-width: 760px) {
+  .frame {
+    padding: 0 20px;
+  }
+}
+
+/* rules stop at the sheet edge, not the viewport */
+header.sheet {
+  border-bottom: none;
+}
+
+header.sheet .frame {
+  border-bottom: 2px solid var(--ink);
+}
+
+nav.index {
+  background: none;
+  border-bottom: none;
+}
+
+nav.index .frame {
+  border-bottom: 1px solid var(--hair);
+}
+
+footer.sheet-end {
+  background: var(--paper);
+  max-width: 1320px;
+  margin: 0 auto;
+  border-left: 1px solid var(--hair);
+  border-right: 1px solid var(--hair);
+}
+
+footer.sheet-end .frame {
+  border-left: none;
+  border-right: none;
+}
+
+/* hero — poster type inside the datasheet grid */
+.hero h1.mega {
+  font-family: 'Anton', Impact, sans-serif;
+  font-weight: 400;
+  font-size: clamp(38px, 10.5vw, 96px);
+  line-height: 0.97;
+  letter-spacing: 0.002em;
+  text-transform: uppercase;
+  max-width: none;
+}
+
+.hero h1.mega .line {
+  display: block;
+}
+
+.hero h1.mega .accent {
+  color: var(--slate);
+}
+
+.hero .sub {
+  font-size: 16.5px;
+}
+
+.hero-plate {
+  margin-top: clamp(30px, 5vh, 52px);
+}
+
+.hero-plate .plate-frame {
+  padding: clamp(36px, 6vh, 64px) clamp(16px, 3vw, 40px);
+  background:
+    linear-gradient(rgba(22, 21, 16, 0.05) 1px, transparent 1px) 0 0/100% 68px,
+    var(--paper-2);
+}
+
+/* black band — the poster interrupts the document (full bleed, intentional) */
+.bandblock {
+  background: var(--black);
+  color: var(--paper);
+}
+
+.band-inner {
+  max-width: 1320px;
+  margin: 0 auto;
+  padding: clamp(60px, 9vh, 110px) 32px;
+}
+
+.band-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 12px;
+  letter-spacing: 0.14em;
+  color: rgba(250, 249, 244, 0.55);
+  text-transform: uppercase;
+  padding-bottom: 26px;
+  border-bottom: 1px solid rgba(250, 249, 244, 0.18);
+}
+
+.bandrow {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 36px;
+  margin-top: 44px;
+}
+
+.bn-n {
+  font-family: 'Anton', Impact, sans-serif;
+  font-size: clamp(76px, 9vw, 150px);
+  line-height: 1;
+  color: var(--paper);
+}
+
+.bn-n span {
+  font-size: 0.45em;
+  color: var(--slate);
+}
+
+.bn-sk {
+  margin-top: 14px;
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 12px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #8fb4c9;
+}
+
+.bn p {
+  margin-top: 10px;
+  font-size: 14px;
+  line-height: 1.65;
+  color: rgba(250, 249, 244, 0.78);
+  max-width: 280px;
+}
+
+@media (max-width: 760px) {
+  .bandrow {
+    grid-template-columns: 1fr;
+    gap: 40px;
+  }
+}
+
+/* black order form — the datasheet's last page */
+.dlblock {
+  background: var(--black);
+  color: var(--paper);
+}
+
+.dl-inner {
+  max-width: 1320px;
+  margin: 0 auto;
+  padding: clamp(60px, 9vh, 110px) 32px;
+}
+
+.dl-inner h2.mega {
+  font-family: 'Anton', Impact, sans-serif;
+  font-weight: 400;
+  font-size: clamp(52px, 7.5vw, 118px);
+  line-height: 0.97;
+  text-transform: uppercase;
+  margin-top: 34px;
+}
+
+.dl-inner h2.mega .accent {
+  color: var(--slate);
+}
+
+.dl-grid {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  gap: clamp(32px, 5vw, 72px);
+  margin-top: clamp(34px, 5vh, 56px);
+  align-items: start;
+}
+
+.dl-lead {
+  font-size: 16px;
+  line-height: 1.7;
+  color: rgba(250, 249, 244, 0.78);
+  max-width: 480px;
+}
+
+.dl-inner .order-row {
+  border-bottom: 1px solid rgba(250, 249, 244, 0.16);
+  color: var(--paper);
+}
+
+.dl-inner .order-row .k {
+  color: rgba(250, 249, 244, 0.55);
+}
+
+.dl-inner .order-row .v {
+  color: var(--paper);
+}
+
+.btn-inverse {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--paper);
+  color: var(--black);
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  padding: 14px 26px;
+  text-transform: uppercase;
+  transition: opacity 0.2s;
+}
+
+.btn-inverse:hover {
+  opacity: 0.82;
+}
+
+.btn-ghost-d {
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: rgba(250, 249, 244, 0.75);
+  border-bottom: 1px solid rgba(250, 249, 244, 0.35);
+  padding-bottom: 2px;
+}
+
+.btn-ghost-d:hover {
+  color: #8fb4c9;
+  border-color: #8fb4c9;
+}
+
+.order-cta.dark {
+  margin-top: 28px;
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 860px) {
+  .dl-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* hero simplified — clean poster title block, no rail */
+.hero {
+  display: block;
+  padding: clamp(56px, 9vh, 110px) 0 clamp(44px, 6vh, 72px);
+}
+
+.hero-inner {
+  padding: 0 clamp(8px, 2.5vw, 40px);
+}
+
+.hero h1.mega {
+  font-size: clamp(38px, 7.6vw, 106px);
+}
+
+.hero .sub {
+  margin-top: clamp(24px, 3.5vh, 36px);
+}
+
+@media (max-width: 860px) {
+  .hero-inner {
+    padding: 0;
+  }
+}
+
+/* ============ LIQUID GLASS — the product's real material ============ */
+/* floating chrome: the bar's pill in every gate */
+.mv-bar-inner {
+  position: relative;
+  background: rgba(255, 255, 255, 0.5) !important;
+  -webkit-backdrop-filter: blur(18px) saturate(1.8);
+  backdrop-filter: blur(18px) saturate(1.8);
+  border: none !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.25),
+    0 1px 2px rgba(20, 24, 28, 0.06),
+    0 14px 44px rgba(20, 24, 28, 0.16) !important;
+}
+
+/* the prismatic rim — the app's signature rainbow edge */
+.mv-bar-inner::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: conic-gradient(
+    from 210deg,
+    rgba(255, 255, 255, 0.95),
+    rgba(196, 150, 255, 0.65) 12%,
+    rgba(255, 150, 200, 0.55) 26%,
+    rgba(255, 255, 255, 0.5) 42%,
+    rgba(140, 180, 255, 0.6) 58%,
+    rgba(255, 190, 140, 0.5) 74%,
+    rgba(255, 255, 255, 0.9) 90%
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+}
+
+.mv-bar-inner::after {
+  content: '';
+  position: absolute;
+  inset: 1px;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.5),
+    rgba(255, 255, 255, 0) 42%
+  );
+}
+
+/* panels: grown windows — denser glass, same rim language quieter */
+.mv-panel {
+  background: rgba(255, 255, 255, 0.78) !important;
+  -webkit-backdrop-filter: blur(22px) saturate(1.6);
+  backdrop-filter: blur(22px) saturate(1.6);
+  border: none !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 1px 2px rgba(20, 24, 28, 0.05),
+    0 24px 70px rgba(20, 24, 28, 0.16),
+    0 0 0 1px rgba(255, 255, 255, 0.4) !important;
+}
+
+/* plates: give the glass something to refract — quiet slate wash + ruled lines */
+.plate-frame {
+  background:
+    linear-gradient(rgba(22, 21, 16, 0.045) 1px, transparent 1px) 0 0/100% 68px,
+    radial-gradient(
+      120% 140% at 18% 0%,
+      rgba(110, 151, 175, 0.14),
+      rgba(255, 255, 255, 0) 55%
+    ),
+    radial-gradient(
+      120% 130% at 88% 100%,
+      rgba(196, 150, 255, 0.1),
+      rgba(255, 255, 255, 0) 52%
+    ),
+    var(--paper-2) !important;
+}
+
+/* page chrome joins the material: sticky nav becomes frosted paper */
+nav.index .frame {
+  background: rgba(250, 249, 244, 0.72) !important;
+  -webkit-backdrop-filter: blur(16px) saturate(1.5);
+  backdrop-filter: blur(16px) saturate(1.5);
+}
+
+/* mobile specimen fit: PLATE 4's listen card docks in flow via
+ * .meet .marvis-panel above — nothing absolute, so no fixed-width
+ * specimen can blow out the grid track at any width. */

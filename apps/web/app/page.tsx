@@ -17,8 +17,8 @@ const Home = () => {
       <main id='content'>
         <Hero />
         <Features />
-        <Privacy />
         <InterfaceSection />
+        <Privacy />
         <Hotkeys />
         <Providers />
         <Comparison />

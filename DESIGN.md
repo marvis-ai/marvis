@@ -1,5 +1,26 @@
 # Marvis — Design System
 
+# Marvis — Design System
+
+> **2026-11 重大改版 — Datasheet × Poster 系统已上线。**
+> 落地页视觉语言已从 Notion 衍生的暖中性体系更换为「规格表 × 大字报」融合体系
+> （方向探索见 `design-demos/dir-4.html`，用户选定记录见 `design-demos/direction-approved.md`）：
+>
+> - **骨架**：整页是一份浮在 `#E3E1D6` 衬底上的连续纸页（`.frame` 1320px 居中、左右 1px 发丝边线）；
+>   目录头（masthead + 两行 spec-row）+ sticky index 条（01–07 + GitHub★），每个 section 是
+>   一个 catalog entry（200px 栏外注记 rail + 本体），产品界面以 PLATE 1–6 标本装框呈现
+> - **字体**：Anton（巨字海报）、Archivo（标题/正文）、IBM Plex Mono（规格注记）、Galada（wordmark）
+> - **色彩**：纸面 `#FAF9F4`、墨 `#161615`、slate `#4E7286` 唯一彩色；隐私数字带与下载订单页为
+>   全出血黑场（`#0E0E0C`），黑场注记用 `#8FB4C9`
+> - **材质**：产品标本为液态玻璃——`.mv-bar-inner`/`.mv-panel` 半透明乳白 +
+>   backdrop blur(18–22px) saturate(1.6–1.8) + conic 彩虹边缘（mask-composite）+ 内侧顶部镜面高光
+> - **海报时刻**：hero 为 Anton 三行巨字 `clamp(38px,7.6vw,106px)`（句号 slate）；§03.1 黑带
+>   0/60s/1 巨字 `clamp(76px,9vw,150px)`；§08 黑色订单页 "DOWNLOAD MARVIS."
+>
+> 下文 §1–§3 品牌资产（mark/wordmark/图标）与 §6 `.mv-*` 产品界面复刻规格**仍然有效**
+> （玻璃材质在 globals.css 尾部 datasheet 层覆盖）；§4–§5 旧版面/字体层级与 §7–§9 中涉及
+> 旧视觉的部分已被上述系统取代，供参考历史沿革，后续整理时重写。
+
 Design documentation for the Marvis landing page (`apps/web`; the earlier
 static mock `assets/marvis-landing.html` predates it — see §10) and its
 brand assets (`assets/`). The visual language derives from the Notion design
@@ -156,9 +177,15 @@ Rules inherited from the Notion system:
 
 ## 4. Layout
 
-- `--container-max: 1200px`; gutters `24 / 16 / 12px` (desktop/tablet/phone).
-- Section rhythm `--section-y-*: 80 / 48 / 32px`; consecutive sections divided
-  by the whisper border; `scroll-margin-top: 72px` for anchored nav.
+- `--container-max: 1440px` for text sections; `.container-wide`
+  (`--container-max-wide: 1680px`) for the hero scene; gutters
+  `48 / 24 / 20px` (desktop/tablet/phone).
+- Section rhythm `--section-y-*: 96 / 56 / 40px`; consecutive sections divided
+  by the whisper border; `scroll-margin-top: 72px` for anchored nav. Inner
+  section rhythm uses `.section-stack` (72px → 40px ≤920px).
+- Section head blocks share `.section-head` (`max-width: 720px` — sized for
+  the 48px display font, not body-text `ch`); `.lead` still caps its own
+  line length at `58ch`.
 - White and warm-white sections alternate; one dark section (`#privacy`)
   provides the sole deep contrast.
 - Hero is centered (`max-width 700px`) with the h1 held to an 800px measure
@@ -432,4 +459,5 @@ tiles + toolbar, floating bar + Listen card) → `features` (3 cells) →
 shot, resting capsule + 2 gate states, the Listen card at actual size,
 light/dark toggle via `next-themes` on `localStorage["marvis-iface-theme"]`)
 → `hotkeys` (global + in-bar tables, deep links) → `providers` (LLM + STT
-tags, platform log rows) → `download` (CTA) → footer.
+tags, platform log rows) → `comparison` (`.cmp-table` — stacks to blocks
+≤640px) → `faq` (details accordion) → `download` (CTA) → footer.

@@ -635,6 +635,30 @@ fn parse_devin_models(v: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// `opencode models` → plain `provider/model` lines (confirmed against
+/// the installed binary). Any failure → empty, matching devin_models.
+pub async fn opencode_models(bin: &Path, workdir: &str) -> Vec<String> {
+    let fut = tokio::process::Command::new(bin)
+        .args(["models"])
+        .current_dir(workdir)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let Ok(Ok(o)) = tokio::time::timeout(VALIDATE_TIMEOUT, fut).await else {
+        return Vec::new();
+    };
+    if !o.status.success() {
+        return Vec::new();
+    }
+    String::from_utf8_lossy(&o.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(String::from)
+        .collect()
+}
+
 /// Plain-text passthrough: `devin -p` writes the reply to stdout.
 /// Each line re-emits with its newline so formatting survives.
 pub(crate) struct DevinParser;
@@ -1173,6 +1197,24 @@ mod tests {
         let bare: Value = serde_json::from_str(r#"[{"id":"x"}]"#).unwrap();
         assert_eq!(parse_devin_models(&bare), ["x"]);
         assert!(parse_devin_models(&serde_json::json!({"nope": 1})).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn opencode_models_collects_stdout_lines() {
+        // Fake opencode — `models` prints provider/model ids one per
+        // line; blank lines must not leak into the list.
+        let dir = std::env::temp_dir().join(format!("marvis-octest-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("fake-opencode");
+        std::fs::write(&bin, "#!/bin/sh\nprintf 'a/m1\\nb/m2\\n\\n'\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            opencode_models(&bin, "/tmp").await,
+            vec!["a/m1".to_string(), "b/m2".to_string()]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

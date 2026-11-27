@@ -501,6 +501,22 @@ pub(crate) async fn model_list_available(app: AppHandle, provider: String) -> Ve
                 None => Vec::new(),
             }
         }
+        Some(ProviderKind::Opencode) => {
+            let state = app.state::<AppState>();
+            let (bin, workdir) = {
+                let cfg = state.config.lock();
+                let entry = cfg.agents.entry_for("opencode");
+                (
+                    llm::agents::spec_for(ProviderKind::Opencode)
+                        .and_then(|s| llm::agents::resolve_binary(&entry, s)),
+                    cfg.agents.workdir_for("opencode"),
+                )
+            };
+            match bin {
+                Some(bin) => llm::agents::opencode_models(&bin, &workdir).await,
+                None => Vec::new(),
+            }
+        }
         Some(kind) => llm::static_models(kind)
             .iter()
             .map(|s| s.to_string())

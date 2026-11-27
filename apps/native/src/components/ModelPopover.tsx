@@ -40,6 +40,10 @@ const Opt = ({
     role='option'
     aria-selected={selected}
     className={OPT}
+    // mousedown-preventDefault keeps the free-text input from blurring —
+    // a blur would commit the stale text AND unmount the row before its
+    // click could land the actual pick.
+    onMouseDown={(e) => e.preventDefault()}
     onClick={onPick}>
     <span className='min-w-0 flex-1 truncate'>{label}</span>
     {selected && <CheckIcon className='size-3 flex-none text-accent' />}

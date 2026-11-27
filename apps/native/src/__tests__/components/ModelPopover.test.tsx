@@ -157,6 +157,31 @@ test('the model listbox commits through onModel', async () => {
   expect(modelCalls).toEqual(['opus']);
 });
 
+test('option mousedown is prevented so the input cannot blur away the pick', async () => {
+  // With the free-text input focused, a real browser blurs it on the
+  // option's mousedown — the blur committed the stale text and unmounted
+  // the row before its click could land, so the pick was swallowed and
+  // the OLD value was written back. preventDefault keeps the focus.
+  await render('claude-code', 'sonnet');
+  const box = document.querySelector(
+    '[role="listbox"][aria-label="Claude Code model"]',
+  )!;
+  const opts = [...box.querySelectorAll('[role="option"]')];
+  const opus = opts.find((o) => o.textContent === 'opus')!;
+  const ev = new win.MouseEvent('mousedown', {
+    bubbles: true,
+    cancelable: true,
+  }) as unknown as Event;
+  opus.dispatchEvent(ev);
+  expect((ev as MouseEvent).defaultPrevented).toBe(true);
+  await act(async () =>
+    opus.dispatchEvent(
+      new win.MouseEvent('click', { bubbles: true }) as unknown as Event,
+    ),
+  );
+  expect(modelCalls).toEqual(['opus']);
+});
+
 test('the CLI-default option is always present, even with a model remembered', async () => {
   // Revert path: once a model is picked the '' option must stay in the
   // listbox or there is no way back to the CLI default.

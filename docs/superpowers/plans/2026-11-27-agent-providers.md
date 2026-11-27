@@ -1810,9 +1810,12 @@ export interface AgentEntry {
   extra_args: string[];
 }
 
+/** Serde `flatten`s the per-agent entries onto this object —
+ * `{workdir: string, "<agent-id>": AgentEntry}`; there is no
+ * `agents`/`entries` key on the wire. */
 export interface AgentPrefs {
   workdir: string;
-  agents: Record<string, AgentEntry>;
+  [agentId: string]: AgentEntry | string;
 }
 
 export const agentsStatus = () => invoke<AgentStatus[]>('agents_status');

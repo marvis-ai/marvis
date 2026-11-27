@@ -176,11 +176,14 @@ export interface AgentEntry {
   extra_args: string[];
 }
 
-/** `[agents]` section — local coding-agent CLIs. The shared `workdir`
- *  is the spawn cwd for agents without a per-entry override. */
+/** `[agents]` section — local coding-agent CLIs. Serde `flatten`s the
+ *  per-cli-agent entries onto this object, so the wire shape is
+ *  `{workdir: string, "<agent-id>": AgentEntry}` — there is no
+ *  `agents`/`entries` key. The shared `workdir` is the spawn cwd for
+ *  agents without a per-entry override. */
 export interface AgentPrefs {
   workdir: string;
-  agents: Record<string, AgentEntry>;
+  [agentId: string]: AgentEntry | string;
 }
 
 /** `agents_status` row — detection for Settings → Providers cli rows. */

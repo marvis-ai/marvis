@@ -509,6 +509,11 @@ pub struct ProviderPrefs {
     /// single `[models] llm_*` pair, which `load_from` folds in.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub models: BTreeMap<String, String>,
+    /// Per-provider effort memory (`providers.efforts.<id>`): the agent
+    /// CLI's effort/thinking level. Empty/absent = provider default —
+    /// no flag is passed. Only cli agents consume it today.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub efforts: BTreeMap<String, String>,
 }
 
 impl ProviderPrefs {
@@ -526,6 +531,11 @@ impl ProviderPrefs {
             .to_string()
     }
 
+    /// The effort `id` runs with (`providers.efforts.<id>`) — `""` unset.
+    pub fn effort_for(&self, id: &str) -> String {
+        self.efforts.get(id).cloned().unwrap_or_default()
+    }
+
     /// True when `id` is enabled (absent from `disabled` = enabled).
     pub fn is_enabled(&self, id: &str) -> bool {
         !self.disabled.iter().any(|d| d == id)
@@ -541,6 +551,7 @@ impl Default for ProviderPrefs {
                 .collect(),
             disabled: Vec::new(),
             models: BTreeMap::new(),
+            efforts: BTreeMap::new(),
         }
     }
 }

@@ -859,3 +859,15 @@ fn agent_candidates_require_resolvable_binary() {
     assert!(src.contains("resolve_binary("));
     assert!(src.contains("model_optional()"));
 }
+
+/// `provider_set_effort` is registered and writes `providers.efforts`.
+#[test]
+fn provider_set_effort_is_in_the_command_contract() {
+    let lib = include_str!("lib.rs");
+    assert!(lib.contains(concat!("provider", "_set_effort,")));
+    let src = include_str!("commands/providers.rs");
+    assert!(src.contains("pub(crate) fn provider_set_effort("));
+    assert!(src.contains("cfg.providers.efforts"));
+    let prefs = include_str!("config/prefs.rs");
+    assert!(prefs.contains("pub efforts:"));
+}

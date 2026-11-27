@@ -122,12 +122,19 @@ pub(crate) fn provider_candidates(cfg: &Config, ks: &Keystore) -> Vec<ProviderCa
                     return None; // CLI not installed — never head the chain
                 }
                 let workdir = cfg.agents.workdir_for(id);
-                return llm::agents::make_agent_provider(kind, model.clone(), entry, workdir)
-                    .map(|provider| ProviderCandidate {
-                        id: id.clone(),
-                        provider: std::sync::Arc::from(provider),
-                        model,
-                    });
+                let effort = cfg.providers.effort_for(id);
+                return llm::agents::make_agent_provider(
+                    kind,
+                    model.clone(),
+                    effort,
+                    entry,
+                    workdir,
+                )
+                .map(|provider| ProviderCandidate {
+                    id: id.clone(),
+                    provider: std::sync::Arc::from(provider),
+                    model,
+                });
             }
             let api_key = ks.key(id);
             if api_key.is_none() && !kind.key_optional() {
@@ -402,6 +409,35 @@ pub(crate) fn provider_set_enabled(app: AppHandle, provider: String, enabled: bo
             cfg.providers.disabled.retain(|d| d != &provider);
         } else if !cfg.providers.disabled.contains(&provider) {
             cfg.providers.disabled.push(provider);
+        }
+        config::save(&cfg).map_err(|e| e.to_string())?;
+        cfg.clone()
+    };
+    let _ = app.emit("config:changed", &updated);
+    Ok(updated)
+}
+
+/// Persist `provider`'s effort pick to `providers.efforts.<id>` — the
+/// agent CLI's effort/thinking level (`""` clears to provider default).
+/// Options-kind specs reject out-of-set values. Returns the Config.
+#[tauri::command]
+pub(crate) fn provider_set_effort(
+    app: AppHandle,
+    provider: String,
+    effort: String,
+) -> Result<Config, String> {
+    let Some(kind) = ProviderKind::from_str(&provider) else {
+        return Err(format!("unknown provider {provider:?}"));
+    };
+    let effort = effort.trim().to_string();
+    llm::agents::effort_check(kind, &effort)?;
+    let state = app.state::<AppState>();
+    let updated = {
+        let mut cfg = state.config.lock();
+        if effort.is_empty() {
+            cfg.providers.efforts.remove(&provider);
+        } else {
+            cfg.providers.efforts.insert(provider, effort);
         }
         config::save(&cfg).map_err(|e| e.to_string())?;
         cfg.clone()

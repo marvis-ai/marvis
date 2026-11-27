@@ -29,6 +29,18 @@ pub enum PromptVia {
     TempFile,
 }
 
+/// A spec's effort surface — decides whether the Settings EFFORT row
+/// renders and how `argv` renders the flag.
+#[derive(Clone, Copy)]
+pub enum EffortKind {
+    /// No effort surface — the UI row stays hidden.
+    None,
+    /// Fixed level set → select control; values validated on write.
+    Options(&'static [&'static str]),
+    /// Free-text token (opencode's `model#variant`).
+    Free,
+}
+
 /// One agent's static invocation contract.
 pub struct AgentSpec {
     /// Canonical binary name (PATH lookup fallback).
@@ -38,6 +50,8 @@ pub struct AgentSpec {
     pub prompt_via: PromptVia,
     /// Human login hint for not-authed output ("run `claude login`").
     pub auth_hint: &'static str,
+    /// Effort surface — see EffortKind.
+    pub effort: EffortKind,
 }
 
 const CLAUDE_SPEC: AgentSpec = AgentSpec {
@@ -45,30 +59,37 @@ const CLAUDE_SPEC: AgentSpec = AgentSpec {
     probe_args: &["--version"],
     prompt_via: PromptVia::Stdin,
     auth_hint: "run `claude` once to sign in",
+    effort: EffortKind::Options(&["low", "medium", "high", "xhigh", "max"]),
 };
 const CODEX_SPEC: AgentSpec = AgentSpec {
     bin: "codex",
     probe_args: &["--version"],
     prompt_via: PromptVia::Stdin,
     auth_hint: "run `codex login` to sign in",
+    // Verify at impl: codex accepts -c model_reasoning_effort="…";
+    // documented levels are minimal..xhigh.
+    effort: EffortKind::Options(&["minimal", "low", "medium", "high", "xhigh"]),
 };
 const OPENCODE_SPEC: AgentSpec = AgentSpec {
     bin: "opencode",
     probe_args: &["--version"],
     prompt_via: PromptVia::Stdin,
     auth_hint: "run `opencode auth login` to sign in",
+    effort: EffortKind::Free,
 };
 const GEMINI_SPEC: AgentSpec = AgentSpec {
     bin: "gemini",
     probe_args: &["--version"],
     prompt_via: PromptVia::Stdin,
     auth_hint: "run `gemini` once to sign in",
+    effort: EffortKind::None,
 };
 const DEVIN_SPEC: AgentSpec = AgentSpec {
     bin: "devin",
     probe_args: &["auth", "status"],
     prompt_via: PromptVia::TempFile,
     auth_hint: "run `devin auth login` to sign in",
+    effort: EffortKind::None,
 };
 
 /// The spec for a cli `ProviderKind`, `None` for API providers.
@@ -81,6 +102,23 @@ pub fn spec_for(kind: ProviderKind) -> Option<&'static AgentSpec> {
         ProviderKind::Devin => Some(&DEVIN_SPEC),
         _ => None,
     }
+}
+
+/// `""` always ok (clears to provider default). `Options` specs reject
+/// out-of-set values; `Free`/`None` (and non-cli kinds) accept anything
+/// non-empty — stored-but-unused is not destructive.
+pub(crate) fn effort_check(kind: ProviderKind, effort: &str) -> Result<(), String> {
+    if effort.is_empty() {
+        return Ok(());
+    }
+    if let Some(spec) = spec_for(kind) {
+        if let EffortKind::Options(opts) = spec.effort {
+            if !opts.contains(&effort) {
+                return Err(format!("unknown effort {effort:?} for {:?}", kind.as_str()));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The agent's binary: `entry.command` when it exists on disk, else a
@@ -168,6 +206,7 @@ pub struct AgentProvider {
     spec: &'static AgentSpec,
     bin: PathBuf,
     model: String,
+    effort: String,
     entry: AgentEntry,
     workdir: String,
 }
@@ -180,6 +219,7 @@ impl AgentProvider {
             spec,
             bin,
             model: String::new(),
+            effort: String::new(),
             entry: AgentEntry::default(),
             workdir: "/tmp".into(),
         }
@@ -189,6 +229,7 @@ impl AgentProvider {
         spec: &'static AgentSpec,
         bin: PathBuf,
         model: String,
+        effort: String,
         entry: AgentEntry,
         workdir: String,
     ) -> Self {
@@ -196,6 +237,7 @@ impl AgentProvider {
             spec,
             bin,
             model,
+            effort,
             entry,
             workdir,
         }
@@ -206,6 +248,7 @@ impl AgentProvider {
     fn argv(&self, prompt_file: Option<&Path>) -> Vec<String> {
         let mut args: Vec<String> = Vec::new();
         let model = self.model.trim();
+        let effort = self.effort.trim();
         match self.spec.bin {
             "claude" => {
                 args.extend([
@@ -218,6 +261,9 @@ impl AgentProvider {
                 if !model.is_empty() {
                     args.extend(["--model".into(), model.into()]);
                 }
+                if !effort.is_empty() {
+                    args.extend(["--effort".into(), effort.into()]);
+                }
             }
             "codex" => {
                 args.extend([
@@ -228,11 +274,30 @@ impl AgentProvider {
                 if !model.is_empty() {
                     args.extend(["-m".into(), model.into()]);
                 }
+                if !effort.is_empty() {
+                    // No --effort flag: the config override is the
+                    // documented surface; the value parses as TOML so
+                    // it must carry its own quotes.
+                    args.extend([
+                        "-c".into(),
+                        format!("model_reasoning_effort=\"{effort}\""),
+                    ]);
+                }
             }
             "opencode" => {
                 args.extend(["run".into(), "--format".into(), "json".into()]);
                 if !model.is_empty() {
-                    args.extend(["-m".into(), model.into()]);
+                    // The effort surface is a `#variant` suffix on the
+                    // model itself — nothing to emit when no model is
+                    // configured.
+                    args.extend([
+                        "-m".into(),
+                        if effort.is_empty() {
+                            model.to_string()
+                        } else {
+                            format!("{model}#{effort}")
+                        },
+                    ]);
                 }
             }
             "gemini" => {
@@ -481,13 +546,14 @@ fn parser_for_spec(spec: &AgentSpec) -> Box<dyn AgentParser> {
 pub fn make_agent_provider(
     kind: ProviderKind,
     model: String,
+    effort: String,
     entry: AgentEntry,
     workdir: String,
 ) -> Option<Box<dyn Provider>> {
     let spec = spec_for(kind)?;
     let bin = resolve_binary(&entry, spec)?;
     Some(Box::new(AgentProvider::new(
-        spec, bin, model, entry, workdir,
+        spec, bin, model, effort, entry, workdir,
     )))
 }
 
@@ -838,6 +904,7 @@ mod tests {
             probe_args: &["--version"],
             prompt_via: PromptVia::Stdin,
             auth_hint: "",
+            effort: EffortKind::None,
         };
         let spec: &'static AgentSpec = Box::leak(Box::new(spec));
         let p = AgentProvider::for_test(spec, bin.clone());
@@ -866,6 +933,7 @@ mod tests {
             probe_args: &["--version"],
             prompt_via: PromptVia::TempFile,
             auth_hint: "",
+            effort: EffortKind::None,
         };
         let spec: &'static AgentSpec = Box::leak(Box::new(spec));
         let p = AgentProvider::for_test(spec, bin);
@@ -1079,6 +1147,7 @@ mod tests {
             probe_args: &["--version"],
             prompt_via: PromptVia::Stdin,
             auth_hint: "",
+            effort: EffortKind::None,
         };
         let spec: &'static AgentSpec = Box::leak(Box::new(spec));
         let p = AgentProvider::for_test(spec, bin.clone());
@@ -1113,6 +1182,7 @@ mod tests {
             probe_args: &["--version"],
             prompt_via: PromptVia::Stdin,
             auth_hint: "",
+            effort: EffortKind::None,
         };
         let spec: &'static AgentSpec = Box::leak(Box::new(spec));
         let p = AgentProvider::for_test(spec, bin.clone());
@@ -1123,5 +1193,66 @@ mod tests {
         assert!(matches!(err, LlmError::Cli(_)));
         assert!(err.to_string().contains("no output"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn effort_args_render_per_agent() {
+        let p = AgentProvider {
+            effort: "high".into(),
+            ..AgentProvider::for_test(&CLAUDE_SPEC, "/bin/cat".into())
+        };
+        assert!(p.argv(None).windows(2).any(|w| w == ["--effort", "high"]));
+
+        let p = AgentProvider {
+            effort: "xhigh".into(),
+            ..AgentProvider::for_test(&CODEX_SPEC, "/bin/cat".into())
+        };
+        assert!(p
+            .argv(None)
+            .windows(2)
+            .any(|w| w == ["-c", "model_reasoning_effort=\"xhigh\""]));
+
+        // opencode merges the variant into --model…
+        let p = AgentProvider {
+            model: "m".into(),
+            effort: "high".into(),
+            ..AgentProvider::for_test(&OPENCODE_SPEC, "/bin/cat".into())
+        };
+        assert!(p.argv(None).windows(2).any(|w| w == ["-m", "m#high"]));
+
+        // …and drops it entirely when no model is configured.
+        let p = AgentProvider {
+            effort: "high".into(),
+            ..AgentProvider::for_test(&OPENCODE_SPEC, "/bin/cat".into())
+        };
+        assert!(!p.argv(None).iter().any(|a| a.contains('#')));
+
+        // EffortKind::None specs never emit effort args.
+        for spec in [&GEMINI_SPEC, &DEVIN_SPEC] {
+            let p = AgentProvider {
+                effort: "high".into(),
+                ..AgentProvider::for_test(spec, "/bin/cat".into())
+            };
+            assert!(!p
+                .argv(if spec.prompt_via == PromptVia::TempFile {
+                    Some(Path::new("/tmp/p.txt"))
+                } else {
+                    None
+                })
+                .iter()
+                .any(|a| a == "high" || a == "--effort" || a == "--thinking"));
+        }
+    }
+
+    #[test]
+    fn effort_check_validates_against_spec_options() {
+        assert!(effort_check(ProviderKind::ClaudeCode, "high").is_ok());
+        assert!(effort_check(ProviderKind::ClaudeCode, "max").is_ok());
+        assert!(effort_check(ProviderKind::ClaudeCode, "banana").is_err());
+        assert!(effort_check(ProviderKind::Codex, "minimal").is_ok());
+        assert!(effort_check(ProviderKind::Opencode, "anyvariant").is_ok());
+        assert!(effort_check(ProviderKind::GeminiCli, "high").is_ok());
+        assert!(effort_check(ProviderKind::OpenAi, "high").is_ok());
+        assert!(effort_check(ProviderKind::ClaudeCode, "").is_ok());
     }
 }

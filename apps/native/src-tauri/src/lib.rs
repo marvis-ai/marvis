@@ -290,6 +290,7 @@ pub fn run() {
             model_list_available,
             providers_reorder,
             provider_set_enabled,
+            provider_set_effort,
             agents_status,
             ask_send,
             ask_retry,

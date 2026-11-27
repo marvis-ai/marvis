@@ -39,6 +39,8 @@ pub struct Config {
     pub prompts: PromptPrefs,
     /// Consent-gated identity memory — see [`MemoryPrefs`].
     pub memory: MemoryPrefs,
+    /// Local coding-agent CLIs — see [`AgentPrefs`].
+    pub agents: AgentPrefs,
 }
 
 impl Default for Config {
@@ -54,6 +56,7 @@ impl Default for Config {
             vision: VisionPrefs::default(),
             prompts: PromptPrefs::default(),
             memory: MemoryPrefs::default(),
+            agents: AgentPrefs::default(),
         }
     }
 }
@@ -99,6 +102,12 @@ impl Config {
         self.providers
             .models
             .retain(|id, m| known(id) && !m.is_empty());
+
+        // `[agents.<id>]` tables keyed by an unknown or non-cli id are
+        // dead entries — drop them like the provider maps above.
+        self.agents
+            .entries
+            .retain(|id, _| ProviderKind::from_str(id).is_some_and(|k| k.is_cli()));
 
         if known(&self.models.llm_provider) && !self.models.llm_model.is_empty() {
             self.providers

@@ -1,4 +1,5 @@
 use super::*;
+use serde_json::json;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -695,4 +696,60 @@ fn invalid_config_is_backed_up_before_default_fallback() {
     assert_eq!(std::fs::read(dir.join("config.toml.bak")).unwrap(), invalid);
     assert_eq!(std::fs::read(path).unwrap(), invalid);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn agents_section_deserializes_partials_and_resolves_workdir() {
+    let cfg: Config = toml::from_str(
+        r#"
+[agents]
+workdir = "/tmp/shared"
+
+[agents.codex]
+command = "/opt/codex/bin/codex"
+workdir = "/tmp/codex-ws"
+extra_args = ["--sandbox", "workspace-write"]
+"#,
+    )
+    .unwrap();
+    assert_eq!(cfg.agents.workdir, "/tmp/shared");
+    let codex = cfg.agents.entry_for("codex");
+    assert_eq!(codex.command, "/opt/codex/bin/codex");
+    assert_eq!(codex.extra_args, ["--sandbox", "workspace-write"]);
+    assert_eq!(cfg.agents.workdir_for("codex"), "/tmp/codex-ws");
+    // Unconfigured agent → shared workdir; absent agent entry → defaults.
+    assert_eq!(cfg.agents.workdir_for("devin"), "/tmp/shared");
+    assert_eq!(cfg.agents.entry_for("devin").command, "");
+}
+
+#[test]
+fn apply_agents_config_validates_id_and_values() {
+    let mut agents = AgentPrefs::default();
+    assert!(apply_agents_config(&mut agents, "agents.workdir", &json!("/tmp/ws")).unwrap());
+    assert_eq!(agents.workdir, "/tmp/ws");
+
+    assert!(apply_agents_config(
+        &mut agents,
+        "agents.devin.command",
+        &json!("/usr/local/bin/devin")
+    )
+    .unwrap());
+    assert_eq!(agents.entry_for("devin").command, "/usr/local/bin/devin");
+
+    assert!(apply_agents_config(
+        &mut agents,
+        "agents.claude-code.extra_args",
+        &json!(["--permission-mode", "plan"])
+    )
+    .unwrap());
+    assert_eq!(
+        agents.entry_for("claude-code").extra_args,
+        ["--permission-mode", "plan"]
+    );
+
+    // Unknown agent id, non-cli provider id, and wrong value shapes all fail.
+    assert!(apply_agents_config(&mut agents, "agents.bogus.command", &json!("x")).is_err());
+    assert!(apply_agents_config(&mut agents, "agents.openai.command", &json!("x")).is_err());
+    assert!(apply_agents_config(&mut agents, "agents.devin.extra_args", &json!("nope")).is_err());
+    assert!(apply_agents_config(&mut agents, "agents.workdir", &json!(42)).is_err());
 }

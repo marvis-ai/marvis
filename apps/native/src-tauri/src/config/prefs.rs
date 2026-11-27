@@ -360,6 +360,124 @@ pub(crate) fn apply_memory_config(
     }
 }
 
+/// `[agents]` — local coding-agent CLIs. The shared `workdir` is the
+/// spawn cwd for every agent that doesn't override it; `agents.<id>`
+/// entries carry a binary path override, a per-agent workdir, and raw
+/// extra args appended to every invocation (the permission escape
+/// hatch — e.g. `["--sandbox","workspace-write"]` for codex).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentPrefs {
+    /// Shared spawn cwd; empty resolves to the user's home dir.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub workdir: String,
+    /// Per-agent entries keyed by `ProviderKind::as_str` id — `flatten`
+    /// puts `[agents.<id>]` tables here.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", flatten)]
+    pub entries: BTreeMap<String, AgentEntry>,
+}
+
+/// One `[agents.<id>]` entry — every field optional.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentEntry {
+    /// Binary path override; empty → PATH lookup of the canonical name.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub command: String,
+    /// Per-agent spawn cwd; empty → `[agents].workdir`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub workdir: String,
+    /// Extra argv appended to every headless invocation.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub extra_args: Vec<String>,
+}
+
+impl AgentPrefs {
+    /// The configured entry for `id` — defaults when absent.
+    #[allow(dead_code)] // consumed by the agents spawn path (agents feature)
+    pub fn entry_for(&self, id: &str) -> AgentEntry {
+        self.entries.get(id).cloned().unwrap_or_default()
+    }
+
+    /// Spawn cwd resolution: per-agent override → shared → home dir.
+    #[allow(dead_code)] // consumed by the agents spawn path (agents feature)
+    pub fn workdir_for(&self, id: &str) -> String {
+        if let Some(w) = self
+            .entries
+            .get(id)
+            .map(|e| e.workdir.trim())
+            .filter(|w| !w.is_empty())
+        {
+            return w.to_string();
+        }
+        if !self.workdir.trim().is_empty() {
+            return self.workdir.trim().to_string();
+        }
+        std::env::var("HOME")
+            .or_else(|_| std::env::var("USERPROFILE"))
+            .unwrap_or_else(|_| "/".to_string())
+    }
+}
+
+/// Apply the `agents.*` config keys: `agents.workdir` (shared cwd) and
+/// `agents.<id>.{command,workdir,extra_args}`. The `<id>` must name a
+/// cli agent kind — writes for API providers or unknown ids are
+/// rejected so a typo can't mint a dead entry.
+pub(crate) fn apply_agents_config(
+    agents: &mut AgentPrefs,
+    key: &str,
+    value: &serde_json::Value,
+) -> Result<bool, String> {
+    if key == "agents.workdir" {
+        agents.workdir = value
+            .as_str()
+            .ok_or("agents.workdir must be a string")?
+            .trim()
+            .to_string();
+        return Ok(true);
+    }
+    let Some(rest) = key.strip_prefix("agents.") else {
+        return Ok(false);
+    };
+    let Some((id, field)) = rest.split_once('.') else {
+        return Ok(false);
+    };
+    let known = ProviderKind::from_str(id).is_some_and(|k| k.is_cli());
+    if !known {
+        return Err(format!("unknown agent id {id:?}"));
+    }
+    let entry = agents.entries.entry(id.to_string()).or_default();
+    match field {
+        "command" | "workdir" => {
+            let v = value
+                .as_str()
+                .ok_or_else(|| format!("{key} must be a string"))?
+                .trim()
+                .to_string();
+            if field == "command" {
+                entry.command = v;
+            } else {
+                entry.workdir = v;
+            }
+        }
+        "extra_args" => {
+            let arr = value
+                .as_array()
+                .ok_or_else(|| format!("{key} must be an array of strings"))?;
+            entry.extra_args = arr
+                .iter()
+                .map(|v| {
+                    v.as_str()
+                        .map(str::to_string)
+                        .ok_or_else(|| format!("{key} entries must be strings"))
+                })
+                .collect::<Result<_, _>>()?;
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
 /// Provider enable/order/model memory (`[providers]`). The ordered list
 /// IS the failover chain: asks try providers front-to-back, skipping
 /// `disabled` entries and any provider that isn't usable (no key where

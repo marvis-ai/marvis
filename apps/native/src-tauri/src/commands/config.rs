@@ -97,6 +97,7 @@ pub(crate) fn config_set(
             key if config::apply_recording_config(&mut cfg.recording, key, &value)? => {}
             key if config::apply_prompts_config(&mut cfg.prompts, key, &value)? => {}
             key if config::apply_memory_config(&mut cfg.memory, key, &value)? => {}
+            key if config::apply_agents_config(&mut cfg.agents, key, &value)? => {}
             "compat.name" => {
                 cfg.compat.name = value
                     .as_str()

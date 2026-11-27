@@ -48,6 +48,7 @@ const config = (devinModel = '') =>
       order: [],
       disabled: [],
       models: devinModel ? { devin: devinModel } : {},
+      efforts: {},
     },
     compat: { name: '', base_url: '' },
   }) as unknown as Config;
@@ -136,27 +137,34 @@ test('cli row hides the key field and enables only when installed', async () => 
   expect(enableSwitch()!.disabled).toBe(false);
 });
 
-test('cli row free-text model writes model_set_selected', async () => {
-  // The free-text model is seeded from `providers.models.devin`; blur
-  // commits it through `chooseModel` → `model_set_selected`.
+test('cli row model trigger opens the popover; a pick writes model_set_selected', async () => {
+  // The cli model field is a trigger button labeled with the remembered
+  // model — `ModelPopover` (shared with the bar's chip) holds the picker
+  // and self-fetches the live list into a select.
   await render([installed], config('devin-1'));
   await act(async () => expander().click());
-  const input = host.querySelector(
-    'input[aria-label="Devin model"]',
-  ) as HTMLInputElement;
-  expect(input).not.toBeNull();
-  expect(input.value).toBe('devin-1');
-  // The datalist offers the live model list without constraining text.
-  const options = [
-    ...host.querySelectorAll('datalist#models-devin option'),
-  ].map((o) => (o as HTMLOptionElement).value);
-  expect(options).toEqual(['devin-1', 'devin-mini']);
+  const trigger = [...host.querySelectorAll('button')].find(
+    (b) => b.textContent === 'devin-1',
+  ) as HTMLButtonElement;
+  expect(trigger).not.toBeUndefined();
+  await act(async () => trigger.click());
+  const select = host.querySelector(
+    'select[aria-label="Devin model"]',
+  ) as HTMLSelectElement;
+  expect(select).not.toBeNull();
+  expect([...select.options].map((o) => o.value)).toEqual([
+    'devin-1',
+    'devin-mini',
+  ]);
+  select.value = 'devin-mini';
   await act(async () =>
-    input.dispatchEvent(
-      new win.FocusEvent('focusout', { bubbles: true }) as unknown as Event,
+    select.dispatchEvent(
+      new win.Event('change', { bubbles: true }) as unknown as Event,
     ),
   );
-  expect(calls).toContainEqual(['model_set_selected', 'devin', 'devin-1']);
+  expect(calls).toContainEqual(['model_set_selected', 'devin', 'devin-mini']);
+  // A pick closes the popover.
+  expect(host.querySelector('select[aria-label="Devin model"]')).toBeNull();
 });
 
 test('cli row shows path · version when installed', async () => {

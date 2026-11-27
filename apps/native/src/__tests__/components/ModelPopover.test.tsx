@@ -1,0 +1,155 @@
+/// <reference types="bun-types" />
+import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
+import { GlobalWindow } from 'happy-dom';
+import { act } from 'react';
+import { providerFor } from '@/lib/providers';
+
+// A module-scope window lets react-dom import; each test re-seats the
+// globals — other files' tests swap in their own GlobalWindow mid-suite.
+let win = new GlobalWindow();
+Object.assign(globalThis, {
+  window: win,
+  document: win.document,
+  navigator: win.navigator,
+  IS_REACT_ACT_ENVIRONMENT: true,
+});
+const { createRoot } = await import('react-dom/client');
+
+// The popover self-fetches `model_list_available` on mount — per-provider
+// canned lists; anything else reaching the bridge is a contract break.
+const lists: Record<string, string[]> = {
+  'claude-code': ['sonnet', 'opus', 'haiku'],
+  opencode: ['openai/gpt-5.2', 'anthropic/claude-opus-4-5'],
+};
+mock.module('@tauri-apps/api/core', () => ({
+  convertFileSrc: (path: string) => path,
+  invoke: (command: string, args?: Record<string, unknown>) => {
+    if (command === 'model_list_available') {
+      return Promise.resolve(lists[args!.provider as string] ?? []);
+    }
+    throw new Error(`Unexpected command: ${command}`);
+  },
+}));
+
+const { ModelPopover } = await import('@/components/ModelPopover');
+
+const modelCalls: string[] = [];
+const effortCalls: string[] = [];
+const closeCalls: boolean[] = [];
+
+const render = (
+  defId: string,
+  rememberedModel = '',
+  rememberedEffort = '',
+) =>
+  act(async () =>
+    root.render(
+      <ModelPopover
+        def={providerFor(defId)!}
+        rememberedModel={rememberedModel}
+        rememberedEffort={rememberedEffort}
+        placement='down'
+        onModel={(v) => modelCalls.push(v)}
+        onEffort={(v) => effortCalls.push(v)}
+        onOpenSettings={() => {}}
+        onClose={() => closeCalls.push(true)}
+      />,
+    ),
+  );
+
+let host: HTMLDivElement;
+let root: ReturnType<typeof createRoot>;
+beforeEach(() => {
+  modelCalls.length = 0;
+  effortCalls.length = 0;
+  closeCalls.length = 0;
+  // Fresh realm per test — `host`, rendered inputs, and `win` stay in one
+  // happy-dom document no matter what earlier files left behind.
+  win = new GlobalWindow();
+  Object.assign(globalThis, {
+    window: win,
+    document: win.document,
+    navigator: win.navigator,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  root = createRoot(host);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+});
+
+test('a plain cli def has no effort surface at all', async () => {
+  // gemini-cli: no effortOptions, no effortFree — the row must not render;
+  // with an empty live list and no suggestions the model falls back to a
+  // free-text input + (empty) datalist.
+  await render('gemini-cli');
+  expect(host.querySelector('[aria-label="Gemini CLI effort"]')).toBeNull();
+  expect(host.textContent).not.toContain('Effort');
+  expect(
+    host.querySelector('input[aria-label="Gemini CLI model"]'),
+  ).not.toBeNull();
+  expect(
+    host.querySelectorAll('datalist#mp-gemini-cli option').length,
+  ).toBe(0);
+});
+
+test('claude-code renders effort as a select over its fixed options', async () => {
+  await render('claude-code', 'sonnet', 'high');
+  const select = host.querySelector(
+    'select[aria-label="Claude Code effort"]',
+  ) as HTMLSelectElement | null;
+  expect(select).not.toBeNull();
+  expect([...select!.options].map((o) => o.value)).toEqual([
+    '',
+    'low',
+    'medium',
+    'high',
+    'xhigh',
+    'max',
+  ]);
+  expect(select!.value).toBe('high');
+});
+
+test('opencode renders effort as a free-text variant field', async () => {
+  // `effortFree` merges into `--model` as model#variant — without a model
+  // there is nothing to attach the variant to, so the field stays disabled.
+  await render('opencode');
+  let input = host.querySelector(
+    'input[aria-label="OpenCode effort"]',
+  ) as HTMLInputElement;
+  expect(input).not.toBeNull();
+  expect(input.disabled).toBe(true);
+  expect(host.textContent).toContain('requires a model set');
+
+  await render('opencode', 'openai/gpt-5.2', 'fast');
+  input = host.querySelector(
+    'input[aria-label="OpenCode effort"]',
+  ) as HTMLInputElement;
+  expect(input.disabled).toBe(false);
+  expect(input.value).toBe('fast');
+});
+
+test('the model select commits through onModel', async () => {
+  // A live list renders the select; a remembered model missing from the
+  // list stays pinned as the first option so the pick never looks lost.
+  await render('claude-code', 'stale-model');
+  const select = host.querySelector(
+    'select[aria-label="Claude Code model"]',
+  ) as HTMLSelectElement;
+  expect([...select.options].map((o) => o.value)).toEqual([
+    'stale-model',
+    'sonnet',
+    'opus',
+    'haiku',
+  ]);
+  select.value = 'opus';
+  await act(async () =>
+    select.dispatchEvent(
+      new win.Event('change', { bubbles: true }) as unknown as Event,
+    ),
+  );
+  expect(modelCalls).toEqual(['opus']);
+});

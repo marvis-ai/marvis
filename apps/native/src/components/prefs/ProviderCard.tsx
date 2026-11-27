@@ -22,8 +22,8 @@
  * Cli providers (local coding-agent CLIs) have no key field at all:
  * the row's state comes from `agents_status` — the resolved binary path
  * and version when installed, a "not found on PATH" note otherwise —
- * plus the agent's resolved spawn workdir. Their model field is the
- * same free-text Input + datalist the compatible endpoint uses.
+ * plus the agent's resolved spawn workdir. Their model field is a
+ * trigger button opening the shared `ModelPopover` (model + effort).
  *
  * Model memory is per-provider (`providers.models.<id>`): the picker
  * persists this row's model; which provider actually answers is decided
@@ -40,6 +40,8 @@ import {
   modelListAvailable,
   modelSetSelected,
   modelValidateKey,
+  providerSetEffort,
+  windowShowSettings,
 } from '@/lib/commands';
 import { CLI_BINS, providerLabel, type ProviderDef } from '@/lib/providers';
 import {
@@ -58,6 +60,7 @@ import {
   SPIN,
   cn,
 } from '@/lib/classes';
+import { ModelPopover } from '@/components/ModelPopover';
 import { Switch } from './bits';
 import type { PrefsData } from './types';
 
@@ -107,6 +110,7 @@ export const ProviderCard = ({
   const [saving, setSaving] = useState(false);
   const [models, setModels] = useState<string[] | null>(null);
   const [ollamaChecked, setOllamaChecked] = useState(false);
+  const [modelOpen, setModelOpen] = useState(false);
 
   // Compat endpoint fields — seeded from the loaded config (the tab only
   // renders once `config` is non-null).
@@ -569,7 +573,39 @@ export const ProviderCard = ({
 
         <div className='mt-2.5 flex items-center gap-2'>
           <span className={LBL}>Model</span>
-          {def.compat || def.cli ? (
+          {def.cli ? (
+            <span className='relative'>
+              <button
+                type='button'
+                className={cn(
+                  FIELD,
+                  'flex-1 text-left',
+                  !remembered && 'text-muted-foreground',
+                )}
+                onClick={() => setModelOpen((o) => !o)}>
+                {remembered || 'Default model'}
+              </button>
+              {modelOpen && (
+                <ModelPopover
+                  def={def}
+                  rememberedModel={remembered}
+                  rememberedEffort={config?.providers.efforts[def.id] ?? ''}
+                  placement='down'
+                  onModel={(v) => {
+                    void modelSetSelected(def.id, v).then(data.setSelected);
+                    setModelOpen(false);
+                  }}
+                  onEffort={(v) => {
+                    void providerSetEffort(def.id, v).then(data.setConfig);
+                  }}
+                  onOpenSettings={() =>
+                    void windowShowSettings('providers.agents')
+                  }
+                  onClose={() => setModelOpen(false)}
+                />
+              )}
+            </span>
+          ) : def.compat ? (
             <>
               <Input
                 className={FIELD}
@@ -582,15 +618,9 @@ export const ProviderCard = ({
                   modelText.trim() &&
                   chooseModel(modelText.trim())
                 }
-                placeholder={
-                  def.cli
-                    ? 'model — blank uses the CLI’s default'
-                    : 'model id — e.g. llama-3.3-70b-versatile'
-                }
+                placeholder='model id — e.g. llama-3.3-70b-versatile'
                 autoComplete='off'
-                aria-label={
-                  def.cli ? `${label} model` : 'Compatible model id'
-                }
+                aria-label='Compatible model id'
               />
               <datalist id={`models-${def.id}`}>
                 {(models ?? []).map((m) => (

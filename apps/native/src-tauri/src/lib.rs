@@ -222,7 +222,11 @@ pub fn run() {
                 voice_models,
                 sherpa_models,
                 voice_enroll: voiceprint::VoiceEnroll::new(),
+                agents_status: Mutex::new(Default::default()),
             });
+            // Warm the agents_status cache — probing each cli binary
+            // takes seconds, so prefs should never wait on a cold probe.
+            commands::spawn_agents_refresh(app.handle());
             deeplink::init(handle, deeplink_dispatch(handle))?;
             // Warn-and-continue like hotkeys: a missing tray must never
             // wedge startup.

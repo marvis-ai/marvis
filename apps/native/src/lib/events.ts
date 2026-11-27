@@ -192,6 +192,9 @@ export const EV_MEMORY_CHANGED = 'memory:changed';
  * (`'providers.agents'`, `''` when none). `prefs_mode` is the mount-time
  * read for shows that raced the load. */
 export const EV_PREFS_MODE = 'prefs:mode';
+/** Broadcast after a background `agents_status` re-probe lands — payload
+ * is the fresh `AgentStatus[]`; prefs swaps it in without re-invoking. */
+export const EV_AGENTS_STATUS = 'agents:status';
 
 /**
  * `listen<T>(name)` with cleanup. Subscribes once per `name`; the callback

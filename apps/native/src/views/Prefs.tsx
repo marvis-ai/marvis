@@ -31,6 +31,7 @@ import {
   type ModelSelection,
 } from '../lib/commands';
 import {
+  EV_AGENTS_STATUS,
   EV_CONFIG_CHANGED,
   EV_KEYSTORE_CHANGED,
   EV_PREFS_MODE,
@@ -87,6 +88,8 @@ const Prefs = () => {
   });
   useTauriEvent<KeystoreStatus>(EV_KEYSTORE_CHANGED, setStatus);
   useTauriEvent<Config>(EV_CONFIG_CHANGED, setConfig);
+  // The background re-probe lands after the cached rows — swap them in.
+  useTauriEvent<AgentStatus[]>(EV_AGENTS_STATUS, setAgents);
 
   // The backend sets the title on show_prefs; this keeps it right for
   // in-window switches (sidebar "Re-run setup", wizard "Open settings").

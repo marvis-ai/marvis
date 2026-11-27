@@ -1,17 +1,16 @@
 /**
- * The provider brand mark — react-icons' Simple Icons where the brand
- * ships one (`si`), Remix's OpenAI mark for the logo simple-icons
- * delisted, and a letter monogram for brands with no published mark
- * (Devin, Pi). `compatible` endpoints aren't a brand of their own — the
- * configured name/URL is keyword-matched so a DeepSeek / MiniMax /
- * Doubao key shows its own mark instead of a generic one.
+ * The provider brand mark — `@dev.icons/react` and react-icons' Simple
+ * Icons where the brand ships one, Remix for the logos simple-icons
+ * delisted (OpenAI, Grok, Zhipu), bundled SVGs from `public/` for Pi
+ * and Hunyuan, a letter monogram as the last resort. `compatible`
+ * endpoints aren't a brand of their own — the configured name/URL is
+ * keyword-matched so a DeepSeek / MiniMax / Doubao key shows its own
+ * mark instead of a generic one.
  */
 import type { IconType } from 'react-icons';
 import {
-  SiAlibabacloud,
   SiAnthropic,
   SiBytedance,
-  SiClaude,
   SiDeepseek,
   SiGooglegemini,
   SiHuggingface,
@@ -22,24 +21,34 @@ import {
   SiOpenrouter,
   SiX,
 } from 'react-icons/si';
-import { RiOpenaiFill } from 'react-icons/ri';
+import {
+  DevinIcon,
+  QwenIcon,
+  ClaudeIcon,
+  CodexIcon,
+  KimiIcon,
+} from '@dev.icons/react';
+import { RiOpenaiFill, RiGrokAiFill, RiZhipuAiFill } from 'react-icons/ri';
+import { GoogleGeminiIcon } from '@dev.icons/react/mono';
 import { LuSparkles } from 'react-icons/lu';
 import { cn } from '@/lib/classes';
 
-type Mark = { Icon: IconType } | { mono: string };
+type Mark = { Icon: IconType } | { mono: string } | { src: string };
 
 const BY_ID: Record<string, Mark> = {
   openai: { Icon: RiOpenaiFill }, // simple-icons delisted OpenAI
-  codex: { Icon: RiOpenaiFill }, // OpenAI's agent CLI
+  codex: { Icon: CodexIcon }, // OpenAI's agent CLI
   anthropic: { Icon: SiAnthropic },
-  'claude-code': { Icon: SiClaude },
-  gemini: { Icon: SiGooglegemini },
+  'claude-code': { Icon: ClaudeIcon },
+  gemini: { Icon: GoogleGeminiIcon },
   'gemini-cli': { Icon: SiGooglegemini },
   openrouter: { Icon: SiOpenrouter },
+  qwen: { Icon: QwenIcon },
   ollama: { Icon: SiOllama },
   opencode: { Icon: SiOpencode },
-  devin: { mono: 'D' },
-  pi: { mono: 'π' },
+  devin: { Icon: DevinIcon },
+  // Pi's own mark — a bundled SVG from `public/` (no icon-set glyph).
+  pi: { src: '/pi-coding-agent.svg' },
 };
 
 // Keyword → mark, checked against `${compat.name} ${compat.base_url}`.
@@ -47,16 +56,17 @@ const COMPAT: [RegExp, Mark][] = [
   [/deepseek/i, { Icon: SiDeepseek }],
   [/minimax/i, { Icon: SiMinimax }],
   [/doubao|volcengine|bytedance/i, { Icon: SiBytedance }],
-  [/qwen|dashscope|tongyi|alibaba|aliyun/i, { Icon: SiAlibabacloud }],
+  [/qwen|dashscope|tongyi|alibaba|aliyun/i, { Icon: QwenIcon }],
   [/x\.ai|xai|grok/i, { Icon: SiX }],
   [/mistral/i, { Icon: SiMistralai }],
   [/huggingface|hf\.co/i, { Icon: SiHuggingface }],
   [/openrouter/i, { Icon: SiOpenrouter }],
   [/ollama|:11434/i, { Icon: SiOllama }],
-  [/tencent|hunyuan/i, { mono: 'T' }],
-  [/moonshot|kimi/i, { mono: 'M' }],
-  [/zhipu|bigmodel|glm-/i, { mono: 'Z' }],
-  [/groq/i, { mono: 'G' }],
+  // Hunyuan's own mark — bundled SVG from `public/`.
+  [/tencent|hunyuan/i, { src: '/hunyuan.svg' }],
+  [/moonshot|kimi/i, { Icon: KimiIcon }],
+  [/zhipu|bigmodel|glm-/i, { Icon: RiZhipuAiFill }],
+  [/groq/i, { Icon: RiGrokAiFill }],
 ];
 
 /** The mark for a provider id; compat endpoints resolve by keyword so a
@@ -86,6 +96,16 @@ export const ProviderIcon = ({
   className?: string;
 }) => {
   const mark = providerMark(provider, compatName, compatBase);
+  if ('src' in mark) {
+    return (
+      <img
+        src={mark.src}
+        alt=''
+        aria-hidden='true'
+        className={cn('flex-none object-contain', className)}
+      />
+    );
+  }
   if ('mono' in mark) {
     return (
       <span
@@ -99,6 +119,9 @@ export const ProviderIcon = ({
     );
   }
   return (
-    <mark.Icon aria-hidden='true' className={cn('flex-none', className)} />
+    <mark.Icon
+      aria-hidden='true'
+      className={cn('flex-none', className)}
+    />
   );
 };

@@ -5,6 +5,7 @@ import { act } from 'react';
 import type { Config, ModelSelection } from '@/lib/commands';
 import { SiDeepseek, SiOpencode, SiX } from 'react-icons/si';
 import { RiOpenaiFill } from 'react-icons/ri';
+import { CodexIcon, DevinIcon } from '@dev.icons/react';
 
 // A module-scope window lets react-dom import; each test re-seats the
 // globals — other files' tests swap in their own GlobalWindow mid-suite.
@@ -78,8 +79,8 @@ test('the pill carries the full label in its title and reveals the model on hove
   // The reveal span holds the model name, collapsed at rest.
   expect(reveal().textContent).toBe('devin-1');
   expect(reveal().className).toContain('max-w-0');
-  // Devin has no published brand mark — the monogram renders.
-  expect(host.textContent).toContain('D');
+  // The Devin mark renders as an svg (dev.icons).
+  expect(host.querySelector('svg')).not.toBeNull();
   // No popover markup exists anywhere.
   expect(document.querySelector('[role="listbox"]')).toBeNull();
 });
@@ -96,14 +97,25 @@ test('a model-less selection reveals the provider name', async () => {
   expect(reveal().textContent).toBe('OpenAI');
 });
 
+// `Mark` is a union — pull the icon member out for reference checks.
+const iconOf = (mark: ReturnType<typeof providerMark>) =>
+  'Icon' in mark ? mark.Icon : null;
+
 test('providerMark resolves brand icons for catalog ids', async () => {
   // OpenAI's mark comes from Remix — simple-icons delisted it; codex
-  // is OpenAI's CLI and shares the mark.
+  // uses its own dev.icons mark.
   expect(providerMark('openai')).toEqual({ Icon: RiOpenaiFill });
-  expect(providerMark('codex')).toEqual({ Icon: RiOpenaiFill });
+  // dev.icons components are forwardRef objects — `toBe` compares the
+  // reference; `toEqual` would diff the exotic object's internals.
+  expect(iconOf(providerMark('codex'))).toBe(CodexIcon);
+  expect(iconOf(providerMark('devin'))).toBe(DevinIcon);
   expect(providerMark('opencode')).toEqual({ Icon: SiOpencode });
-  expect(providerMark('devin')).toEqual({ mono: 'D' });
-  expect(providerMark('pi')).toEqual({ mono: 'π' });
+  // Pi and Hunyuan ship their own SVGs from `public/` — no icon-set
+  // glyph covers them.
+  expect(providerMark('pi')).toEqual({ src: '/pi-coding-agent.svg' });
+  expect(providerMark('compatible', '', 'https://hunyuan.tencent.com')).toEqual({
+    src: '/hunyuan.svg',
+  });
 });
 
 test('providerMark detects famous compat endpoints by name or URL', async () => {

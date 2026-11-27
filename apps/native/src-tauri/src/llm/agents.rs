@@ -619,15 +619,10 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn temp_prompt_file_reaped_when_agent_errors() {
-        // Fake TempFile agent exits 1 — the prompt file must be gone
-        // even though `stream_chat` returns early with an error.
-        let dir =
-            std::env::temp_dir().join(format!("marvis-fake-tmp-agent-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let bin = dir.join("fake-tmp-agent");
-        std::fs::write(&bin, "#!/bin/sh\nexit 1\n").unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Missing binary — `cmd.spawn()` errors before `wait()`, an
+        // early `?` exit the prompt-file guard must still reap.
+        let bin =
+            std::env::temp_dir().join(format!("marvis-missing-agent-{}", std::process::id()));
         let spec = AgentSpec {
             bin: bin.to_str().unwrap().to_owned().leak(),
             probe_args: &["--version"],
@@ -635,7 +630,7 @@ mod tests {
             auth_hint: "",
         };
         let spec: &'static AgentSpec = Box::leak(Box::new(spec));
-        let p = AgentProvider::for_test(spec, bin.clone());
+        let p = AgentProvider::for_test(spec, bin);
 
         // Our pid scopes the glob, so only this run's files are counted.
         let prompt_files = || {
@@ -658,7 +653,6 @@ mod tests {
             .filter(|n| !before.contains(n))
             .collect();
         assert!(leaked.is_empty(), "prompt file left behind: {leaked:?}");
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]

@@ -134,6 +134,19 @@ pub(crate) fn serialize_prompt(msgs: &[ChatMessage]) -> String {
     out
 }
 
+/// `PromptVia::TempFile` prompt path. The file holds the serialized
+/// prompt — including any `<screen_context>` — so a drop guard reaps
+/// it on every `stream_chat_inner` exit, not just the success path.
+struct PromptFileGuard(Option<PathBuf>);
+
+impl Drop for PromptFileGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 /// Stderr kept for error reporting — bounded so a verbose failure can't
 /// grow memory.
 const STDERR_CAP: usize = 8 * 1024;
@@ -256,8 +269,9 @@ impl AgentProvider {
         }
         let prompt = serialize_prompt(msgs);
 
-        // Prompt delivery: temp file for `devin`, stdin otherwise.
-        let prompt_file = match self.spec.prompt_via {
+        // Prompt delivery: temp file for `devin`, stdin otherwise. The
+        // guard deletes the file on every exit below, success or `?`.
+        let prompt_file = PromptFileGuard(match self.spec.prompt_via {
             PromptVia::TempFile => {
                 let path = std::env::temp_dir().join(format!(
                     "marvis-agent-prompt-{}-{}.txt",
@@ -273,10 +287,10 @@ impl AgentProvider {
                 Some(path)
             }
             PromptVia::Stdin => None,
-        };
+        });
 
         let mut cmd = tokio::process::Command::new(&self.bin);
-        cmd.args(self.argv(prompt_file.as_deref()))
+        cmd.args(self.argv(prompt_file.0.as_deref()))
             .current_dir(&self.workdir)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -345,9 +359,6 @@ impl AgentProvider {
         let stderr_tail = String::from_utf8_lossy(&stderr_task.await.unwrap_or_default())
             .trim()
             .to_string();
-        if let Some(path) = prompt_file {
-            let _ = tokio::fs::remove_file(path).await;
-        }
         if !status.success() {
             return Err(map_exit_error(
                 status.code(),
@@ -602,6 +613,51 @@ mod tests {
         assert_eq!(tokens, ["line one\n", "line two\n"]);
         assert_eq!(reply.full, "line one\nline two\n");
         assert!(reply.usage.is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn temp_prompt_file_reaped_when_agent_errors() {
+        // Fake TempFile agent exits 1 — the prompt file must be gone
+        // even though `stream_chat` returns early with an error.
+        let dir =
+            std::env::temp_dir().join(format!("marvis-fake-tmp-agent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("fake-tmp-agent");
+        std::fs::write(&bin, "#!/bin/sh\nexit 1\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let spec = AgentSpec {
+            bin: bin.to_str().unwrap().to_owned().leak(),
+            probe_args: &["--version"],
+            prompt_via: PromptVia::TempFile,
+            auth_hint: "",
+        };
+        let spec: &'static AgentSpec = Box::leak(Box::new(spec));
+        let p = AgentProvider::for_test(spec, bin.clone());
+
+        // Our pid scopes the glob, so only this run's files are counted.
+        let prompt_files = || {
+            let prefix = format!("marvis-agent-prompt-{}-", std::process::id());
+            std::fs::read_dir(std::env::temp_dir())
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .map(|e| e.file_name())
+                .filter(|n| n.to_string_lossy().starts_with(&prefix))
+                .collect::<Vec<_>>()
+        };
+        let before = prompt_files();
+        let err = p
+            .stream_chat(&[ChatMessage::text(Role::User, "hi")], &mut |_| {})
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LlmError::Cli(_)));
+        let leaked: Vec<_> = prompt_files()
+            .into_iter()
+            .filter(|n| !before.contains(n))
+            .collect();
+        assert!(leaked.is_empty(), "prompt file left behind: {leaked:?}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -175,8 +175,29 @@ test.
 
 ## Verify-at-implementation
 
-- `codex exec` stdin-prompt support (positional arg fallback)
-- `opencode run` stdin vs positional prompt
-- `gemini` `stream-json` event names; `opencode` `step_finish` token fields
+Resolved by live probes on the dev machine (2026-11-27 sweep):
+
+- `codex exec` stdin-prompt support (positional arg fallback) — **resolved**:
+  stdin works (`--help`: "instructions are read from stdin"; a piped prompt
+  reached `turn.started`). `item.completed`/`turn.completed` happy-path
+  shapes unobserved — the signed-in ChatGPT account had no accessible
+  model; `error`/`turn.failed` shapes confirmed as parsed.
+- `opencode run` stdin vs positional prompt — **resolved**: stdin works;
+  `text` events carry cumulative `part.text` per `part.id` as parsed.
+- `gemini` `stream-json` event names — **unverified**: installed `gemini`
+  0.46.0 exits 41 "set an Auth method" (expired OAuth); delta/`result`
+  event names remain as implemented from docs, recheck after `gemini`
+  re-auth. Note: if non-delta assistant `message` lines exist, gate the
+  parser on `delta==true`.
+- `opencode` `step_finish` token fields — **resolved**: exists as
+  `type=="step_finish"` with `part.tokens.{input,output,reasoning,cache}`,
+  but fires only for intermediate (tool-call) steps — the final text
+  step's `step_finish` is never emitted, so the parser keeps ignoring it
+  (no reliable usage from opencode).
 - Claude `result` fallback when `--include-partial-messages` is unsupported
-  (older builds): emit `result` text if the run produced no deltas
+  (older builds): emit `result` text if the run produced no deltas —
+  **partially resolved**: `result` envelope confirmed on a real run
+  (`is_error`, `result` text, `usage.{input_tokens,output_tokens}`; the
+  "Not logged in" `is_error` result maps to `LlmError::Auth`). The local
+  `claude` is not signed in, so `stream_event` delta lines were not
+  observed — recheck after `claude /login`.

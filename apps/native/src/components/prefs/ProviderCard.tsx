@@ -2,8 +2,9 @@
  * One provider row in the failover list (DESIGN.md §6 "Saved endpoints
  * register in Settings → Providers with masked key"). The head is a flex
  * row: drag grip (failover priority — the parent list owns the DnD
- * wiring) · dot + name + state + chevron (the expander) · "primary" tag
- * on the provider that would answer right now · the enabled switch.
+ * wiring) · dot + name + state + chevron (the expander) · "answering"
+ * marker on the provider that would answer right now · the enabled
+ * switch.
  * The body holds the key field, endpoint fields for the compatible
  * provider, and the model picker.
  *
@@ -26,7 +27,7 @@
  *
  * Model memory is per-provider (`providers.models.<id>`): the picker
  * persists this row's model; which provider actually answers is decided
- * by `providers.order` — the `primary` tag marks that row.
+ * by `providers.order` — the `answering` marker labels that row.
  */
 import { useEffect, useState } from 'react';
 import type { DragEvent, KeyboardEvent } from 'react';
@@ -57,7 +58,7 @@ import {
   SPIN,
   cn,
 } from '@/lib/classes';
-import { Switch, Tag } from './bits';
+import { Switch } from './bits';
 import type { PrefsData } from './types';
 
 const URL_RE = /^https?:\/\//i;
@@ -292,7 +293,7 @@ export const ProviderCard = ({
         data.setStatus(await keystoreRemoveKey(def.id));
       }
       // Losing a key/endpoint can change the chain head — re-resolve it
-      // so the "primary" tag stays honest.
+      // so the "answering" marker stays honest.
       data.setSelected(await modelGetSelected());
     } catch (e) {
       setError(typeof e === 'string' ? e : 'Remove failed');
@@ -385,7 +386,12 @@ export const ProviderCard = ({
             />
           </span>
         </button>
-        {isPrimary && <Tag>primary</Tag>}
+        {isPrimary && (
+          <span className='flex flex-none items-center gap-1 text-[10.5px] font-medium text-accent'>
+            <span className='size-1.5 rounded-full bg-accent' />
+            answering
+          </span>
+        )}
         {/* The hint rides a wrapper — tooltips on a `disabled` button
             don't fire reliably. */}
         <span title={enableHint}>

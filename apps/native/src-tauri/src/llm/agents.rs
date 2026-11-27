@@ -1,0 +1,616 @@
+//! Coding-agent CLI adapters — local binaries spawned headless per ask.
+//! Each agent is an [`AgentSpec`] (binary, argv, line parser, probe);
+//! one harness spawns it under `tokio::process` with `kill_on_drop` so
+//! `stream_once`'s cancel-select kills the child with the future.
+//! Prompt goes via stdin (or a temp file for `devin -p --prompt-file`);
+//! stdout lines parse into `ParsedLine`s — the same token/usage shape
+//! the HTTP adapters produce.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+
+use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+use super::{
+    ChatMessage, ContentPart, LlmError, ParsedLine, Provider, ProviderKind, Role, StreamReply,
+    TokenUsage, VALIDATE_TIMEOUT,
+};
+use crate::config::AgentEntry;
+
+/// How the serialized prompt reaches the agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptVia {
+    /// Write to the child's stdin, then close it.
+    Stdin,
+    /// `--prompt-file <path>` — write a temp file, deleted after exit.
+    TempFile,
+}
+
+/// One agent's static invocation contract.
+pub struct AgentSpec {
+    /// Canonical binary name (PATH lookup fallback).
+    pub bin: &'static str,
+    /// `validate()` / `agents_status` probe — exit 0 = installed.
+    pub probe_args: &'static [&'static str],
+    pub prompt_via: PromptVia,
+    /// Human login hint for not-authed output ("run `claude login`").
+    pub auth_hint: &'static str,
+}
+
+const CLAUDE_SPEC: AgentSpec = AgentSpec {
+    bin: "claude",
+    probe_args: &["--version"],
+    prompt_via: PromptVia::Stdin,
+    auth_hint: "run `claude` once to sign in",
+};
+const CODEX_SPEC: AgentSpec = AgentSpec {
+    bin: "codex",
+    probe_args: &["--version"],
+    prompt_via: PromptVia::Stdin,
+    auth_hint: "run `codex login` to sign in",
+};
+const OPENCODE_SPEC: AgentSpec = AgentSpec {
+    bin: "opencode",
+    probe_args: &["--version"],
+    prompt_via: PromptVia::Stdin,
+    auth_hint: "run `opencode auth login` to sign in",
+};
+const GEMINI_SPEC: AgentSpec = AgentSpec {
+    bin: "gemini",
+    probe_args: &["--version"],
+    prompt_via: PromptVia::Stdin,
+    auth_hint: "run `gemini` once to sign in",
+};
+const DEVIN_SPEC: AgentSpec = AgentSpec {
+    bin: "devin",
+    probe_args: &["auth", "status"],
+    prompt_via: PromptVia::TempFile,
+    auth_hint: "run `devin auth login` to sign in",
+};
+
+/// The spec for a cli `ProviderKind`, `None` for API providers.
+pub fn spec_for(kind: ProviderKind) -> Option<&'static AgentSpec> {
+    match kind {
+        ProviderKind::ClaudeCode => Some(&CLAUDE_SPEC),
+        ProviderKind::Codex => Some(&CODEX_SPEC),
+        ProviderKind::Opencode => Some(&OPENCODE_SPEC),
+        ProviderKind::GeminiCli => Some(&GEMINI_SPEC),
+        ProviderKind::Devin => Some(&DEVIN_SPEC),
+        _ => None,
+    }
+}
+
+/// The agent's binary: `entry.command` when it exists on disk, else a
+/// PATH search for `spec.bin`. `None` = not installed.
+pub fn resolve_binary(entry: &AgentEntry, spec: &AgentSpec) -> Option<PathBuf> {
+    let configured = PathBuf::from(entry.command.trim());
+    if !entry.command.trim().is_empty() && configured.is_file() {
+        return Some(configured);
+    }
+    let bin = spec.bin;
+    if Path::new(bin).is_file() {
+        return Some(PathBuf::from(bin)); // spec bin is already a path (tests)
+    }
+    std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths)
+            .map(|dir| dir.join(bin))
+            .find(|p| p.is_file())
+    })
+}
+
+/// `msgs` → one prompt: system verbatim, then `User:`/`Assistant:`
+/// blocks, final turn last. Images never reach this — callers reject
+/// multimodal upfront.
+pub(crate) fn serialize_prompt(msgs: &[ChatMessage]) -> String {
+    let mut out = String::new();
+    for (i, m) in msgs.iter().enumerate() {
+        if i > 0 {
+            out.push_str("\n\n");
+        }
+        let text: String = m
+            .content
+            .iter()
+            .filter_map(|p| match p {
+                ContentPart::Text(t) => Some(t.as_str()),
+                ContentPart::ImageJpeg(_) => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        match m.role {
+            Role::System => out.push_str(&text),
+            Role::User => {
+                out.push_str("User:\n");
+                out.push_str(&text);
+            }
+            Role::Assistant => {
+                out.push_str("Assistant:\n");
+                out.push_str(&text);
+            }
+        }
+    }
+    out
+}
+
+/// Stderr kept for error reporting — bounded so a verbose failure can't
+/// grow memory.
+const STDERR_CAP: usize = 8 * 1024;
+
+/// stderr/output substrings that mean "the agent isn't signed in" —
+/// mapped to `LlmError::Auth` for failover parity with HTTP 401s.
+const AUTH_PATTERNS: &[&str] = &[
+    "not logged in",
+    "not authenticated",
+    "sign in",
+    "login required",
+    "unauthorized",
+    "authentication required",
+];
+
+/// One CLI agent adapter. `bin` is the resolved path at construction —
+/// a missing binary can't produce a provider at all.
+pub struct AgentProvider {
+    spec: &'static AgentSpec,
+    bin: PathBuf,
+    model: String,
+    entry: AgentEntry,
+    workdir: String,
+}
+
+impl AgentProvider {
+    /// Test/dev constructor — `bin` is taken verbatim.
+    pub(crate) fn for_test(spec: &'static AgentSpec, bin: PathBuf) -> Self {
+        Self {
+            spec,
+            bin,
+            model: String::new(),
+            entry: AgentEntry::default(),
+            workdir: "/tmp".into(),
+        }
+    }
+
+    fn new(
+        spec: &'static AgentSpec,
+        bin: PathBuf,
+        model: String,
+        entry: AgentEntry,
+        workdir: String,
+    ) -> Self {
+        Self {
+            spec,
+            bin,
+            model,
+            entry,
+            workdir,
+        }
+    }
+
+    /// Headless argv for this agent (prompt excluded — `prompt_via`
+    /// decides delivery). `extra_args` always land last.
+    fn argv(&self, prompt_file: Option<&Path>) -> Vec<String> {
+        let mut args: Vec<String> = Vec::new();
+        let model = self.model.trim();
+        match self.spec.bin {
+            "claude" => {
+                args.extend([
+                    "-p".into(),
+                    "--output-format".into(),
+                    "stream-json".into(),
+                    "--verbose".into(),
+                    "--include-partial-messages".into(),
+                ]);
+                if !model.is_empty() {
+                    args.extend(["--model".into(), model.into()]);
+                }
+            }
+            "codex" => {
+                args.extend([
+                    "exec".into(),
+                    "--json".into(),
+                    "--skip-git-repo-check".into(),
+                ]);
+                if !model.is_empty() {
+                    args.extend(["-m".into(), model.into()]);
+                }
+            }
+            "opencode" => {
+                args.extend(["run".into(), "--format".into(), "json".into()]);
+                if !model.is_empty() {
+                    args.extend(["-m".into(), model.into()]);
+                }
+            }
+            "gemini" => {
+                args.extend(["-p".into(), "--output-format".into(), "stream-json".into()]);
+                if !model.is_empty() {
+                    args.extend(["-m".into(), model.into()]);
+                }
+            }
+            "devin" => {
+                args.push("-p".into());
+                if let Some(f) = prompt_file {
+                    args.extend(["--prompt-file".into(), f.to_string_lossy().into()]);
+                }
+                if !model.is_empty() {
+                    args.extend(["--model".into(), model.into()]);
+                }
+            }
+            _ => {}
+        }
+        args.extend(self.entry.extra_args.iter().cloned());
+        args
+    }
+
+    async fn stream_chat_inner(
+        &self,
+        msgs: &[ChatMessage],
+        on_token: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<StreamReply, LlmError> {
+        if msgs.iter().any(|m| {
+            m.content
+                .iter()
+                .any(|p| matches!(p, ContentPart::ImageJpeg(_)))
+        }) {
+            return Err(LlmError::MultimodalUnsupported);
+        }
+        let prompt = serialize_prompt(msgs);
+
+        // Prompt delivery: temp file for `devin`, stdin otherwise.
+        let prompt_file = match self.spec.prompt_via {
+            PromptVia::TempFile => {
+                let path = std::env::temp_dir().join(format!(
+                    "marvis-agent-prompt-{}-{}.txt",
+                    std::process::id(),
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis())
+                        .unwrap_or_default()
+                ));
+                tokio::fs::write(&path, &prompt)
+                    .await
+                    .map_err(|e| LlmError::Cli(format!("prompt file: {e}")))?;
+                Some(path)
+            }
+            PromptVia::Stdin => None,
+        };
+
+        let mut cmd = tokio::process::Command::new(&self.bin);
+        cmd.args(self.argv(prompt_file.as_deref()))
+            .current_dir(&self.workdir)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| LlmError::Cli(format!("{}: {e}", self.bin.display())))?;
+
+        if self.spec.prompt_via == PromptVia::Stdin {
+            let mut stdin = child
+                .stdin
+                .take()
+                .ok_or_else(|| LlmError::Cli("agent stdin unavailable".into()))?;
+            stdin
+                .write_all(prompt.as_bytes())
+                .await
+                .map_err(|e| LlmError::Cli(format!("agent stdin: {e}")))?;
+            drop(stdin); // EOF — the CLI starts only once stdin closes on some agents
+        }
+
+        // stderr drains on its own task into a bounded tail.
+        let stderr = child.stderr.take();
+        let stderr_task = tokio::spawn(async move {
+            let mut tail = Vec::new();
+            if let Some(err) = stderr {
+                let mut r = BufReader::new(err);
+                let mut buf = [0u8; 4096];
+                use tokio::io::AsyncReadExt;
+                while let Ok(n) = r.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    tail.extend_from_slice(&buf[..n]);
+                    if tail.len() > STDERR_CAP {
+                        tail.drain(..tail.len() - STDERR_CAP);
+                    }
+                }
+            }
+            tail
+        });
+
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| LlmError::Cli("agent stdout unavailable".into()))?;
+        let mut lines = BufReader::new(stdout).lines();
+        let mut parser = parser_for_spec(self.spec);
+        let mut full = String::new();
+        let mut usage = TokenUsage::default();
+        while let Ok(Some(line)) = lines.next_line().await {
+            for parsed in parser.line(&line)?.into_iter() {
+                if let Some(t) = parsed.token {
+                    on_token(&t);
+                    full.push_str(&t);
+                }
+                if let Some(u) = parsed.usage {
+                    usage.merge(&u);
+                }
+            }
+        }
+        let status = child
+            .wait()
+            .await
+            .map_err(|e| LlmError::Cli(format!("agent wait: {e}")))?;
+        let stderr_tail = String::from_utf8_lossy(&stderr_task.await.unwrap_or_default())
+            .trim()
+            .to_string();
+        if let Some(path) = prompt_file {
+            let _ = tokio::fs::remove_file(path).await;
+        }
+        if !status.success() {
+            return Err(map_exit_error(
+                status.code(),
+                &stderr_tail,
+                &full,
+                self.spec,
+            ));
+        }
+        if full.is_empty() && !stderr_tail.is_empty() {
+            return Err(map_exit_error(
+                status.code(),
+                &stderr_tail,
+                &full,
+                self.spec,
+            ));
+        }
+        Ok(StreamReply {
+            full,
+            usage: (!usage.is_empty()).then_some(usage),
+        })
+    }
+
+    async fn validate_inner(&self) -> Result<(), LlmError> {
+        let out = tokio::process::Command::new(&self.bin)
+            .args(self.spec.probe_args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .output();
+        match tokio::time::timeout(super::VALIDATE_TIMEOUT, out).await {
+            Ok(Ok(o)) if o.status.success() => Ok(()),
+            Ok(Ok(o)) => Err(map_exit_error(
+                o.status.code(),
+                &String::from_utf8_lossy(&o.stderr),
+                "",
+                self.spec,
+            )),
+            Ok(Err(e)) => Err(LlmError::Cli(format!("{}: {e}", self.bin.display()))),
+            Err(_) => Err(LlmError::Cli(format!(
+                "{}: probe timed out",
+                self.bin.display()
+            ))),
+        }
+    }
+}
+
+/// Non-zero exit (or empty success with stderr noise) → the most
+/// useful error we can offer: auth patterns → `Auth`, stderr tail →
+/// `Cli`, nothing at all → a generic `Cli`.
+fn map_exit_error(code: Option<i32>, stderr: &str, stdout: &str, spec: &AgentSpec) -> LlmError {
+    let hay = format!("{stderr}\n{stdout}").to_lowercase();
+    if AUTH_PATTERNS.iter().any(|p| hay.contains(p)) {
+        return LlmError::Auth;
+    }
+    let detail = stderr.trim();
+    let code = code.map(|c| format!("exit {c}")).unwrap_or_default();
+    let msg = if detail.is_empty() {
+        format!("{} failed {code}", spec.bin)
+    } else {
+        let tail: String = detail.chars().take(500).collect();
+        format!("{} {code}: {tail}", spec.bin)
+    };
+    LlmError::Cli(msg.trim().to_string())
+}
+
+/// A CLI event parser: one stdout line → zero+ yields. Stateful where a
+/// protocol needs it (opencode's cumulative parts, claude's no-delta
+/// result fallback). `Send` because the boxed parser lives across
+/// `await`s in `stream_chat_inner`'s `Send` future.
+pub(crate) trait AgentParser: Send {
+    fn line(&mut self, line: &str) -> Result<Vec<ParsedLine>, LlmError>;
+}
+
+/// Spec → its parser constructor.
+fn parser_for_spec(spec: &AgentSpec) -> Box<dyn AgentParser> {
+    match spec.bin {
+        "claude" => Box::new(ClaudeParser::default()),
+        "codex" => Box::new(CodexParser),
+        "opencode" => Box::new(OpencodeParser::default()),
+        "gemini" => Box::new(GeminiParser),
+        _ => Box::new(DevinParser), // devin + test fakes: plain text
+    }
+}
+
+/// Build the adapter for a cli `ProviderKind`. `None` when the binary
+/// can't be resolved — `provider_candidates` treats it as unusable.
+pub fn make_agent_provider(
+    kind: ProviderKind,
+    model: String,
+    entry: AgentEntry,
+    workdir: String,
+) -> Option<Box<dyn Provider>> {
+    let spec = spec_for(kind)?;
+    let bin = resolve_binary(&entry, spec)?;
+    Some(Box::new(AgentProvider::new(
+        spec, bin, model, entry, workdir,
+    )))
+}
+
+/// Plain-text passthrough: `devin -p` writes the reply to stdout.
+/// Each line re-emits with its newline so formatting survives.
+pub(crate) struct DevinParser;
+
+impl AgentParser for DevinParser {
+    fn line(&mut self, line: &str) -> Result<Vec<ParsedLine>, LlmError> {
+        Ok(vec![ParsedLine {
+            token: Some(format!("{line}\n")),
+            usage: None,
+        }])
+    }
+}
+
+/// Task 4 replaces these stubs with the real per-agent JSONL parsers —
+/// the harness only ever runs them through `parser_for_spec`, so a stub
+/// that errors keeps an unfinished agent a clean `Cli` failure, not a panic.
+#[derive(Default)]
+pub(crate) struct ClaudeParser;
+
+impl AgentParser for ClaudeParser {
+    fn line(&mut self, _line: &str) -> Result<Vec<ParsedLine>, LlmError> {
+        Err(LlmError::Cli("unimplemented".into()))
+    }
+}
+
+/// Task 4 stub — see [`ClaudeParser`].
+pub(crate) struct CodexParser;
+
+impl AgentParser for CodexParser {
+    fn line(&mut self, _line: &str) -> Result<Vec<ParsedLine>, LlmError> {
+        Err(LlmError::Cli("unimplemented".into()))
+    }
+}
+
+/// Task 4 stub — see [`ClaudeParser`].
+#[derive(Default)]
+pub(crate) struct OpencodeParser;
+
+impl AgentParser for OpencodeParser {
+    fn line(&mut self, _line: &str) -> Result<Vec<ParsedLine>, LlmError> {
+        Err(LlmError::Cli("unimplemented".into()))
+    }
+}
+
+/// Task 4 stub — see [`ClaudeParser`].
+pub(crate) struct GeminiParser;
+
+impl AgentParser for GeminiParser {
+    fn line(&mut self, _line: &str) -> Result<Vec<ParsedLine>, LlmError> {
+        Err(LlmError::Cli("unimplemented".into()))
+    }
+}
+
+impl Provider for AgentProvider {
+    fn stream_chat<'a>(
+        &'a self,
+        msgs: &'a [ChatMessage],
+        on_token: &'a mut (dyn FnMut(&str) + Send),
+    ) -> Pin<Box<dyn Future<Output = Result<StreamReply, LlmError>> + Send + 'a>> {
+        Box::pin(async move { self.stream_chat_inner(msgs, on_token).await })
+    }
+
+    fn validate<'a>(&'a self) -> Pin<Box<dyn Future<Output = Result<(), LlmError>> + Send + 'a>> {
+        Box::pin(async move { self.validate_inner().await })
+    }
+}
+
+impl std::fmt::Debug for AgentProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgentProvider")
+            .field("bin", &self.bin)
+            .field("model", &self.model)
+            .field("workdir", &self.workdir)
+            .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serialize_prompt_renders_system_history_and_user_turn() {
+        let msgs = vec![
+            ChatMessage::text(Role::System, "be brief"),
+            ChatMessage::text(Role::User, "first"),
+            ChatMessage::text(Role::Assistant, "answer one"),
+            ChatMessage::text(Role::User, "what about <screen_context>x</screen_context>?"),
+        ];
+        let p = serialize_prompt(&msgs);
+        assert_eq!(
+            p,
+            "be brief\n\nUser:\nfirst\n\nAssistant:\nanswer one\n\nUser:\nwhat about <screen_context>x</screen_context>?"
+        );
+    }
+
+    #[test]
+    fn resolve_binary_prefers_config_then_path() {
+        let spec = spec_for(ProviderKind::Devin).unwrap();
+        // Config override that exists wins.
+        let fake = std::env::temp_dir().join("marvis-fake-devin-bin");
+        std::fs::write(&fake, "#!/bin/sh\nexit 0\n").unwrap();
+        let entry = AgentEntry {
+            command: fake.to_string_lossy().to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_binary(&entry, spec).as_deref(),
+            Some(fake.as_path())
+        );
+        std::fs::remove_file(&fake).unwrap();
+        // Missing override falls through to PATH (may or may not exist —
+        // assert only that it doesn't return the missing path).
+        let entry = AgentEntry {
+            command: "/definitely/missing/devin".into(),
+            ..Default::default()
+        };
+        assert_ne!(
+            resolve_binary(&entry, spec).as_deref(),
+            Some(std::path::Path::new("/definitely/missing/devin"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn spawned_agent_streams_stdout_and_reports_errors() {
+        // Fake agent — drains stdin, echoes two lines.
+        let dir = std::env::temp_dir().join(format!("marvis-fake-agent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("fake-agent");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\ncat >/dev/null\nprintf 'line one\\nline two\\n'\n",
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let spec = AgentSpec {
+            bin: bin.to_str().unwrap().to_owned().leak(),
+            probe_args: &["--version"],
+            prompt_via: PromptVia::Stdin,
+            auth_hint: "",
+        };
+        let spec: &'static AgentSpec = Box::leak(Box::new(spec));
+        let p = AgentProvider::for_test(spec, bin.clone());
+        let mut tokens = Vec::new();
+        let reply = p
+            .stream_chat(&[ChatMessage::text(Role::User, "hi")], &mut |t: &str| {
+                tokens.push(t.to_string())
+            })
+            .await
+            .unwrap();
+        assert_eq!(tokens, ["line one\n", "line two\n"]);
+        assert_eq!(reply.full, "line one\nline two\n");
+        assert!(reply.usage.is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn image_parts_reject_multimodal_upfront() {
+        let spec = spec_for(ProviderKind::Devin).unwrap();
+        let p = AgentProvider::for_test(spec, "/bin/cat".into());
+        let msgs = vec![ChatMessage::user_with_image("see", vec![1, 2])];
+        let err = p.stream_chat(&msgs, &mut |_| {}).await.unwrap_err();
+        assert!(matches!(err, LlmError::MultimodalUnsupported));
+    }
+}

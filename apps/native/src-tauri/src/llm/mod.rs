@@ -20,11 +20,15 @@
 //! byte stream into complete events — UTF-8 decoding only ever runs on a
 //! complete event, so multibyte chars split across TCP chunks survive.
 
+mod agents;
 mod anthropic;
 pub mod compat;
 mod gemini;
 mod ollama;
 mod openai;
+
+pub(crate) use agents::make_agent_provider;
+pub(crate) use agents::{resolve_binary, spec_for};
 
 use std::future::Future;
 use std::pin::Pin;

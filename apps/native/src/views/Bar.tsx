@@ -61,6 +61,7 @@ import {
   configGet,
   listenStart,
   listenStatus,
+  modelGetSelected,
   presetsPaletteClose,
   presetsPaletteKey,
   presetsPaletteOpen,
@@ -71,6 +72,7 @@ import {
   windowSetChatOpen,
   windowShowSettings,
   type Config,
+  type ModelSelection,
   type Preset,
 } from '@/lib/commands';
 import {
@@ -98,6 +100,7 @@ import { BarButton } from '@/components/bar/BarButton';
 import { BootErrorRow } from '@/components/bar/BootErrorRow';
 import { DictationWaveform } from '@/components/bar/DictationWaveform';
 import { IrisButton } from '@/components/bar/IrisButton';
+import { ModelChip } from '@/components/bar/ModelChip';
 import { PermissionRow } from '@/components/bar/PermissionRow';
 import { ChatSection } from '@/components/ChatSection';
 import { HistorySection } from '@/components/HistorySection';
@@ -367,19 +370,33 @@ const Bar = () => {
   // `window.bar_locked` — the persisted position lock. The Lock menu
   // item and the `toggle_lock` hotkey write it through
   // `set_bar_locked`, which broadcasts `config:changed`; read once on
-  // mount for emits that raced the webview's load.
+  // mount for emits that raced the webview's load. The full config is
+  // kept too — the model chip reads the compat name and the
+  // per-provider model/effort memory off it, and the selection re-
+  // resolves on every config change (a reorder/model write can move
+  // the chain head).
   const [barLocked, setBarLocked] = useState(false);
+  const [sel, setSel] = useState<ModelSelection | null>(null);
+  const [cfg, setCfg] = useState<Config | null>(null);
   useEffect(() => {
     void configGet()
       .then((cfg) => {
         setBarLocked(cfg.window.bar_locked ?? false);
         setMainLang(cfg.app.main_language);
+        setCfg(cfg);
       })
+      .catch(() => {});
+    void modelGetSelected()
+      .then(setSel)
       .catch(() => {});
   }, []);
   useTauriEvent<Config>(EV_CONFIG_CHANGED, (cfg) => {
     setBarLocked(cfg.window.bar_locked ?? false);
     setMainLang(cfg.app.main_language);
+    setCfg(cfg);
+    void modelGetSelected()
+      .then(setSel)
+      .catch(() => {});
   });
 
   // Every card open starts unpinned with no viewed session.
@@ -1081,6 +1098,16 @@ const Bar = () => {
             }}
             dropActive={gate === 'main' && dropActive}
           />
+          {/* The provider·model readout — chain head at a glance,
+            popover picks model/effort or deep-links into Settings. */}
+          {showInputRow && !composerBusy && (
+            <ModelChip
+              selection={sel}
+              config={cfg}
+              onSelection={setSel}
+              onConfig={setCfg}
+            />
+          )}
           {/* A live run ON THIS conversation swaps the composer's
             right-side affordances (attach / presets / dictation) for
             the stop — `ask_stop` cancels that session's stream without

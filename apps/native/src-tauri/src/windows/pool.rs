@@ -22,6 +22,10 @@ pub struct WindowPool {
     /// the `prefs_mode` command returns it so a `prefs:mode` emit that
     /// raced a still-loading webview isn't lost.
     prefs_mode: String,
+    /// Deep-link surface inside settings mode (`"providers.agents"` …,
+    /// `""` for the default tab) — travels with `prefs_mode` in both the
+    /// `prefs:mode` emit and the `prefs_mode` resync.
+    prefs_section: String,
     /// The share-picker panel (`?view=picker`) — built lazily on first
     /// `show_picker`, then re-shown; it never joins the gate lifecycle.
     picker: Option<WebviewWindow>,
@@ -72,6 +76,7 @@ impl WindowPool {
             alert: None,
             prefs: None,
             prefs_mode: String::new(),
+            prefs_section: String::new(),
             picker: None,
             palette: None,
             palette_focused: false,
@@ -215,6 +220,7 @@ impl WindowPool {
             alert: None,
             prefs: None,
             prefs_mode: String::new(),
+            prefs_section: String::new(),
             picker: None,
             palette: None,
             palette_focused: false,
@@ -274,10 +280,12 @@ impl WindowPool {
     /// Built lazily — once it exists the same webview is re-shown and the
     /// mode is pushed via `prefs:mode` (the frontend also re-reads it with
     /// `prefs_mode` on mount, so a show that raced the load still lands).
-    /// The window title follows the mode: `Marvis — Settings` /
-    /// `Marvis — Set up`. Onboarding mode hides the bar — the wizard
-    /// must not share the screen with the floating UI.
-    pub fn show_prefs(&mut self, app: &AppHandle, mode: &str) {
+    /// `section` deep-links a settings surface (`"providers.agents"` …);
+    /// `None` and onboarding shows leave it empty. The window title
+    /// follows the mode: `Marvis — Settings` / `Marvis — Set up`.
+    /// Onboarding mode hides the bar — the wizard must not share the
+    /// screen with the floating UI.
+    pub fn show_prefs(&mut self, app: &AppHandle, mode: &str, section: Option<&str>) {
         let win = match &self.prefs {
             Some(w) => w.clone(),
             None => match build_prefs_window(app) {
@@ -309,10 +317,11 @@ impl WindowPool {
             },
         };
         self.prefs_mode = mode.to_string();
+        self.prefs_section = section.unwrap_or_default().to_string();
         let _ = app.emit_to(
             PREFS_LABEL,
             "prefs:mode",
-            serde_json::json!({ "mode": mode }),
+            serde_json::json!({ "mode": mode, "section": self.prefs_section }),
         );
         let _ = win.set_title(match mode {
             "onboarding" => "Marvis — Set up",
@@ -337,6 +346,12 @@ impl WindowPool {
 
     pub fn prefs_mode(&self) -> &str {
         &self.prefs_mode
+    }
+
+    /// The settings deep-link section last shown with (`""` when the
+    /// show carried none) — the `section` half of `prefs_mode`'s resync.
+    pub fn prefs_section(&self) -> &str {
+        &self.prefs_section
     }
 
     /// Show (lazily building) the share picker centered on the display

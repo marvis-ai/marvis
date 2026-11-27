@@ -72,6 +72,7 @@ const prefsData = (agents: AgentStatus[], c: Config): PrefsData => ({
   status: { keys: [] },
   config: c,
   selected: null,
+  section: '',
   agents,
   setStatus: () => {},
   setConfig: () => {},

@@ -84,6 +84,7 @@ const data: PrefsData = {
   status: { keys: [] },
   config,
   selected: { provider: 'openai', model: 'gpt-4o' },
+  section: '',
   agents: agentRows,
   setStatus: () => {},
   setConfig: () => {},

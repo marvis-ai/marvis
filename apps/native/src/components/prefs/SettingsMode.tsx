@@ -3,7 +3,7 @@
  * main. Icons are lucide glyphs; the active item is a surface pill, not
  * a second hue.
  */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   BrainIcon,
   InfoIcon,
@@ -43,6 +43,13 @@ type TabId = (typeof TABS)[number]['id'];
 
 export const SettingsMode = ({ data }: { data: PrefsData }) => {
   const [tab, setTab] = useState<TabId>('general');
+  // Deep-link: "providers.agents" → Providers sidebar + agents sub-tab.
+  const [subSeed, setSubSeed] = useState<'llm' | 'agents' | undefined>();
+  useEffect(() => {
+    const [root, sub] = (data.section ?? '').split('.');
+    if (root === 'providers') setTab('providers');
+    if (sub === 'agents' || sub === 'llm') setSubSeed(sub);
+  }, [data.section]);
 
   return (
     <div className='grid min-h-0 flex-1 grid-cols-[168px_1fr]'>
@@ -80,7 +87,12 @@ export const SettingsMode = ({ data }: { data: PrefsData }) => {
         {tab === 'recording' && <RecordingTab data={data} />}
         {tab === 'presets' && <PresetsTab data={data} />}
         {tab === 'memory' && <MemoryTab data={data} />}
-        {tab === 'providers' && <ProvidersTab data={data} />}
+        {tab === 'providers' && (
+          <ProvidersTab
+            data={data}
+            subSeed={subSeed}
+          />
+        )}
         {tab === 'hotkeys' && <HotkeysTab data={data} />}
         {tab === 'privacy' && <PrivacyTab />}
         {tab === 'about' && <AboutTab />}

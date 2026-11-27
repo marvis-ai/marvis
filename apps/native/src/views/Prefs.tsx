@@ -49,6 +49,7 @@ const TITLES: Record<Mode, string> = {
 
 const Prefs = () => {
   const [mode, setMode] = useState<Mode | null>(null);
+  const [section, setSection] = useState('');
   const [status, setStatus] = useState<KeystoreStatus | null>(null);
   const [config, setConfig] = useState<Config | null>(null);
   const [selected, setSelected] = useState<ModelSelection | null>(null);
@@ -57,14 +58,15 @@ const Prefs = () => {
 
   const bootstrap = useCallback(async () => {
     try {
-      const [m, ks, cfg, sel, ag] = await Promise.all([
+      const [pm, ks, cfg, sel, ag] = await Promise.all([
         prefsMode(),
         keystoreStatus(),
         configGet(),
         modelGetSelected(),
         agentsStatus(),
       ]);
-      setMode(m === 'onboarding' ? 'onboarding' : 'settings');
+      setMode(pm.mode === 'onboarding' ? 'onboarding' : 'settings');
+      setSection(pm.section);
       setStatus(ks);
       setConfig(cfg);
       setSelected(sel);
@@ -79,9 +81,10 @@ const Prefs = () => {
     void bootstrap();
   }, [bootstrap]);
 
-  useTauriEvent<{ mode: string }>(EV_PREFS_MODE, (p) =>
-    setMode(p.mode === 'onboarding' ? 'onboarding' : 'settings'),
-  );
+  useTauriEvent<{ mode: string; section: string }>(EV_PREFS_MODE, (p) => {
+    setMode(p.mode === 'onboarding' ? 'onboarding' : 'settings');
+    setSection(p.section);
+  });
   useTauriEvent<KeystoreStatus>(EV_KEYSTORE_CHANGED, setStatus);
   useTauriEvent<Config>(EV_CONFIG_CHANGED, setConfig);
 
@@ -99,6 +102,7 @@ const Prefs = () => {
     status,
     config,
     selected,
+    section,
     agents,
     setStatus,
     setConfig,

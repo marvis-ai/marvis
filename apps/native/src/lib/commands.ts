@@ -662,9 +662,8 @@ export const alertDismiss = () => invoke<void>('alert_dismiss');
 
 /** Same entry point as `Cmd`/`Ctrl+,` and the tray's Settings item —
  * opens the decorated `prefs` window in settings mode (any gate state).
- * `section` deep-links a prefs surface (`'providers.agents'` …); the
- * Rust side accepts the arg once Task 7 wires it — until then it's
- * ignored and the window opens at its default surface. */
+ * `section` deep-links a prefs surface (`'providers.agents'` …); no
+ * arg opens the window at its default surface. */
 export const windowShowSettings = (section?: string) =>
   invoke<void>('window_show_settings', { section });
 
@@ -674,9 +673,11 @@ export const windowShowOnboarding = () =>
 
 export const windowHidePrefs = () => invoke<void>('window_hide_prefs');
 
-/** The mode `prefs` was last shown in — read on mount so a `prefs:mode`
- * emit that raced the loading webview still lands. */
-export const prefsMode = () => invoke<string>('prefs_mode');
+/** The mode + deep-link section `prefs` was last shown in — read on
+ * mount so a `prefs:mode` emit that raced the loading webview still
+ * lands. `section` is `''` when the show carried none. */
+export const prefsMode = () =>
+  invoke<{ mode: string; section: string }>('prefs_mode');
 
 /** Bar edge picker — `'top'|'bottom'|'left'|'right'`; snaps the bar and
  * the resulting position persists via the Moved→debounce write. */

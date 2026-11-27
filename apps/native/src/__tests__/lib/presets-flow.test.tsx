@@ -65,6 +65,7 @@ const Settings = () => {
         setConfig,
         status: null,
         selected: null,
+        section: '',
         agents: [],
         setStatus: () => {},
         setSelected: () => {},

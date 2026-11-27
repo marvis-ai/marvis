@@ -64,7 +64,7 @@ pub(crate) fn show_settings(app: &AppHandle) {
     app.state::<AppState>()
         .pool
         .lock()
-        .show_prefs(app, "settings");
+        .show_prefs(app, "settings", None);
 }
 
 /// Broadcast the (masked) keystore status after any mutation.

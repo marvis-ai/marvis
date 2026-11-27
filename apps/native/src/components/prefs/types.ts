@@ -17,6 +17,9 @@ export interface PrefsData {
   /** The resolved chain head (`model_get_selected`) — `null` when no
    * provider is usable. Reorder/switch/key writes all re-resolve it. */
   selected: ModelSelection | null;
+  /** Settings deep-link — the `section` half of `prefs:mode` /
+   * `prefs_mode` (`'providers.agents'` …, `''` for the default tab). */
+  section: string;
   /** `agents_status` probe — read-only detection for the cli provider
    * rows (installed? resolved path? version? spawn workdir). */
   agents: AgentStatus[];

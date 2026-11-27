@@ -187,8 +187,10 @@ export interface PickerThumbPayload {
 export const EV_CONFIG_CHANGED = 'config:changed';
 /** Refresh hint after a memory insert, manual edit, or delete. */
 export const EV_MEMORY_CHANGED = 'memory:changed';
-/** Emitted to the `prefs` window only — `{"mode": "settings"|"onboarding"}`.
- * `prefs_mode` is the mount-time read for shows that raced the load. */
+/** Emitted to the `prefs` window only — `{mode: "settings"|"onboarding",
+ * section: string}`; `section` deep-links a settings surface
+ * (`'providers.agents'`, `''` when none). `prefs_mode` is the mount-time
+ * read for shows that raced the load. */
 export const EV_PREFS_MODE = 'prefs:mode';
 
 /**

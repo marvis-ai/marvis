@@ -276,7 +276,7 @@ pub fn run() {
                     .state::<AppState>()
                     .pool
                     .lock()
-                    .show_prefs(handle, "onboarding");
+                    .show_prefs(handle, "onboarding", None);
             }
             Ok(())
         })

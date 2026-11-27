@@ -1098,15 +1098,11 @@ const Bar = () => {
             }}
             dropActive={gate === 'main' && dropActive}
           />
-          {/* The provider·model readout — chain head at a glance,
-            popover picks model/effort or deep-links into Settings. */}
+          {/* The provider·model readout — chain head at a glance.
+            Display-only in the bar: the mark rests, the model name
+            slides out on hover; switching stays in Settings. */}
           {showInputRow && !composerBusy && (
-            <ModelChip
-              selection={sel}
-              config={cfg}
-              onSelection={setSel}
-              onConfig={setCfg}
-            />
+            <ModelChip selection={sel} config={cfg} />
           )}
           {/* A live run ON THIS conversation swaps the composer's
             right-side affordances (attach / presets / dictation) for

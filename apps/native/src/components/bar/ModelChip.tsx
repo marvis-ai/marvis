@@ -1,73 +1,46 @@
 /**
  * The composer's provider+model readout — the chain head
- * (`model_get_selected`). Click opens the shared ModelPopover: model +
- * (for effort-capable agents) effort, and an "Execution settings"
- * deep-link into the right Providers sub-tab.
+ * (`model_get_selected`). In the bar it's a display pill only: the
+ * provider mark shows at rest, the model name slides out on hover, and
+ * switching stays in Settings (the ProviderCard popover) — a
+ * `position:fixed` popover over the frameless bar can't be trusted to
+ * land where the user can see it.
  */
-import { useState } from 'react';
-import type { ModelSelection } from '@/lib/commands';
-import { modelSetSelected, providerSetEffort, windowShowSettings } from '@/lib/commands';
-import { providerFor, providerLabel } from '@/lib/providers';
-import { ModelPopover } from '@/components/ModelPopover';
-import { cn } from '@/lib/classes';
-import type { Config } from '@/lib/commands';
+import type { Config, ModelSelection } from '@/lib/commands';
+import { providerLabel } from '@/lib/providers';
+import { ProviderIcon } from '@/components/ProviderIcon';
 
 export const ModelChip = ({
   selection,
   config,
-  onSelection,
-  onConfig,
 }: {
   selection: ModelSelection | null;
   config: Config | null;
-  onSelection: (s: ModelSelection | null) => void;
-  onConfig: (c: Config) => void;
 }) => {
-  const [open, setOpen] = useState(false);
-  const def = selection ? providerFor(selection.provider) : undefined;
-  const label = selection
-    ? `${providerLabel(selection.provider, config?.compat.name ?? '')}${
-        selection.model ? ` · ${selection.model}` : ''
-      }`
+  const provider = providerLabel(
+    selection?.provider ?? '',
+    config?.compat.name ?? '',
+  );
+  const full = selection
+    ? `${provider}${selection.model ? ` · ${selection.model}` : ''}`
     : 'No provider';
+  // The icon already says *who* — the hover reveal carries just the
+  // model (or the provider name when it has no explicit pick).
+  const reveal = selection ? selection.model || provider : 'No provider';
 
   return (
-    <span className='relative flex-none'>
-      <button
-        type='button'
-        title={label}
-        disabled={!def}
-        onClick={() => setOpen(true)}
-        className='flex h-7 max-w-40 cursor-pointer items-center gap-1.5 rounded-full bg-fg-soft px-2.5 text-[11.5px] font-medium text-foreground transition-colors duration-(--motion-fast) hover:bg-[color-mix(in_oklch,var(--fg)_14%,transparent)]'>
-        <span
-          className={cn(
-            'size-1.5 flex-none rounded-full',
-            def ? 'bg-accent' : 'bg-muted-foreground/50',
-          )}
-        />
-        <span className='truncate'>{label}</span>
-      </button>
-      {open && def && selection && (
-        <ModelPopover
-          def={def}
-          rememberedModel={config?.providers.models?.[def.id] ?? ''}
-          rememberedEffort={config?.providers.efforts?.[def.id] ?? ''}
-          placement='up'
-          onModel={(v) => {
-            void modelSetSelected(def.id, v).then(onSelection);
-            setOpen(false);
-          }}
-          onEffort={(v) => {
-            void providerSetEffort(def.id, v).then(onConfig);
-          }}
-          onOpenSettings={() =>
-            void windowShowSettings(
-              def.cli ? 'providers.agents' : 'providers.llm',
-            )
-          }
-          onClose={() => setOpen(false)}
-        />
-      )}
+    <span
+      title={full}
+      className='group flex h-7 flex-none cursor-default items-center gap-1.5 rounded-full bg-fg-soft px-2 text-[11.5px] font-medium text-foreground transition-colors duration-(--motion-fast) hover:bg-[color-mix(in_oklch,var(--fg)_14%,transparent)]'>
+      <ProviderIcon
+        provider={selection?.provider ?? ''}
+        compatName={config?.compat.name ?? ''}
+        compatBase={config?.compat.base_url ?? ''}
+        className='size-3.5 text-[11px] text-muted-foreground transition-colors duration-(--motion-fast) group-hover:text-foreground'
+      />
+      <span className='max-w-0 overflow-hidden whitespace-nowrap transition-all duration-(--motion-fast) group-hover:max-w-36'>
+        {reveal}
+      </span>
     </span>
   );
 };

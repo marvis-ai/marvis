@@ -191,6 +191,50 @@ test('cli model row opens the model-surface popover; a pick writes model_set_sel
   ).toBeNull();
 });
 
+test('a second press on an open picker trigger closes it', async () => {
+  await render([installed], config('devin-1'));
+  await act(async () => expander().click());
+  const trigger = host.querySelector(
+    'button[aria-label="Devin model picker"]',
+  ) as HTMLButtonElement;
+  // Open it.
+  await act(async () => trigger.click());
+  expect(
+    document.querySelector('[role="listbox"][aria-label="Devin model"]'),
+  ).not.toBeNull();
+  // The real second press: mousedown THEN click. The mousedown must not
+  // be treated as an outside press — or the click reopens instead of closing.
+  await act(async () => {
+    trigger.dispatchEvent(
+      new win.MouseEvent('mousedown', { bubbles: true }) as unknown as Event,
+    );
+  });
+  await act(async () => trigger.click());
+  expect(
+    document.querySelector('[role="listbox"][aria-label="Devin model"]'),
+  ).toBeNull();
+});
+
+test('a press outside an open picker still closes it', async () => {
+  await render([installed], config('devin-1'));
+  await act(async () => expander().click());
+  const trigger = host.querySelector(
+    'button[aria-label="Devin model picker"]',
+  ) as HTMLButtonElement;
+  await act(async () => trigger.click());
+  expect(
+    document.querySelector('[role="listbox"][aria-label="Devin model"]'),
+  ).not.toBeNull();
+  await act(async () => {
+    document.body.dispatchEvent(
+      new win.MouseEvent('mousedown', { bubbles: true }) as unknown as Event,
+    );
+  });
+  expect(
+    document.querySelector('[role="listbox"][aria-label="Devin model"]'),
+  ).toBeNull();
+});
+
 test('cli head hides the path; the open body shows path · version only', async () => {
   await render([installed]);
   // Collapsed: the head row carries no detection detail at all (the

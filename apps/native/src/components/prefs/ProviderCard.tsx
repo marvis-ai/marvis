@@ -639,6 +639,10 @@ export const ProviderCard = ({
             <div className='flex items-center gap-2'>
               <span className={LBL}>{modelRowLabel}</span>
               <span className='relative flex min-w-0 flex-1'>
+                {/* The trigger sits outside the popover's portal, so its
+                    own mousedown would reach the document-level outside-press
+                    listener and close the picker before this click lands —
+                    the click would then reopen instead of toggling closed. */}
                 <button
                   type='button'
                   aria-label={`${label} model picker`}
@@ -647,6 +651,7 @@ export const ProviderCard = ({
                     'flex cursor-pointer items-center gap-1.5 text-left',
                     !remembered && 'text-muted-foreground',
                   )}
+                  onMouseDown={(e) => e.stopPropagation()}
                   onClick={() =>
                     setOpenPicker((p) => (p === 'model' ? null : 'model'))
                   }>
@@ -662,6 +667,9 @@ export const ProviderCard = ({
               <div className='flex items-center gap-2'>
                 <span className={LBL}>Effort</span>
                 <span className='relative flex min-w-0 flex-1'>
+                  {/* Same guard as the model trigger: keep this press's
+                      mousedown from the popover's outside-press listener or
+                      the click reopens rather than toggling closed. */}
                   <button
                     type='button'
                     aria-label={`${label} effort picker`}
@@ -670,6 +678,7 @@ export const ProviderCard = ({
                       'flex cursor-pointer items-center gap-1.5 text-left',
                       !rememberedEffort && 'text-muted-foreground',
                     )}
+                    onMouseDown={(e) => e.stopPropagation()}
                     onClick={() =>
                       setOpenPicker((p) => (p === 'effort' ? null : 'effort'))
                     }>

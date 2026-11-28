@@ -38,6 +38,14 @@ mock.module('@tauri-apps/api/core', () => ({
     }
     if (command === 'model_get_selected') return Promise.resolve(null);
     if (command === 'provider_set_enabled') return Promise.resolve(config);
+    if (command === 'provider_set_effort') {
+      calls.push([
+        'provider_set_effort',
+        args!.provider as string,
+        args!.effort as string,
+      ]);
+      return Promise.resolve(config());
+    }
     throw new Error(`Unexpected command: ${command}`);
   },
 }));
@@ -69,6 +77,14 @@ const missing: AgentStatus = {
   installed: false,
   resolved_path: '',
   version: '',
+};
+const claudeInstalled: AgentStatus = {
+  id: 'claude-code',
+  installed: true,
+  resolved_path: '/opt/claude/bin/claude',
+  version: 'claude 2.1.0',
+  auth_hint: '',
+  workdir: '',
 };
 
 const prefsData = (agents: AgentStatus[], c: Config): PrefsData => ({
@@ -141,16 +157,17 @@ test('cli row hides the key field and enables only when installed', async () => 
   expect(enableSwitch()!.disabled).toBe(false);
 });
 
-test('cli row model trigger opens the popover; a pick writes model_set_selected', async () => {
-  // The cli model field is a trigger button labeled with the remembered
-  // model — `ModelPopover` (shared with the bar's chip) holds the picker
-  // and self-fetches the live list into a listbox.
+test('cli model row opens the model-surface popover; a pick writes model_set_selected', async () => {
+  // The MODEL row's trigger is a full-width field labeled with the
+  // remembered model; clicking it opens `ModelPopover` in the model
+  // surface — the listbox self-fetches the live list.
   await render([installed], config('devin-1'));
   await act(async () => expander().click());
-  const trigger = [...host.querySelectorAll('button')].find(
-    (b) => b.textContent === 'devin-1',
+  const trigger = host.querySelector(
+    'button[aria-label="Devin model picker"]',
   ) as HTMLButtonElement;
-  expect(trigger).not.toBeUndefined();
+  expect(trigger).not.toBeNull();
+  expect(trigger.textContent).toContain('devin-1');
   await act(async () => trigger.click());
   const box = document.querySelector(
     '[role="listbox"][aria-label="Devin model"]',
@@ -249,4 +266,68 @@ test('non-cli rows render neither tile nor pills', async () => {
   expect(expander().querySelector('[data-agent-tile]')).toBeNull();
   expect(expander().textContent).not.toContain('Cognition');
   expect(expander().textContent).not.toContain('effort');
+});
+
+test('devin rows: synced-hint label, no effort row', async () => {
+  // devin's list is live-fetched from the CLI — the label says so — and
+  // devin has no effort surface, so the EFFORT row never renders.
+  // (One def per test: re-rendering the same root with a different def
+  // keeps the card's `open` state and confuses the expander clicks.)
+  await render([installed]);
+  await act(async () => expander().click());
+  expect(host.textContent).toContain('Model · synced from CLI');
+  expect(host.querySelector('button[aria-label="Devin effort picker"]')).toBeNull();
+});
+
+test('claude-code rows: aliases label, effort row showing Default', async () => {
+  // claude-code has no live list (only curated aliases) and a fixed
+  // effort surface — the trigger shows Default when nothing is remembered.
+  await render([claudeInstalled], config(), false, 'claude-code');
+  await act(async () => expander().click());
+  expect(host.textContent).toContain('Model · aliases');
+  expect(host.textContent).not.toContain('synced from CLI');
+  const trigger = host.querySelector(
+    'button[aria-label="Claude Code effort picker"]',
+  ) as HTMLButtonElement;
+  expect(trigger).not.toBeNull();
+  expect(trigger.textContent).toContain('Default');
+});
+
+test('the effort row opens the effort-surface popover; a pick writes provider_set_effort', async () => {
+  await render([claudeInstalled], config(), false, 'claude-code');
+  await act(async () => expander().click());
+  const trigger = host.querySelector(
+    'button[aria-label="Claude Code effort picker"]',
+  ) as HTMLButtonElement;
+  await act(async () => trigger.click());
+  // Effort surface — no model listbox, no model fetch.
+  expect(
+    document.querySelector('[role="listbox"][aria-label="Claude Code model"]'),
+  ).toBeNull();
+  const box = document.querySelector(
+    '[role="listbox"][aria-label="Claude Code effort"]',
+  );
+  expect(box).not.toBeNull();
+  const high = [...box!.querySelectorAll('[role="option"]')].find(
+    (o) => o.textContent === 'high',
+  )!;
+  await act(async () =>
+    high.dispatchEvent(
+      new win.MouseEvent('click', { bubbles: true }) as unknown as Event,
+    ),
+  );
+  expect(calls).toContainEqual(['provider_set_effort', 'claude-code', 'high']);
+  // A pick closes the popover.
+  expect(
+    document.querySelector('[role="listbox"][aria-label="Claude Code effort"]'),
+  ).toBeNull();
+});
+
+test('the model trigger reads CLI default when nothing is remembered', async () => {
+  await render([installed]);
+  await act(async () => expander().click());
+  const trigger = host.querySelector(
+    'button[aria-label="Devin model picker"]',
+  ) as HTMLButtonElement;
+  expect(trigger.textContent).toContain('CLI default');
 });

@@ -20,12 +20,13 @@
  * as a datalist — no static catalog exists for an arbitrary endpoint.
  *
  * Cli providers (local coding-agent CLIs) have no key field at all:
- * the row's state comes from `agents_status` — the collapsed head stays
- * clean (only a missing binary earns a "not installed" note) while the
- * open body shows the resolved path + version, or the install hint.
- * A card whose binary is missing grays and its switch locks off,
- * whatever the config's enabled flag says. Their model field is a
- * trigger button opening the shared `ModelPopover` (model + effort).
+ * the row's state comes from `agents_status` — the collapsed head shows
+ * the brand tile, catalog pills, and the picked model (only a missing
+ * binary earns a "not installed" note) while the open body shows the
+ * resolved path + version, or the install hint. A card whose binary is
+ * missing grays and its switch locks off, whatever the config's enabled
+ * flag says. Their model+effort fields are inline rows opening the
+ * shared `ModelPopover` in its model or effort surface.
  *
  * Model memory is per-provider (`providers.models.<id>`): the picker
  * persists this row's model; which provider actually answers is decided
@@ -33,7 +34,7 @@
  */
 import { useEffect, useState } from 'react';
 import type { DragEvent, KeyboardEvent } from 'react';
-import { ChevronRightIcon, GripVerticalIcon, Input } from '@marvis/ui';
+import { ChevronDownIcon, ChevronRightIcon, GripVerticalIcon, Input } from '@marvis/ui';
 import {
   configSet,
   keystoreRemoveKey,
@@ -114,7 +115,9 @@ export const ProviderCard = ({
   const [saving, setSaving] = useState(false);
   const [models, setModels] = useState<string[] | null>(null);
   const [ollamaChecked, setOllamaChecked] = useState(false);
-  const [modelOpen, setModelOpen] = useState(false);
+  const [openPicker, setOpenPicker] = useState<'model' | 'effort' | null>(
+    null,
+  );
 
   // Compat endpoint fields — seeded from the loaded config (the tab only
   // renders once `config` is non-null).
@@ -138,6 +141,18 @@ export const ProviderCard = ({
           : !!masked;
   /** This provider's remembered model (`providers.models.<id>`). */
   const remembered = config?.providers.models[def.id] ?? '';
+  /** This provider's remembered effort (`providers.efforts.<id>`). */
+  const rememberedEffort = config?.providers.efforts?.[def.id] ?? '';
+  /** cli defs with an effort surface render the EFFORT row — hidden
+   * for gemini-cli/devin exactly as the combined popover hid it. */
+  const hasEffortSurface = !!def.effortOptions?.length || !!def.effortFree;
+  /** The MODEL row's source hint — live-list first: devin has both a
+   * live list and aliases, and the live hint wins. */
+  const modelRowLabel = def.liveModels
+    ? 'Model · synced from CLI'
+    : def.suggestedModels?.length
+      ? 'Model · aliases'
+      : 'Model';
   /** What the provider would answer with — memory or the static default
    * (hosted only; live-list providers have no static default). */
   const resolvedModel = remembered || def.defaultModel || '';
@@ -347,6 +362,35 @@ export const ProviderCard = ({
           : 'Validate & save';
 
   const label = providerLabel(def.id, name || config?.compat.name || '');
+
+  /** One popover element per surface — only one row's popover is open
+   * at a time (`openPicker`), and the element mounts inside that row's
+   * trigger wrapper so the anchor measurement pins to the right field. */
+  const renderPopover = (surface: 'model' | 'effort') => (
+    <ModelPopover
+      surface={surface}
+      def={def}
+      rememberedModel={remembered}
+      rememberedEffort={rememberedEffort}
+      placement='down'
+      onModel={(v) => {
+        logJs(`[model-pick] set ${def.id} ${JSON.stringify(v)}`);
+        void modelSetSelected(def.id, v)
+          .then((sel) => {
+            logJs(`[model-pick] resolved ${JSON.stringify(sel)}`);
+            data.setSelected(sel);
+          })
+          .catch((e) => logJs(`[model-pick] set FAILED ${String(e)}`));
+        setOpenPicker(null);
+      }}
+      onEffort={(v) => {
+        void providerSetEffort(def.id, v).then(data.setConfig);
+        setOpenPicker(null);
+      }}
+      onOpenSettings={() => void windowShowSettings('providers.agents')}
+      onClose={() => setOpenPicker(null)}
+    />
+  );
 
   return (
     <div
@@ -590,102 +634,113 @@ export const ProviderCard = ({
             </p>
           )}
 
-        <div className='mt-2.5 flex items-center gap-2'>
-          <span className={LBL}>Model</span>
-          {def.cli ? (
-            <span className='relative'>
-              <button
-                type='button'
-                className={cn(
-                  FIELD,
-                  'flex-1 cursor-pointer text-left',
-                  !remembered && 'text-muted-foreground',
-                )}
-                onClick={() => setModelOpen((o) => !o)}>
-                {remembered || 'Default model'}
-              </button>
-              {modelOpen && (
-                <ModelPopover
-                  def={def}
-                  rememberedModel={remembered}
-                  rememberedEffort={config?.providers.efforts?.[def.id] ?? ''}
-                  placement='down'
-                  onModel={(v) => {
-                    logJs(`[model-pick] set ${def.id} ${JSON.stringify(v)}`);
-                    void modelSetSelected(def.id, v)
-                      .then((sel) => {
-                        logJs(`[model-pick] resolved ${JSON.stringify(sel)}`);
-                        data.setSelected(sel);
-                      })
-                      .catch((e) =>
-                        logJs(`[model-pick] set FAILED ${String(e)}`),
-                      );
-                    setModelOpen(false);
-                  }}
-                  onEffort={(v) => {
-                    void providerSetEffort(def.id, v).then(data.setConfig);
-                  }}
-                  onOpenSettings={() =>
-                    void windowShowSettings('providers.agents')
+        {def.cli ? (
+          <div className='mt-2.5 flex flex-col gap-2'>
+            <div className='flex items-center gap-2'>
+              <span className={LBL}>{modelRowLabel}</span>
+              <span className='relative flex min-w-0 flex-1'>
+                <button
+                  type='button'
+                  aria-label={`${label} model picker`}
+                  className={cn(
+                    FIELD,
+                    'flex cursor-pointer items-center gap-1.5 text-left',
+                    !remembered && 'text-muted-foreground',
+                  )}
+                  onClick={() =>
+                    setOpenPicker((p) => (p === 'model' ? null : 'model'))
+                  }>
+                  <span className='min-w-0 flex-1 truncate'>
+                    {remembered || 'CLI default'}
+                  </span>
+                  <ChevronDownIcon className='size-3 flex-none text-muted-foreground' />
+                </button>
+                {openPicker === 'model' && renderPopover('model')}
+              </span>
+            </div>
+            {hasEffortSurface && (
+              <div className='flex items-center gap-2'>
+                <span className={LBL}>Effort</span>
+                <span className='relative flex min-w-0 flex-1'>
+                  <button
+                    type='button'
+                    aria-label={`${label} effort picker`}
+                    className={cn(
+                      FIELD,
+                      'flex cursor-pointer items-center gap-1.5 text-left',
+                      !rememberedEffort && 'text-muted-foreground',
+                    )}
+                    onClick={() =>
+                      setOpenPicker((p) => (p === 'effort' ? null : 'effort'))
+                    }>
+                    <span className='min-w-0 flex-1 truncate'>
+                      {rememberedEffort || 'Default'}
+                    </span>
+                    <ChevronDownIcon className='size-3 flex-none text-muted-foreground' />
+                  </button>
+                  {openPicker === 'effort' && renderPopover('effort')}
+                </span>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className='mt-2.5 flex items-center gap-2'>
+            <span className={LBL}>Model</span>
+            {def.compat ? (
+              <>
+                <Input
+                  className={FIELD}
+                  list={`models-${def.id}`}
+                  value={modelText}
+                  onChange={(e) => setModelText(e.target.value)}
+                  onBlur={() => modelText.trim() && chooseModel(modelText.trim())}
+                  onKeyDown={(e) =>
+                    e.key === 'Enter' &&
+                    modelText.trim() &&
+                    chooseModel(modelText.trim())
                   }
-                  onClose={() => setModelOpen(false)}
+                  placeholder='model id — e.g. llama-3.3-70b-versatile'
+                  autoComplete='off'
+                  aria-label='Compatible model id'
                 />
-              )}
-            </span>
-          ) : def.compat ? (
-            <>
-              <Input
-                className={FIELD}
-                list={`models-${def.id}`}
-                value={modelText}
-                onChange={(e) => setModelText(e.target.value)}
-                onBlur={() => modelText.trim() && chooseModel(modelText.trim())}
-                onKeyDown={(e) =>
-                  e.key === 'Enter' &&
-                  modelText.trim() &&
-                  chooseModel(modelText.trim())
+                <datalist id={`models-${def.id}`}>
+                  {(models ?? []).map((m) => (
+                    <option
+                      key={m}
+                      value={m}
+                    />
+                  ))}
+                </datalist>
+              </>
+            ) : (
+              <select
+                className={MODEL_SEL}
+                value={resolvedModel}
+                disabled={
+                  saving ||
+                  modelOptions().length === 0 ||
+                  (!isSet && def.id !== 'ollama')
                 }
-                placeholder='model id — e.g. llama-3.3-70b-versatile'
-                autoComplete='off'
-                aria-label='Compatible model id'
-              />
-              <datalist id={`models-${def.id}`}>
-                {(models ?? []).map((m) => (
+                onChange={(e) => chooseModel(e.target.value)}
+                aria-label={`${label} model`}>
+                <option value=''>
+                  {models === null
+                    ? 'Loading…'
+                    : modelOptions().length === 0
+                      ? 'No models found'
+                      : 'Select model'}
+                </option>
+                {modelOptions().map((m) => (
                   <option
                     key={m}
-                    value={m}
-                  />
+                    value={m}>
+                    {m}
+                  </option>
                 ))}
-              </datalist>
-            </>
-          ) : (
-            <select
-              className={MODEL_SEL}
-              value={resolvedModel}
-              disabled={
-                saving ||
-                modelOptions().length === 0 ||
-                (!isSet && def.id !== 'ollama')
-              }
-              onChange={(e) => chooseModel(e.target.value)}
-              aria-label={`${label} model`}>
-              <option value=''>
-                {models === null
-                  ? 'Loading…'
-                  : modelOptions().length === 0
-                    ? 'No models found'
-                    : 'Select model'}
-              </option>
-              {modelOptions().map((m) => (
-                <option
-                  key={m}
-                  value={m}>
-                  {m}
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
+              </select>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

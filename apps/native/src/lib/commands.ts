@@ -722,8 +722,8 @@ export const windowAdjustHeight = (height: number) =>
 export const windowSetChatOpen = (open: boolean) =>
   invoke<void>('window_set_chat_open', { open });
 
-/** Focus the bar window — the `toggle_input` hotkey's show path calls
- * it so a global-hotkey reveal lands typing in the field. */
+/** Bring the bar window to the front and focus it. Used by the global
+ * bring-to-front hotkey and by explicit menu-driven conversation reveals. */
 export const windowFocusBar = () => invoke<void>('window_focus_bar');
 
 /** The pill⇄input morph resizes the window itself (the capsule IS the
@@ -867,7 +867,7 @@ export const memoryHistory = (id: number) =>
 export const configGet = () => invoke<Config>('config_get');
 
 /**
- * Writable keys only: `hotkeys.toggle_input`, `window.bar_x`, `window.bar_y`
+ * Writable keys only: `hotkeys.bring_to_front`, `window.bar_x`, `window.bar_y`
  * (number sets, null clears), `app.onboarding_done` (bool),
  * `app.appearance` (`'auto'|'light'|'dark'`), `app.accent` (`'#rrggbb'`,
  * `''` resets), `app.main_language` (`'en'|'zh'|'ja'|'ko'|'fr'|'es'`),

@@ -326,7 +326,7 @@ const Bar = () => {
     }
   }, [showIntro]);
 
-  // The `toggle_input` global hotkey (lib.rs `hotkey_dispatch` emits
+  // The shared menu's Start Conversation item (lib.rs emits
   // `bar:toggle-input`): morph capsule ⇄ input pill only — it never
   // opens the card; an open card counts as "shown" and collapses.
   useTauriEvent(EV_BAR_TOGGLE_INPUT, () => {
@@ -342,8 +342,8 @@ const Bar = () => {
       return;
     }
     setOpen(true);
-    // A global-hotkey show must focus the window too, or the user's
-    // typing lands in whatever app was frontmost.
+    // A menu-driven show must focus the window too, or the user's typing
+    // lands in whatever app was frontmost.
     void windowFocusBar().catch(() => {});
   });
 

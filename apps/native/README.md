@@ -1,7 +1,7 @@
 # Marvis Desktop
 
 **Private, personal AI that lives on your desktop.** Marvis is an
-always-on-top floating bar for macOS, Windows, and Linux: it can see
+floating bar for macOS, Windows, and Linux: it can see
 your screen (with permission), hear your meetings, and answer through
 the AI providers *you* configure — your keys, your history, and your
 screen data never leave the machine except in the requests you choose
@@ -40,10 +40,11 @@ keys, storage — the webview is UI only.
   macOS, Windows.Graphics.Capture, XDG portal + PipeWire on Linux) into
   an in-memory ring buffer (120 frames / 64 MB, JPEG @ 384 px).
   Screenshots are never written to disk.
-- **Hotkeys** — `Cmd`/`Ctrl+Alt+Space` shows/hides the bar's input
-  (global, rebindable in Settings → Hotkeys). Inside the bar:
-  `Cmd`/`Ctrl+,` opens settings, `Enter` / `Cmd`/`Ctrl+Enter` sends,
-  `Shift+Enter` adds a line.
+- **Hotkeys** — `Cmd`/`Ctrl+Alt+Space` brings Marvis to the front
+  (global, rebindable in Settings → Hotkeys). Additional global chords
+  control screen recording, listening, history, and the bar position lock.
+  Inside the bar: `Cmd`/`Ctrl+,` opens settings, `Enter` /
+  `Cmd`/`Ctrl+Enter` sends, `Shift+Enter` adds a line.
 - **`marvis://` deep links** — `marvis://ask?text=…` asks; any other
   `marvis://*` link focuses the bar.
 - **Onboarding + permission gates** — guided first-run wizard, explicit

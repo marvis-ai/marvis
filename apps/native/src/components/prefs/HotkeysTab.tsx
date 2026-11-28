@@ -13,7 +13,7 @@ import { Kbd, PrefRow } from './bits';
 import type { PrefsData } from './types';
 
 const ACTIONS: { id: string; label: string }[] = [
-  { id: 'toggle_input', label: 'Start conversation' },
+  { id: 'bring_to_front', label: 'Bring Marvis to front' },
   { id: 'toggle_capture', label: 'Start / stop screen recording' },
   { id: 'start_listen', label: 'Start listening' },
   { id: 'show_history', label: 'History' },

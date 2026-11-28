@@ -3,8 +3,8 @@ import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
 import { GlobalWindow } from 'happy-dom';
 import { act } from 'react';
 import type { Config, ModelSelection } from '@/lib/commands';
-import { SiDeepseek, SiOpencode, SiX } from 'react-icons/si';
-import { RiOpenaiFill } from 'react-icons/ri';
+import { SiOpencode, SiX } from 'react-icons/si';
+import { RiOpenaiFill, RiDeepseekFill } from 'react-icons/ri';
 import { CodexIcon, DevinIcon } from '@dev.icons/react';
 
 // A module-scope window lets react-dom import; each test re-seats the
@@ -45,7 +45,12 @@ const devinSel: ModelSelection = { provider: 'devin', model: 'devin-1' };
 
 const render = (selection: ModelSelection | null, cfg = config) =>
   act(async () =>
-    root.render(<ModelChip selection={selection} config={cfg} />),
+    root.render(
+      <ModelChip
+        selection={selection}
+        config={cfg}
+      />,
+    ),
   );
 
 const pill = () => host.querySelector('[title]') as HTMLElement;
@@ -113,14 +118,16 @@ test('providerMark resolves brand icons for catalog ids', async () => {
   // Pi and Hunyuan ship their own SVGs from `public/` — no icon-set
   // glyph covers them.
   expect(providerMark('pi')).toEqual({ src: '/pi-coding-agent.svg' });
-  expect(providerMark('compatible', '', 'https://hunyuan.tencent.com')).toEqual({
-    src: '/hunyuan.svg',
-  });
+  expect(providerMark('compatible', '', 'https://hunyuan.tencent.com')).toEqual(
+    {
+      src: '/hunyuan.svg',
+    },
+  );
 });
 
 test('providerMark detects famous compat endpoints by name or URL', async () => {
   expect(providerMark('compatible', '', 'https://api.deepseek.com')).toEqual({
-    Icon: SiDeepseek,
+    Icon: RiDeepseekFill,
   });
   expect(providerMark('compatible', 'xAI', '')).toEqual({ Icon: SiX });
   expect(providerMark('compatible', 'Doubao', '')).toBeDefined();

@@ -11,7 +11,6 @@
 import {
   SiAnthropic,
   SiBytedance,
-  SiDeepseek,
   SiGooglegemini,
   SiHuggingface,
   SiMinimax,
@@ -28,7 +27,12 @@ import {
   CodexIcon,
   KimiIcon,
 } from '@dev.icons/react';
-import { RiOpenaiFill, RiGrokAiFill, RiZhipuAiFill } from 'react-icons/ri';
+import {
+  RiOpenaiFill,
+  RiGrokAiFill,
+  RiZhipuAiFill,
+  RiDeepseekFill,
+} from 'react-icons/ri';
 import { GoogleGeminiIcon } from '@dev.icons/react/mono';
 import { LuSparkles } from 'react-icons/lu';
 import { cn } from '@/lib/classes';
@@ -59,7 +63,7 @@ const BY_ID: Record<string, Mark> = {
 
 // Keyword → mark, checked against `${compat.name} ${compat.base_url}`.
 const COMPAT: [RegExp, Mark][] = [
-  [/deepseek/i, { Icon: SiDeepseek }],
+  [/deepseek/i, { Icon: RiDeepseekFill }],
   [/minimax/i, { Icon: SiMinimax }],
   [/doubao|volcengine|bytedance/i, { Icon: SiBytedance }],
   [/qwen|dashscope|tongyi|alibaba|aliyun/i, { Icon: QwenIcon }],

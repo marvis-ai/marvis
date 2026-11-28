@@ -16,8 +16,10 @@ popover trigger. All webview work; no Rust changes.
 - No auth-status detection ("Authentication required" in the reference) —
   marvis probes binaries, not logins; auth failure still surfaces at send
   time. The reference's per-agent **Test** button is likewise out.
-- The bar's `ModelChip` keeps the combined popover — only the settings card
-  changes how the popover is invoked.
+- The bar's `ModelChip` is untouched — it no longer uses `ModelPopover` at
+  all (display-only pill; switching deliberately stays in Settings because
+  a fixed popover can't be trusted over the frameless bar), so the popover's
+  only consumer is the settings card.
 - No native `<select>` for the pickers — the frameless-webview overlay
   problem documented in `ModelPopover` still stands; the listbox stays
   buttons-in-a-portal.
@@ -78,15 +80,14 @@ right, muted when empty):
   today. Value: the remembered effort or `Default`. Clicking opens
   `ModelPopover` with `surface='effort'`.
 
-`ModelPopover` gains a required `surface: 'both' | 'model' | 'effort'`
-prop — every call site passes it explicitly (the bar chip passes `'both'`
-and is otherwise untouched). The surface filters which sections render —
-model search + listbox, effort select/input, footer — inside the *same*
-portaled, anchor-positioned shell. No positioning/outside-press logic changes. In the
-`'effort'`-only surface the model section is omitted entirely (including
-its self-fetch — `modelListAvailable` doesn't fire); in `'model'`-only the
-effort section is omitted. The settings deep-link footer stays in all
-surfaces.
+`ModelPopover` gains a required `surface: 'model' | 'effort'` prop — the
+settings card is the only call site. The surface filters which sections
+render — model search + listbox, effort select/input, footer — inside the
+*same* portaled, anchor-positioned shell. No positioning/outside-press
+logic changes. In the `'effort'` surface the model section is omitted
+entirely (including its self-fetch — `modelListAvailable` doesn't fire);
+in the `'model'` surface the effort section is omitted. The settings
+deep-link footer stays in both surfaces.
 
 Only one row's popover is open at a time — the card holds a single
 `openPicker: 'model' | 'effort' | null` state instead of today's boolean.
@@ -98,14 +99,14 @@ side as now), matching the reference's "Model CLI default" line. The
 
 ## Files touched
 
-- `src/lib/providers.ts` — `badges` field + catalog content (also exported
-  type doc)
+- `src/lib/providers.ts` — `badges` + `liveModels` fields and catalog
+  content (the `liveModels` flag backs the Model row's "synced from CLI"
+  label hint; static catalog truth mirroring `fetch_model_list`'s live
+  arms, same contract as `effortOptions`)
 - `src/components/prefs/ProviderCard.tsx` — icon tile + pills in the cli
   row head, state-text model, the two inline picker rows replacing the
   single trigger, `openPicker` state
 - `src/components/ModelPopover.tsx` — `surface` prop filtering sections
-- `src/components/bar/ModelChip.tsx` — pass `surface='both'` explicitly
-  (no behavior change)
 - `src/__tests__/components/prefs/ProvidersTab.test.tsx` /
   `ModelPopover`-related tests — updated for the new structure; new cases:
   badges render per catalog, icon tile present on cli rows (absent on LLM

@@ -222,7 +222,6 @@ fn serialize_conversation(msgs: &[ChatMessage]) -> String {
 /// Every `ImageJpeg` in conversation order — system messages excluded,
 /// the identical traversal `serialize_conversation` numbers its
 /// `[image N]` markers by, so index `i` here IS marker `N = i + 1`.
-#[allow(dead_code)]
 fn extract_images(msgs: &[ChatMessage]) -> Vec<Vec<u8>> {
     msgs.iter()
         .filter(|m| m.role != Role::System)
@@ -327,13 +326,17 @@ fn system_prompt_leak(system: &str, output: &str) -> bool {
     heading_hit || (long_lines > 0 && long_hits >= long_lines.min(2))
 }
 
-async fn write_private_file(path: &Path, contents: &str) -> std::io::Result<()> {
+async fn write_private_bytes(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     let mut options = tokio::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     options.mode(0o600);
     let mut file = options.open(path).await?;
-    file.write_all(contents.as_bytes()).await
+    file.write_all(contents).await
+}
+
+async fn write_private_file(path: &Path, contents: &str) -> std::io::Result<()> {
+    write_private_bytes(path, contents.as_bytes()).await
 }
 
 fn temp_path(name: &str) -> PathBuf {
@@ -358,6 +361,60 @@ fn temp_dir_path(name: &str) -> PathBuf {
     ))
 }
 
+/// Per-run image temp files: `marvis-agent-images-<pid>-<nanos>/image-N.jpg`
+/// (dir 0700, files 0600). The guard is created BEFORE any write so a
+/// mid-loop failure still reaps the directory.
+async fn write_image_files(images: &[Vec<u8>]) -> Result<(TempDirGuard, Vec<PathBuf>), LlmError> {
+    let root = temp_dir_path("images");
+    tokio::fs::create_dir(&root)
+        .await
+        .map_err(|e| LlmError::Cli(format!("image temp dir: {e}")))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700));
+    }
+    let guard = TempDirGuard(Some(root));
+    let mut paths = Vec::with_capacity(images.len());
+    for (i, bytes) in images.iter().enumerate() {
+        let path = guard
+            .0
+            .as_ref()
+            .expect("image temp dir")
+            .join(format!("image-{}.jpg", i + 1));
+        write_private_bytes(&path, bytes)
+            .await
+            .map_err(|e| LlmError::Cli(format!("image temp file: {e}")))?;
+        paths.push(path);
+    }
+    Ok((guard, paths))
+}
+
+/// The ordered image-file manifest appended to file-agent prompts:
+/// correlation glue for the native attachments (codex/opencode/pi),
+/// the `@` references gemini's mention processor inlines, and the
+/// paths devin reads with its image-capable file tooling.
+fn image_manifest(files: &[PathBuf]) -> String {
+    let mut out = format!(
+        "\n\n<image_files>\nThe user attached {} image(s); [image N] markers in the conversation show where each belongs. Inspect them with your image input capability.\n",
+        files.len()
+    );
+    for (i, f) in files.iter().enumerate() {
+        out.push_str(&format!("- image {}: @{}\n", i + 1, f.display()));
+    }
+    out.push_str("</image_files>");
+    out
+}
+
+/// argv's image inputs: `files` are the per-run temp paths file
+/// agents attach; `stream_json_input` switches claude's stdin to
+/// the stream-json event protocol (inline base64 blocks, no files).
+#[derive(Default)]
+struct ImageArgs<'a> {
+    files: &'a [PathBuf],
+    stream_json_input: bool,
+}
+
 /// Stderr kept for error reporting — bounded so a verbose failure can't
 /// grow memory.
 const STDERR_CAP: usize = 8 * 1024;
@@ -371,6 +428,20 @@ const AUTH_PATTERNS: &[&str] = &[
     "login required",
     "unauthorized",
     "authentication required",
+];
+
+/// stderr/stdout substrings meaning "the model can't take image
+/// input" — mapped to `MultimodalUnsupported` so the ask chain's
+/// lazy vision fallback retries text-only. A false positive degrades
+/// to the pre-direct-images behavior (describe + text retry), never
+/// to a lost answer.
+const IMAGE_UNSUPPORTED_PATTERNS: &[&str] = &[
+    "does not support image",
+    "image input is not supported",
+    "images are not supported",
+    "does not support images",
+    "no image input",
+    "multimodal is not supported",
 ];
 
 /// One CLI agent adapter. `bin` is the resolved path at construction —
@@ -418,7 +489,7 @@ impl AgentProvider {
 
     /// Headless argv for this agent (prompt excluded — `prompt_via`
     /// decides delivery). `extra_args` always land last.
-    fn argv(&self, prompt_file: Option<&Path>, system: &str) -> Vec<String> {
+    fn argv(&self, prompt_file: Option<&Path>, system: &str, images: &ImageArgs) -> Vec<String> {
         let mut args: Vec<String> = Vec::new();
         let model = self.model.trim();
         let effort = self.effort.trim();
@@ -431,6 +502,9 @@ impl AgentProvider {
                     "--verbose".into(),
                     "--include-partial-messages".into(),
                 ]);
+                if images.stream_json_input {
+                    args.extend(["--input-format".into(), "stream-json".into()]);
+                }
                 if !model.is_empty() {
                     args.extend(["--model".into(), model.into()]);
                 }
@@ -449,6 +523,10 @@ impl AgentProvider {
                     "--json".into(),
                     "--skip-git-repo-check".into(),
                 ]);
+                if !images.files.is_empty() {
+                    args.push("--image".into());
+                    args.extend(images.files.iter().map(|f| f.to_string_lossy().into_owned()));
+                }
                 if !model.is_empty() {
                     args.extend(["-m".into(), model.into()]);
                 }
@@ -470,6 +548,9 @@ impl AgentProvider {
             }
             "opencode" => {
                 args.extend(["run".into(), "--format".into(), "json".into()]);
+                for f in images.files {
+                    args.extend(["--file".into(), f.to_string_lossy().into_owned()]);
+                }
                 if !system.trim().is_empty() {
                     args.extend(["--agent".into(), "marvis".into()]);
                 }
@@ -489,6 +570,9 @@ impl AgentProvider {
             }
             "gemini" => {
                 args.extend(["-p".into(), "--output-format".into(), "stream-json".into()]);
+                if let Some(dir) = images.files.first().and_then(|f| f.parent()) {
+                    args.extend(["--include-directories".into(), dir.to_string_lossy().into_owned()]);
+                }
                 if !model.is_empty() {
                     args.extend(["-m".into(), model.into()]);
                 }
@@ -518,6 +602,9 @@ impl AgentProvider {
                         args.extend([flag.into(), system.into()]);
                     }
                 }
+                for f in images.files {
+                    args.push(format!("@{}", f.display()));
+                }
             }
             _ => {}
         }
@@ -544,17 +631,31 @@ impl AgentProvider {
         msgs: &[ChatMessage],
         on_token: &mut (dyn FnMut(&str) + Send),
     ) -> Result<StreamReply, LlmError> {
-        if msgs.iter().any(|m| {
-            m.content
-                .iter()
-                .any(|p| matches!(p, ContentPart::ImageJpeg(_)))
-        }) {
+        let images = extract_images(msgs);
+        // Claude's inline stream-json input lands separately — until then it
+        // keeps the upfront rejection so its fallback stays honest.
+        if !images.is_empty() && self.spec.bin == "claude" {
             return Err(LlmError::MultimodalUnsupported);
         }
         let system = system_text(msgs);
-        let prompt = match self.spec.system_prompt {
+        let mut prompt = match self.spec.system_prompt {
             SystemPromptDelivery::Embedded => serialize_prompt(msgs),
             _ => serialize_conversation(msgs),
+        };
+        // File transports: private per-run temp images, reaped by the guard
+        // on every exit. The manifest correlates `[image N]` markers with
+        // the files (and carries gemini's @-refs / devin's read paths).
+        // `_image_guard` is never read — the binding exists for its Drop,
+        // which must outlive `child.wait()` below (declared before `child`,
+        // so it drops after it).
+        let mut image_files: Vec<PathBuf> = Vec::new();
+        let _image_guard = if images.is_empty() {
+            TempDirGuard(None)
+        } else {
+            let (guard, files) = write_image_files(&images).await?;
+            prompt.push_str(&image_manifest(&files));
+            image_files = files;
+            guard
         };
 
         // Prompt delivery: temp file for `devin`, stdin otherwise. The
@@ -620,7 +721,11 @@ impl AgentProvider {
         // stdin stays closed for TempFile agents (devin reads the prompt
         // file, not stdin — an open write end makes it wait for EOF).
         let mut cmd = tokio::process::Command::new(&self.bin);
-        cmd.args(self.argv(prompt_file.0.as_deref(), &system))
+        cmd.args(self.argv(
+            prompt_file.0.as_deref(),
+            &system,
+            &ImageArgs { files: &image_files, stream_json_input: false },
+        ))
             .envs(self.env_overrides(system_file.0.as_deref()))
             .current_dir(run_workdir)
             .stdin(if self.spec.prompt_via == PromptVia::Stdin {
@@ -786,6 +891,9 @@ fn map_exit_error(code: Option<i32>, stderr: &str, stdout: &str, spec: &AgentSpe
     let hay = format!("{stderr}\n{stdout}").to_lowercase();
     if AUTH_PATTERNS.iter().any(|p| hay.contains(p)) {
         return LlmError::Auth;
+    }
+    if IMAGE_UNSUPPORTED_PATTERNS.iter().any(|p| hay.contains(p)) {
+        return LlmError::MultimodalUnsupported;
     }
     let detail = stderr.trim();
     let code = code.map(|c| format!("exit {c}")).unwrap_or_default();
@@ -1336,23 +1444,23 @@ mod tests {
         let system = "line one\nline two";
         let claude = AgentProvider::for_test(&CLAUDE_SPEC, "/bin/cat".into());
         assert!(claude
-            .argv(None, system)
+            .argv(None, system, &ImageArgs::default())
             .windows(2)
             .any(|w| w == ["--system-prompt", system]));
 
         let codex = AgentProvider::for_test(&CODEX_SPEC, "/bin/cat".into());
-        let codex_args = codex.argv(None, system);
+        let codex_args = codex.argv(None, system, &ImageArgs::default());
         assert!(codex_args.iter().any(|arg| {
             arg.starts_with("developer_instructions=") && arg.contains("line one\\nline two")
         }));
 
         let opencode = AgentProvider::for_test(&OPENCODE_SPEC, "/bin/cat".into());
         assert!(opencode
-            .argv(None, system)
+            .argv(None, system, &ImageArgs::default())
             .windows(2)
             .any(|w| w == ["--agent", "marvis"]));
         let gemini = AgentProvider::for_test(&GEMINI_SPEC, "/bin/cat".into());
-        assert!(!gemini.argv(None, system).iter().any(|arg| arg == system));
+        assert!(!gemini.argv(None, system, &ImageArgs::default()).iter().any(|arg| arg == system));
         let system_path = Path::new("/tmp/marvis-system.md");
         assert!(gemini
             .env_overrides(Some(system_path))
@@ -1361,12 +1469,12 @@ mod tests {
 
         let pi = AgentProvider::for_test(&PI_SPEC, "/bin/cat".into());
         assert!(pi
-            .argv(None, system)
+            .argv(None, system, &ImageArgs::default())
             .windows(2)
             .any(|w| w == ["--system-prompt", system]));
 
         let devin = AgentProvider::for_test(&DEVIN_SPEC, "/bin/cat".into());
-        assert!(!devin.argv(None, system).iter().any(|arg| arg == system));
+        assert!(!devin.argv(None, system, &ImageArgs::default()).iter().any(|arg| arg == system));
     }
 
     #[cfg(unix)]
@@ -1656,13 +1764,122 @@ You are Marvis, a live-meeting copilot developed by Marvis. You help the user un
         assert!(leaked.is_empty(), "prompt file left behind: {leaked:?}");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
-    async fn image_parts_reject_multimodal_upfront() {
-        let spec = spec_for(ProviderKind::Devin).unwrap();
-        let p = AgentProvider::for_test(spec, "/bin/cat".into());
+    async fn file_agent_accepts_images_and_reaps_temp_dir() {
+        // Fake devin: capture the prompt file, emit one line.
+        let dir = std::env::temp_dir().join(format!("marvis-devin-img-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("fake-devin");
+        let script = format!(
+            "#!/bin/sh\nwhile [ \"$#\" -gt 0 ]; do\n  if [ \"$1\" = \"--prompt-file\" ]; then shift; cat \"$1\" > '{0}/captured-prompt'; shift; continue; fi\n  shift\ndone\nprintf 'answer\\n'\n",
+            dir.display()
+        );
+        std::fs::write(&bin, script).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let p = AgentProvider::for_test(&DEVIN_SPEC, bin);
+
+        let image_dirs = || {
+            let prefix = format!("marvis-agent-images-{}-", std::process::id());
+            std::fs::read_dir(std::env::temp_dir())
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .map(|e| e.file_name())
+                .filter(|n| n.to_string_lossy().starts_with(&prefix))
+                .collect::<Vec<_>>()
+        };
+        let before = image_dirs();
+        let msgs = vec![ChatMessage::user_with_image("what is this?", vec![1, 2, 3])];
+        let reply = p.stream_chat(&msgs, &mut |_| {}).await.unwrap();
+        assert_eq!(reply.full, "answer\n");
+        let prompt = std::fs::read_to_string(dir.join("captured-prompt")).unwrap();
+        assert!(prompt.contains("[image 1]"), "marker missing: {prompt}");
+        assert!(prompt.contains("<image_files>"), "manifest missing: {prompt}");
+        assert!(prompt.contains("- image 1: @/"), "manifest path missing: {prompt}");
+        // Temp dir reaped after the run.
+        let leaked: Vec<_> = image_dirs().into_iter().filter(|n| !before.contains(n)).collect();
+        assert!(leaked.is_empty(), "image temp dir left behind: {leaked:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn image_temp_files_are_private_and_reaped_on_drop() {
+        let (guard, files) = write_image_files(&[vec![1, 2], vec![3]]).await.unwrap();
+        assert_eq!(files.len(), 2);
+        use std::os::unix::fs::PermissionsExt;
+        let root = guard.0.as_ref().unwrap().clone();
+        let dir_mode = std::fs::metadata(&root).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        for (i, f) in files.iter().enumerate() {
+            let mode = std::fs::metadata(f).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "image-{} mode", i + 1);
+            assert_eq!(f.file_name().unwrap(), format!("image-{}.jpg", i + 1).as_str());
+        }
+        assert_eq!(std::fs::read(&files[0]).unwrap(), vec![1u8, 2]);
+        drop(guard);
+        assert!(!root.exists(), "image temp dir must be reaped on drop");
+    }
+
+    #[tokio::test]
+    async fn claude_still_rejects_images_until_inline_input_lands() {
+        let p = AgentProvider::for_test(&CLAUDE_SPEC, "/bin/cat".into());
         let msgs = vec![ChatMessage::user_with_image("see", vec![1, 2])];
         let err = p.stream_chat(&msgs, &mut |_| {}).await.unwrap_err();
         assert!(matches!(err, LlmError::MultimodalUnsupported));
+    }
+
+    #[test]
+    fn cli_image_rejection_maps_to_multimodal_unsupported() {
+        let err = map_exit_error(
+            Some(1),
+            "Error: this model does not support image input",
+            "",
+            &CODEX_SPEC,
+        );
+        assert!(matches!(err, LlmError::MultimodalUnsupported));
+        // Unrelated errors stay Cli.
+        let err = map_exit_error(Some(1), "boom", "", &CODEX_SPEC);
+        assert!(matches!(err, LlmError::Cli(_)));
+    }
+
+    #[test]
+    fn argv_renders_per_agent_image_transport() {
+        let files = vec![
+            PathBuf::from("/tmp/marvis-agent-images-x/image-1.jpg"),
+            PathBuf::from("/tmp/marvis-agent-images-x/image-2.jpg"),
+        ];
+        let images = ImageArgs { files: &files, stream_json_input: false };
+
+        let codex = AgentProvider::for_test(&CODEX_SPEC, "/bin/cat".into());
+        let args = codex.argv(None, "", &images);
+        let pos = args.iter().position(|a| a == "--image").expect("--image missing");
+        assert_eq!(
+            &args[pos + 1..pos + 3],
+            [files[0].to_string_lossy().as_ref(), files[1].to_string_lossy().as_ref()]
+        );
+
+        let opencode = AgentProvider::for_test(&OPENCODE_SPEC, "/bin/cat".into());
+        let args = opencode.argv(None, "", &images);
+        let count = args.iter().filter(|a| a.as_str() == "--file").count();
+        assert_eq!(count, 2);
+        assert!(args.iter().any(|a| a.contains("image-1.jpg")));
+
+        let pi = AgentProvider::for_test(&PI_SPEC, "/bin/cat".into());
+        let args = pi.argv(None, "", &images);
+        assert!(args.iter().any(|a| a == "@/tmp/marvis-agent-images-x/image-1.jpg"));
+        assert!(args.iter().any(|a| a == "@/tmp/marvis-agent-images-x/image-2.jpg"));
+
+        let gemini = AgentProvider::for_test(&GEMINI_SPEC, "/bin/cat".into());
+        let args = gemini.argv(None, "", &images);
+        let pos = args.iter().position(|a| a == "--include-directories").expect("include-directories missing");
+        assert_eq!(args[pos + 1], "/tmp/marvis-agent-images-x");
+
+        // No images → no transport args at all.
+        let none = ImageArgs::default();
+        assert!(!codex.argv(None, "", &none).iter().any(|a| a == "--image"));
+        assert!(!pi.argv(None, "", &none).iter().any(|a| a.starts_with('@')));
     }
 
     #[test]
@@ -1921,14 +2138,14 @@ You are Marvis, a live-meeting copilot developed by Marvis. You help the user un
             effort: "high".into(),
             ..AgentProvider::for_test(&CLAUDE_SPEC, "/bin/cat".into())
         };
-        assert!(p.argv(None, "").windows(2).any(|w| w == ["--effort", "high"]));
+        assert!(p.argv(None, "", &ImageArgs::default()).windows(2).any(|w| w == ["--effort", "high"]));
 
         let p = AgentProvider {
             effort: "xhigh".into(),
             ..AgentProvider::for_test(&CODEX_SPEC, "/bin/cat".into())
         };
         assert!(p
-            .argv(None, "")
+            .argv(None, "", &ImageArgs::default())
             .windows(2)
             .any(|w| w == ["-c", "model_reasoning_effort=\"xhigh\""]));
 
@@ -1938,21 +2155,21 @@ You are Marvis, a live-meeting copilot developed by Marvis. You help the user un
             effort: "high".into(),
             ..AgentProvider::for_test(&OPENCODE_SPEC, "/bin/cat".into())
         };
-        assert!(p.argv(None, "").windows(2).any(|w| w == ["-m", "m#high"]));
+        assert!(p.argv(None, "", &ImageArgs::default()).windows(2).any(|w| w == ["-m", "m#high"]));
 
         // …and drops it entirely when no model is configured.
         let p = AgentProvider {
             effort: "high".into(),
             ..AgentProvider::for_test(&OPENCODE_SPEC, "/bin/cat".into())
         };
-        assert!(!p.argv(None, "").iter().any(|a| a.contains('#')));
+        assert!(!p.argv(None, "", &ImageArgs::default()).iter().any(|a| a.contains('#')));
 
         // pi renders effort as --thinking.
         let p = AgentProvider {
             effort: "high".into(),
             ..AgentProvider::for_test(&PI_SPEC, "/bin/cat".into())
         };
-        assert!(p.argv(None, "").windows(2).any(|w| w == ["--thinking", "high"]));
+        assert!(p.argv(None, "", &ImageArgs::default()).windows(2).any(|w| w == ["--thinking", "high"]));
 
         // EffortKind::None specs never emit effort args.
         for spec in [&GEMINI_SPEC, &DEVIN_SPEC] {
@@ -1968,6 +2185,7 @@ You are Marvis, a live-meeting copilot developed by Marvis. You help the user un
                         None
                     },
                     "",
+                    &ImageArgs::default(),
                 )
                 .iter()
                 .any(|a| a == "high" || a == "--effort" || a == "--thinking"));

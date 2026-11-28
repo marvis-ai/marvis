@@ -2,8 +2,7 @@ use super::*;
 
 /// The run's multimodal fallback — the `[vision]` provider describes
 /// the user's attachments when a chat candidate can't take image
-/// input, the same idea as `resolve_screen` turning a frame into
-/// `<screen_context>`. `described` memoizes the `<attached_images>`
+/// input. `described` memoizes the `<attached_images>`
 /// block: one vision read per run, shared by every candidate's
 /// text-only retry.
 pub(super) struct ImageFallback<'a> {
@@ -103,7 +102,6 @@ pub(super) async fn stream_candidate(
     text: &str,
     user_images: &[Vec<u8>],
     frame: Option<&Frame>,
-    screen: Option<&str>,
     image_fallback: &mut ImageFallback<'_>,
     usage: &mut TokenUsage,
     cancel: &CancellationToken,
@@ -119,7 +117,6 @@ pub(super) async fn stream_candidate(
         text,
         user_images,
         frame,
-        screen,
         None,
         language,
         instruction,
@@ -152,7 +149,6 @@ pub(super) async fn stream_candidate(
                                     text,
                                     &[],
                                     None,
-                                    screen,
                                     image_fallback.described.as_deref(),
                                     language,
                                     instruction,
@@ -176,7 +172,6 @@ pub(super) async fn stream_candidate(
                             text,
                             &[],
                             None,
-                            screen,
                             None,
                             language,
                             instruction,
@@ -241,10 +236,9 @@ pub(super) async fn stream_once(
 
 /// `[system] + history + [user]` — history rows may carry their own
 /// persisted images; the new user turn pairs `text` with the composer
-/// `images` first and the frame's JPEG after when one was captured,
-/// else with the screen reader's `<screen_context>` description when
-/// a vision provider read it; text-only otherwise (and on the
-/// frame-dropping retry — the description, when present, survives it).
+/// `images` first and the frame's JPEG after when one was captured —
+/// screen material rides as image bytes, never a text description;
+/// text-only otherwise (and on the frame-dropping retry).
 /// On the attachment-describe retry the caller passes `attached` — the
 /// vision reader's `<attached_images>` text — and no image parts, so a
 /// text-only model sees the images' content without their bytes.
@@ -259,7 +253,6 @@ pub(super) fn build_messages(
     text: &str,
     images: &[Vec<u8>],
     frame: Option<&Frame>,
-    screen: Option<&str>,
     attached: Option<&str>,
     language: &str,
     instruction: Option<&str>,
@@ -272,7 +265,7 @@ pub(super) fn build_messages(
         live_system_prompt_with_profile(language, instruction, profile, compaction),
     ));
     msgs.extend(history.iter().cloned());
-    let request = live_user_prompt(text, listen_history, screen, attached);
+    let request = live_user_prompt(text, listen_history, attached);
     let mut user = ChatMessage::user_with_images(request, images.to_vec());
     if let Some(frame) = frame {
         user.content.push(ContentPart::ImageJpeg(frame.jpeg.clone()));

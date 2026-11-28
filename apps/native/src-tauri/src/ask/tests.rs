@@ -335,14 +335,13 @@ use crate::storage::Message;
             let cancel = cancel.clone();
             tokio::spawn(async move {
                 let (_, emit) = recorder();
-                let reader = screen_read::ScreenReader::new();
                 let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
                 send_chain(
                     vec![candidate("mock", provider)],
                     None,
                     db.as_ref(),
                     &emit,
-                    &input(&reader, &ring),
+                    &input(&ring),
                     &cancel,
                     ChainOpts {
                         text: "question",
@@ -420,9 +419,8 @@ use crate::storage::Message;
         let provider = MockProvider::new(vec![Behavior::Tokens(vec!["stale answer".into()])]);
         let calls = provider.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let result = send_chain(
             vec![candidate("mock", provider)],
             None,
@@ -537,9 +535,8 @@ use crate::storage::Message;
         let release = provider.release();
         let calls = provider.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
         let send = send_chain(
             vec![candidate("mock", provider)],
@@ -609,9 +606,8 @@ use crate::storage::Message;
         let provider = MockProvider::new(vec![Behavior::Tokens(vec!["stale answer".into()])]);
         let calls = provider.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let result = send_chain(
             vec![candidate("mock", provider)],
             None,
@@ -781,9 +777,8 @@ use crate::storage::Message;
         let provider = MockProvider::new(vec![Behavior::Tokens(vec!["stale answer".into()])]);
         let calls = provider.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let mut input = input(&reader, &ring);
+        let mut input = input(&ring);
         input.needs_screen = true;
         input.shot = stale_send_shot;
         *STALE_SEND_DB.get_or_init(|| Mutex::new(None)).lock() = Some(Arc::clone(&db));
@@ -828,9 +823,8 @@ use crate::storage::Message;
         let release = provider.release();
         let calls = provider.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
         let send = send_chain(
             vec![candidate("mock", provider)],
@@ -1281,9 +1275,8 @@ use crate::storage::Message;
         ]);
         let calls = provider.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let hook = CompactHook::new(Arc::clone(&db), CompactService::new());
 
         send_chain(
@@ -1344,9 +1337,8 @@ use crate::storage::Message;
         let failed_calls = failed.calls();
         let answering_calls = answering.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let hook = CompactHook::new(Arc::clone(&db), CompactService::new());
 
         send_chain(
@@ -1396,9 +1388,8 @@ use crate::storage::Message;
         ]);
         let calls = provider.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let hook = CompactHook::new(Arc::clone(&db), CompactService::new());
 
         send_chain(
@@ -1536,7 +1527,6 @@ use crate::storage::Message;
             &[],
             None,
             None,
-            None,
             "en",
             None,
             None,
@@ -1570,7 +1560,6 @@ use crate::storage::Message;
             &images,
             Some(&test_frame()),
             None,
-            None,
             "en",
             None,
             None,
@@ -1589,7 +1578,7 @@ use crate::storage::Message;
     #[test]
     fn build_messages_without_images_keeps_single_text_part() {
         let messages =
-            build_messages(&[], "", "q", &[], None, None, None, "en", None, None, None);
+            build_messages(&[], "", "q", &[], None, None, "en", None, None, None);
         assert_eq!(messages[1].content.len(), 1);
         assert_request_text(&messages[1], "q");
     }
@@ -1603,7 +1592,6 @@ use crate::storage::Message;
             "",
             "What should I do?",
             &[],
-            None,
             None,
             None,
             "en",
@@ -1626,7 +1614,6 @@ use crate::storage::Message;
             "",
             "What should I do?",
             &[],
-            None,
             None,
             None,
             "en",
@@ -1655,17 +1642,12 @@ use crate::storage::Message;
     /// A `ScreenInput` with every seam stubbed benign: no recording, no
     /// intent, shot succeeds, permission granted. Tests flip the knobs
     /// they exercise.
-    fn input<'a>(
-        reader: &'a screen_read::ScreenReader,
-        ring: &'a Mutex<RingBuffer>,
-    ) -> ScreenInput<'a> {
+    fn input(ring: &Mutex<RingBuffer>) -> ScreenInput<'_> {
         ScreenInput {
-            reader,
             ring,
             capture_running: false,
             needs_screen: false,
             explicit: false,
-            read_interval_secs: 3,
             screen_permission: || true,
             shot: || Ok(Some(test_frame())),
         }
@@ -1675,11 +1657,8 @@ use crate::storage::Message;
     /// and the stubbed `shot` succeeds — the send_chain tests' "a frame
     /// is available" wiring. `explicit` mirrors `kick`'s computation
     /// (needs_screen without a running capture is always an intent ask).
-    fn input_with_frame<'a>(
-        reader: &'a screen_read::ScreenReader,
-        ring: &'a Mutex<RingBuffer>,
-    ) -> ScreenInput<'a> {
-        let mut i = input(reader, ring);
+    fn input_with_frame(ring: &Mutex<RingBuffer>) -> ScreenInput<'_> {
+        let mut i = input(ring);
         i.needs_screen = true;
         i.explicit = true;
         i
@@ -1756,9 +1735,8 @@ use crate::storage::Message;
         ])]);
         let calls = provider.calls();
         let (events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input_with_frame(&reader, &ring);
+        let input = input_with_frame(&ring);
         let cancel = CancellationToken::new();
 
         let full = send_chain(
@@ -1833,9 +1811,8 @@ use crate::storage::Message;
         let provider = MockProvider::new(vec![Behavior::Tokens(vec!["ok".into()])]);
         let calls = provider.calls();
         let (events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         send_chain(
@@ -1892,9 +1869,8 @@ use crate::storage::Message;
         let first_calls = first.calls();
         let second_calls = second.calls();
         let (events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         let full = send_chain(
@@ -1959,9 +1935,8 @@ use crate::storage::Message;
             message: "boom".into(),
         })]);
         let (events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         let err = send_chain(
@@ -2010,9 +1985,8 @@ use crate::storage::Message;
         let second = MockProvider::new(vec![Behavior::Tokens(vec!["nope".into()])]);
         let second_calls = second.calls();
         let (events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         let c2 = cancel.clone();
@@ -2054,10 +2028,9 @@ use crate::storage::Message;
         ]);
         let calls = provider.calls();
         let (events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
         ring.lock().push(test_frame());
-        let mut input = input(&reader, &ring);
+        let mut input = input(&ring);
         input.capture_running = true;
         let cancel = CancellationToken::new();
 
@@ -2108,10 +2081,9 @@ use crate::storage::Message;
         ]);
         let calls = provider.calls();
         let (events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
         ring.lock().push(test_frame());
-        let mut input = input(&reader, &ring);
+        let mut input = input(&ring);
         input.capture_running = true;
         let cancel = CancellationToken::new();
 
@@ -2160,9 +2132,8 @@ use crate::storage::Message;
         let att_root = dir.join("attachments");
         let provider = MockProvider::new(vec![Behavior::Hang]);
         let (events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input_with_frame(&reader, &ring);
+        let input = input_with_frame(&ring);
         let cancel = CancellationToken::new();
 
         // Cancel while the (never-resolving) stream is in-flight — the
@@ -2225,9 +2196,8 @@ use crate::storage::Message;
         let provider = MockProvider::new(vec![Behavior::Tokens(vec!["ok".into()])]);
         let calls = provider.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         send_chain(
@@ -2260,9 +2230,8 @@ use crate::storage::Message;
         let provider = MockProvider::new(vec![Behavior::Fail(LlmError::Auth)]);
         let calls = provider.calls();
         let (events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input_with_frame(&reader, &ring);
+        let input = input_with_frame(&ring);
         let cancel = CancellationToken::new();
 
         let err = send_chain(
@@ -2320,9 +2289,8 @@ use crate::storage::Message;
         let provider = MockProvider::new(vec![Behavior::Tokens(vec!["ok".into()])]);
         let calls = provider.calls();
         let (events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         send_chain(
@@ -2397,9 +2365,8 @@ use crate::storage::Message;
         let provider = MockProvider::new(vec![Behavior::Tokens(vec!["ok".into()])]);
         let calls = provider.calls();
         let (events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         for bad in ["not-base64!!!".to_string(), {
@@ -2455,9 +2422,8 @@ use crate::storage::Message;
         let first_calls = first.calls();
         let second_calls = second.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         let full = send_chain(
@@ -2501,9 +2467,8 @@ use crate::storage::Message;
         let first = MockProvider::new(vec![Behavior::Fail(LlmError::MultimodalUnsupported)]);
         let second = MockProvider::new(vec![Behavior::Fail(LlmError::MultimodalUnsupported)]);
         let (events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         let err = send_chain(
@@ -2558,9 +2523,8 @@ use crate::storage::Message;
         let vision_calls = vision.calls();
         let chat_calls = chat.calls();
         let (events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         let full = send_chain(
@@ -2648,9 +2612,8 @@ use crate::storage::Message;
         let vision_calls = vision.calls();
         let second_calls = second.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         let full = send_chain(
@@ -2705,9 +2668,8 @@ use crate::storage::Message;
         let vision_calls = vision.calls();
         let second_calls = second.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         let full = send_chain(
@@ -2756,9 +2718,8 @@ use crate::storage::Message;
         ]);
         let chat_calls = chat.calls();
         let (events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         let c2 = cancel.clone();
@@ -2815,9 +2776,8 @@ use crate::storage::Message;
         let vision_calls = vision.calls();
         let chat_calls = chat.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         let img1 = {
@@ -2894,9 +2854,8 @@ use crate::storage::Message;
         let dir = tmp_dir();
         let db = Db::at(dir.join("marvis.db")).unwrap();
         let att_root = dir.join("attachments");
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         // Turn 1: an image-capable provider answers the image send.
@@ -2995,9 +2954,8 @@ use crate::storage::Message;
             ),
         ]);
         let (events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         send_chain(
@@ -3041,9 +2999,8 @@ use crate::storage::Message;
         let second = MockProvider::new(vec![Behavior::Tokens(vec!["ok".into()])]);
         let second_calls = second.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         let full = send_chain(
@@ -3080,9 +3037,8 @@ use crate::storage::Message;
         let dir = tmp_dir();
         let db = Db::at(dir.join("marvis.db")).unwrap();
         let att_root = dir.join("attachments");
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         // Turn 1: the attachment-bearing send.
@@ -3144,9 +3100,8 @@ use crate::storage::Message;
         let dir = tmp_dir();
         let db = Db::at(dir.join("marvis.db")).unwrap();
         let att_root = dir.join("attachments");
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         send_chain(
@@ -3212,9 +3167,8 @@ use crate::storage::Message;
         let dir = tmp_dir();
         let db = Db::at(dir.join("marvis.db")).unwrap();
         let att_root = dir.join("attachments");
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input_with_frame(&reader, &ring);
+        let input = input_with_frame(&ring);
         let cancel = CancellationToken::new();
 
         // Turn 1: an explicit screen ask — the shot attaches.
@@ -3276,9 +3230,8 @@ use crate::storage::Message;
         let dir = tmp_dir();
         let db = Db::at(dir.join("marvis.db")).unwrap();
         let att_root = dir.join("attachments");
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         send_chain(
@@ -3358,9 +3311,8 @@ use crate::storage::Message;
         let provider = MockProvider::new(vec![Behavior::Tokens(vec!["ok".into()])]);
         let calls = provider.calls();
         let (events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
         let attachments = (0..5)
             .map(|i| AskAttachmentInput {
@@ -3409,9 +3361,8 @@ use crate::storage::Message;
         let vision_calls = vision.calls();
         let chat_calls = chat.calls();
         let (events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input_with_frame(&reader, &ring);
+        let input = input_with_frame(&ring);
         let cancel = CancellationToken::new();
 
         let full = send_chain(
@@ -3474,9 +3425,8 @@ use crate::storage::Message;
         let vision_calls = vision.calls();
         let chat_calls = chat.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input_with_frame(&reader, &ring);
+        let input = input_with_frame(&ring);
         let cancel = CancellationToken::new();
 
         let full = send_chain(
@@ -3523,9 +3473,8 @@ use crate::storage::Message;
         let vision_calls = vision.calls();
         let chat_calls = chat.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         send_chain(
@@ -3561,9 +3510,8 @@ use crate::storage::Message;
         let provider = MockProvider::new(vec![Behavior::Tokens(vec!["ok".into()])]);
         let calls = provider.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input_with_frame(&reader, &ring);
+        let input = input_with_frame(&ring);
         let cancel = CancellationToken::new();
 
         send_chain(
@@ -3613,9 +3561,8 @@ use crate::storage::Message;
         let provider = MockProvider::new(vec![Behavior::Tokens(vec!["ok".into()])]);
         let calls = provider.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         send_chain(
@@ -3659,9 +3606,8 @@ use crate::storage::Message;
         let provider = MockProvider::new(vec![Behavior::Tokens(vec!["ok".into()])]);
         let calls = provider.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         send_chain(
@@ -3711,9 +3657,8 @@ use crate::storage::Message;
         )]);
         let calls = provider.calls();
         let (events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         let full = send_chain(
@@ -3777,9 +3722,8 @@ use crate::storage::Message;
         let db = Db::at(dir.join("marvis.db")).unwrap();
         let provider = MockProvider::new(vec![Behavior::Tokens(vec!["ok".into()])]);
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         send_chain(
@@ -3833,9 +3777,8 @@ use crate::storage::Message;
         let provider = MockProvider::new(vec![Behavior::Tokens(vec!["ok".into()])]);
         let calls = provider.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         send_chain(
@@ -3922,9 +3865,8 @@ use crate::storage::Message;
         let provider = MockProvider::new(vec![Behavior::Tokens(vec!["ok".into()])]);
         let calls = provider.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         send_chain(
@@ -3972,9 +3914,8 @@ use crate::storage::Message;
         let provider = MockProvider::new(vec![Behavior::Tokens(vec!["ok".into()])]);
         let calls = provider.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         send_chain(
@@ -4019,9 +3960,8 @@ use crate::storage::Message;
         ]);
         let calls = provider.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
         let titled_ids = Arc::new(Mutex::new(Vec::<i64>::new()));
         let titled: Arc<dyn Fn(i64) + Send + Sync> = {
@@ -4081,9 +4021,8 @@ use crate::storage::Message;
         let provider = MockProvider::new(vec![Behavior::Tokens(vec!["ok".into()])]);
         let calls = provider.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
         let titled = Arc::new(AtomicBool::new(false));
         let titled_cb: Arc<dyn Fn(i64) + Send + Sync> = {
@@ -4130,9 +4069,8 @@ use crate::storage::Message;
         ]);
         let calls = provider.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
         let titled = Arc::new(AtomicBool::new(false));
         let titled_cb: Arc<dyn Fn(i64) + Send + Sync> = {
@@ -4271,230 +4209,84 @@ use crate::storage::Message;
     // ------------------------------------------------------------------
 
     #[tokio::test]
-    async fn recording_on_with_vision_uses_cached_context() {
-        let reader = screen_read::ScreenReader::new();
-        reader.seed_context("ide with errors");
+    async fn recording_on_ambient_attaches_ring_frame() {
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let mut input = input(&reader, &ring);
-        input.capture_running = true;
-        let (_ev, emit) = recorder();
-        let vis = candidate("vis", MockProvider::new(vec![]));
-        let mat = resolve_screen(&input, Some(&vis), &emit)
-            .await
-            .unwrap();
-        let Some(ScreenMaterial::Text(t)) = mat else {
-            panic!("expected cached text");
-        };
-        assert!(t.contains("ide with errors"));
+        ring.lock().push(test_frame());
+        let mut i = input(&ring);
+        i.capture_running = true;
+        let (events, emit) = recorder();
+        let r = resolve_screen(&i, &emit).await.unwrap();
+        assert!(matches!(r, Some(f) if f.jpeg == vec![1, 2, 3]));
+        assert!(events.lock().is_empty());
     }
 
     #[tokio::test]
-    async fn recording_on_without_vision_attaches_ring_frame() {
-        let reader = screen_read::ScreenReader::new();
+    async fn recording_on_explicit_empty_ring_errors() {
+        let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
+        let mut i = input(&ring);
+        i.capture_running = true;
+        i.explicit = true;
+        let (_events, emit) = recorder();
+        let err = resolve_screen(&i, &emit).await.unwrap_err();
+        assert!(err.contains("No screen material"));
+    }
+
+    #[tokio::test]
+    async fn recording_on_ambient_empty_ring_is_none() {
+        let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
+        let mut i = input(&ring);
+        i.capture_running = true;
+        let (_events, emit) = recorder();
+        assert!(resolve_screen(&i, &emit).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn recording_on_revoked_permission_drops_frame_and_warns() {
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
         ring.lock().push(test_frame());
-        let mut input = input(&reader, &ring);
-        input.capture_running = true;
-        let (_ev, emit) = recorder();
-        let mat = resolve_screen(&input, None, &emit)
-            .await
-            .unwrap();
-        assert!(matches!(mat, Some(ScreenMaterial::Frame(_))));
+        let mut i = input(&ring);
+        i.capture_running = true;
+        i.screen_permission = || false;
+        let (events, emit) = recorder();
+        assert!(resolve_screen(&i, &emit).await.unwrap().is_none());
+        assert!(events.lock().iter().any(|(n, _)| n == "capture:permission-needed"));
     }
 
     #[tokio::test]
     async fn recording_off_no_intent_is_text_only() {
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
-        let (_ev, emit) = recorder();
-        let mat = resolve_screen(&input, None, &emit)
-            .await
-            .unwrap();
-        assert!(mat.is_none(), "no intent + no recording → nothing attached");
+        let i = input(&ring);
+        let (_events, emit) = recorder();
+        assert!(resolve_screen(&i, &emit).await.unwrap().is_none());
     }
 
     #[tokio::test]
     async fn recording_off_intent_shot_returns_the_frame() {
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let mut input = input(&reader, &ring);
-        input.needs_screen = true;
-        let (_ev, emit) = recorder();
-        // The shot becomes a user attachment — resolve returns the raw
-        // frame, never an inline describe (the attachment fallback owns
-        // vision reads for providers that can't take pixels).
-        let vision = MockProvider::new(vec![Behavior::Tokens(vec!["screen text".into()])]);
-        let vision_calls = vision.calls();
-        let vis = candidate("vis", vision);
-        let mat = resolve_screen(&input, Some(&vis), &emit)
-            .await
-            .unwrap();
-        let Some(ScreenMaterial::Frame(f)) = mat else {
-            panic!("expected the one-shot frame");
-        };
-        assert_eq!(f.jpeg, vec![1, 2, 3]);
-        assert_eq!(vision_calls.lock().len(), 0);
+        let i = input_with_frame(&ring);
+        let (_events, emit) = recorder();
+        let r = resolve_screen(&i, &emit).await.unwrap();
+        assert!(r.is_some());
     }
 
-    #[tokio::test]
-    async fn recording_off_required_shot_failure_errors() {
-        let reader = screen_read::ScreenReader::new();
-        let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let mut input = input(&reader, &ring);
-        input.needs_screen = true;
-        input.explicit = true;
-        input.shot = || Err(anyhow::anyhow!("denied"));
-        let (_ev, emit) = recorder();
-        let result = resolve_screen(&input, None, &emit).await;
-        assert!(result.is_err());
-    }
-
-    /// Recording on + no vision + permission revoked mid-session: the
-    /// stale ring frame is dropped and the UI gets the toast broadcast.
-    #[tokio::test]
-    async fn recording_on_revoked_permission_drops_frame_and_warns() {
-        let reader = screen_read::ScreenReader::new();
-        let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        ring.lock().push(test_frame());
-        let mut input = input(&reader, &ring);
-        input.capture_running = true;
-        input.screen_permission = || false;
-        let (events, emit) = recorder();
-        let mat = resolve_screen(&input, None, &emit)
-            .await
-            .unwrap();
-        assert!(mat.is_none(), "revoked permission drops the stale frame");
-        assert!(events
-            .lock()
-            .iter()
-            .any(|(n, _)| n == "capture:permission-needed"));
-    }
-
-    /// OFF + intent, shot fails → ask:error. An explicit screen ask
-    /// never degrades to a blind text-only answer.
     #[tokio::test]
     async fn recording_off_shot_failure_errors() {
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let mut input = input(&reader, &ring);
-        input.needs_screen = true;
-        input.shot = || Err(anyhow::anyhow!("x"));
-        let (_ev, emit) = recorder();
-        let result = resolve_screen(&input, None, &emit).await;
-        assert!(result.is_err(), "failed intent shot must error");
+        let mut i = input_with_frame(&ring);
+        i.shot = || Ok(None);
+        let (_events, emit) = recorder();
+        assert!(resolve_screen(&i, &emit).await.is_err());
     }
 
-    /// Recording on + vision configured but no cached read yet → no
-    /// material, no error (the reader just hasn't produced one).
-    #[tokio::test]
-    async fn recording_on_with_vision_empty_cache_is_none() {
-        let reader = screen_read::ScreenReader::new();
-        let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let mut input = input(&reader, &ring);
-        input.capture_running = true;
-        let (_ev, emit) = recorder();
-        let vis = candidate("vis", MockProvider::new(vec![]));
-        let mat = resolve_screen(&input, Some(&vis), &emit)
-            .await
-            .unwrap();
-        assert!(mat.is_none());
-    }
-
-    /// Recording on + intent (keyword or Cmd+Enter) attaches the newest
-    /// ring frame — "read my screen" means NOW, not whenever the
-    /// background reader last settled. The frame rides the user-image
-    /// pipeline (pixels, or the vision describe on a text-only retry);
-    /// the stale cache is NOT the answer.
-    #[tokio::test]
-    async fn recording_on_intent_attaches_newest_ring_frame() {
-        let reader = screen_read::ScreenReader::new();
-        reader.seed_context("stale cached read");
-        let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        ring.lock().push(test_frame());
-        let mut input = input(&reader, &ring);
-        input.capture_running = true;
-        input.explicit = true;
-        let (_ev, emit) = recorder();
-        let vis = candidate("vis", MockProvider::new(vec![]));
-        let mat = resolve_screen(&input, Some(&vis), &emit)
-            .await
-            .unwrap();
-        match mat {
-            Some(ScreenMaterial::Frame(f)) => assert_eq!(f.jpeg, vec![1, 2, 3]),
-            _ => panic!("intent ask must attach the fresh ring frame"),
-        }
-    }
-
-    /// Intent + empty ring falls back to the cached context — stale
-    /// beats nothing, the same degrade the failed-read path used.
-    #[tokio::test]
-    async fn recording_on_intent_empty_ring_falls_back_to_cache() {
-        let reader = screen_read::ScreenReader::new();
-        reader.seed_context("cached read");
-        let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let mut input = input(&reader, &ring);
-        input.capture_running = true;
-        input.explicit = true;
-        let (_ev, emit) = recorder();
-        let vis = candidate("vis", MockProvider::new(vec![]));
-        let mat = resolve_screen(&input, Some(&vis), &emit)
-            .await
-            .unwrap();
-        match mat {
-            Some(ScreenMaterial::Text(t)) => assert_eq!(t, "cached read"),
-            _ => panic!("empty ring must fall back to cache"),
-        }
-    }
-
-    /// Intent + neither a ring frame nor a cache → error, not a blind
-    /// text-only answer (same rule as the OFF path's failed shot).
-    #[tokio::test]
-    async fn recording_on_intent_nothing_to_read_errors() {
-        let reader = screen_read::ScreenReader::new();
-        let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let mut input = input(&reader, &ring);
-        input.capture_running = true;
-        input.explicit = true;
-        let (_ev, emit) = recorder();
-        let vis = candidate("vis", MockProvider::new(vec![]));
-        let result = resolve_screen(&input, Some(&vis), &emit).await;
-        assert!(result.is_err(), "intent ask with no material must error");
-    }
-
-    /// Recording on + required + nothing to attach → the run errors
-    /// (send_chain's error arm emits ask:error) — required means the
-    /// screen material is the whole question.
-    #[tokio::test]
-    async fn recording_on_required_empty_ring_errors() {
-        let reader = screen_read::ScreenReader::new();
-        let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let mut input = input(&reader, &ring);
-        input.capture_running = true;
-        input.explicit = true;
-        let (_ev, emit) = recorder();
-        let result = resolve_screen(&input, None, &emit).await;
-        assert!(result.is_err(), "required + empty ON material must error");
-    }
-
-    /// OFF + intent, shot fails AND permission is revoked → the UI
-    /// still gets the permission-needed broadcast (restores the
-    /// pre-redesign pre-flight signal).
     #[tokio::test]
     async fn recording_off_shot_failure_without_permission_warns_ui() {
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let mut input = input(&reader, &ring);
-        input.needs_screen = true;
-        input.shot = || Err(anyhow::anyhow!("x"));
-        input.screen_permission = || false;
+        let mut i = input_with_frame(&ring);
+        i.shot = || Ok(None);
+        i.screen_permission = || false;
         let (events, emit) = recorder();
-        let result = resolve_screen(&input, None, &emit).await;
-        assert!(result.is_err());
-        assert!(events
-            .lock()
-            .iter()
-            .any(|(n, _)| n == "capture:permission-needed"));
+        assert!(resolve_screen(&i, &emit).await.is_err());
+        assert!(events.lock().iter().any(|(n, _)| n == "capture:permission-needed"));
     }
 
 #[tokio::test]
@@ -4512,9 +4304,8 @@ async fn retry_fresh_screenshot_replaces_old_shot_and_keeps_other_images() {
     // Even a missing obsolete shot cannot prevent replacing it.
     let old = db.attachments_for(mid).unwrap()[0].path.clone();
     std::fs::remove_file(old).unwrap();
-    let reader = screen_read::ScreenReader::new();
     let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-    let input = input_with_frame(&reader, &ring);
+    let input = input_with_frame(&ring);
     let chat = MockProvider::new(vec![Behavior::Tokens(vec!["answer".into()])]);
     let calls = chat.calls();
     send_chain(vec![candidate("openai", chat)], None, &db, &recorder().1, &input,
@@ -4539,9 +4330,8 @@ async fn retry_fresh_screenshot_replaces_old_shot_and_keeps_other_images() {
 async fn successful_send_schedules_memory_without_changing_ask_result() {
     let dir = tmp_dir();
     let db = Arc::new(Db::at(dir.join("marvis.db")).unwrap());
-    let reader = screen_read::ScreenReader::new();
     let ring = Mutex::new(RingBuffer::new(8, 1024));
-    let input = input(&reader, &ring);
+    let input = input(&ring);
     let (_events, emit) = recorder();
     let changed = Arc::new(AtomicBool::new(false));
     let memory_provider = MockProvider::new(vec![Behavior::Tokens(vec![
@@ -4596,9 +4386,8 @@ async fn successful_send_schedules_memory_without_changing_ask_result() {
 async fn failed_send_never_schedules_memory_extraction() {
     let dir = tmp_dir();
     let db = Arc::new(Db::at(dir.join("marvis.db")).unwrap());
-    let reader = screen_read::ScreenReader::new();
     let ring = Mutex::new(RingBuffer::new(8, 1024));
-    let input = input(&reader, &ring);
+    let input = input(&ring);
     let (_events, emit) = recorder();
     let changed = Arc::new(AtomicBool::new(false));
     let memory_provider = MockProvider::new(vec![Behavior::Tokens(vec![r#"{"facts":[]}"#.into()])]);
@@ -4655,9 +4444,8 @@ async fn failed_send_never_schedules_memory_extraction() {
 async fn memory_disabled_after_hook_creation_drops_the_extraction() {
     let dir = tmp_dir();
     let db = Arc::new(Db::at(dir.join("marvis.db")).unwrap());
-    let reader = screen_read::ScreenReader::new();
     let ring = Mutex::new(RingBuffer::new(8, 1024));
-    let input = input(&reader, &ring);
+    let input = input(&ring);
     let (_events, emit) = recorder();
     let changed = Arc::new(AtomicBool::new(false));
     let consent = Arc::new(AtomicBool::new(true));

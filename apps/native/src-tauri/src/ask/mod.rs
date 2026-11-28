@@ -4,15 +4,14 @@
 //! resolves the FAILOVER CHAIN (`providers.order` minus disabled/unusable
 //! — see `provider_candidates` in lib.rs), then [`resolve_screen`] picks
 //! the run's screen material by the truth table: recording ON → the
-//! reader's cached description (with `[vision]` — see `vision_candidate`
-//! in lib.rs) or the freshest [`RingBuffer`] frame; recording OFF with
+//! freshest [`RingBuffer`] frame for explicit AND ambient asks;
+//! recording OFF with
 //! screen intent (`with_screen` flag, `looks_like_screen_intent`, or the
-//! screen-only button) → a one-shot screenshot, described inline when a
-//! reader is configured else attached raw; OFF without intent →
+//! screen-only button) → a one-shot screenshot; OFF without intent →
 //! text-only. Each candidate then streams in turn: a failed provider
 //! logs and hands off to the next; only when every candidate fails does
-//! `ask:error` fire. A text description rides a `<screen_context>`
-//! block, so chat providers never need image support.
+//! `ask:error` fire. Screen material rides as image bytes — the
+//! answering model reads the frame directly.
 //! Both sides of the exchange land in the `ask` session's `messages`
 //! rows (the user row persists once, before the first attempt). The
 //! first answered send on a still-untitled session also names it — the
@@ -802,12 +801,10 @@ impl AskService {
         // screen NOW (Cmd+Enter, screen-only, intent keyword) — the
         // captured frame attaches as a user image; `needs_screen`
         // additionally counts ambient recording (a plain ask still
-        // gets the cached context, it just doesn't force a capture).
+        // gets the newest ring frame, it just doesn't force a capture).
         let screen_explicit =
             with_screen || screen_required || screen_read::looks_like_screen_intent(&text);
         let needs_screen = screen_explicit || deps.capture_running;
-        let read_interval_secs = deps.config.lock().recording.read_interval_secs;
-        let reader = Arc::clone(&deps.reader);
         let ring = Arc::clone(&deps.ring);
         let capture_running = deps.capture_running;
         // `None` when the id didn't resolve — a stale/deleted preset
@@ -830,12 +827,10 @@ impl AskService {
                 let _ = app.emit_to(BAR_LABEL, name, payload);
             };
             let screen_input = ScreenInput {
-                reader: &reader,
                 ring: &ring,
                 capture_running,
                 needs_screen,
                 explicit: screen_explicit,
-                read_interval_secs,
                 screen_permission: crate::permissions::screen_status,
                 shot: crate::capture::shot_fullscreen,
             };

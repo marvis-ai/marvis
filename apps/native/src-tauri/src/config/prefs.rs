@@ -601,17 +601,18 @@ fn is_false(v: &bool) -> bool {
 }
 
 /// The configurable bindings (Settings → Hotkeys rebinds each).
-/// `toggle_input` morphs the capsule ⇄ input pill; the rest map to the
-/// shared menu's actions — the screen-recording toggle, meeting Listen,
-/// the history card, and the position lock. Every other key is fixed
-/// inside the bar webview: `Cmd+,` opens settings while the bar is
-/// active, and at the input `Enter` sends / `Shift+Enter` adds a line /
-/// `Cmd+Enter` sends with the current screen frame.
+/// `bring_to_front` raises and focuses the bar without changing its
+/// shape; the rest map to the shared menu's actions — the
+/// screen-recording toggle, meeting Listen, the history card, and the
+/// position lock. Every other key is fixed inside the bar webview:
+/// `Cmd+,` opens settings while the bar is active, and at the input
+/// `Enter` sends / `Shift+Enter` adds a line / `Cmd+Enter` sends with
+/// the current screen frame.
 /// `CmdOrCtrl` resolves to Cmd on macOS and Ctrl elsewhere — plain
 /// `Cmd` would bind the Win key on Windows/Linux.
 pub fn default_hotkeys() -> BTreeMap<String, String> {
     BTreeMap::from([
-        ("toggle_input".into(), "CmdOrCtrl+Alt+Space".into()),
+        ("bring_to_front".into(), "CmdOrCtrl+Alt+Space".into()),
         ("toggle_capture".into(), "CmdOrCtrl+Alt+R".into()),
         ("start_listen".into(), "CmdOrCtrl+Alt+T".into()),
         ("show_history".into(), "CmdOrCtrl+Alt+H".into()),

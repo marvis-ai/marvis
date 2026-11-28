@@ -2,7 +2,7 @@
 //! (`config.hotkeys.*`) — Settings → Hotkeys rebinds them, and the
 //! bar's movement/snap is pointer-driven so there are no
 //! fixed-position shortcuts. The bound actions mirror the shared
-//! menu's items (`menus.rs`): `toggle_input` morphs the input pill,
+//! menu's items (`menus.rs`): `bring_to_front` surfaces the bar,
 //! `toggle_capture` the recorder, `start_listen` a meeting Listen,
 //! `show_history` the session list, `toggle_lock` the position lock.
 //! Every other key is fixed inside
@@ -25,10 +25,10 @@ use crate::config;
 /// the real `WindowPool`/emit call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
-    /// `toggle_input` — capsule ⇄ input pill (`Cmd+Alt+Space` by
-    /// default). The webview owns the morph; dispatch emits
-    /// `bar:toggle-input` to it.
-    ToggleInput,
+    /// `bring_to_front` — raise and focus the bar (`CmdOrCtrl+Alt+Space`
+    /// by default). Dispatch is Rust-side; the webview's shape is not
+    /// mutated.
+    BringToFront,
     /// `toggle_capture` — start/stop ambient screen recording
     /// (`Cmd+Alt+R` by default). Dispatched Rust-side to the shared
     /// capture start/stop boundary.
@@ -54,7 +54,7 @@ pub enum Action {
 /// kill the rest.
 fn action_for(name: &str) -> Option<Action> {
     match name {
-        "toggle_input" => Some(Action::ToggleInput),
+        "bring_to_front" => Some(Action::BringToFront),
         "toggle_capture" => Some(Action::ToggleCapture),
         "start_listen" => Some(Action::StartListen),
         "show_history" => Some(Action::ShowHistory),
@@ -67,7 +67,7 @@ fn action_for(name: &str) -> Option<Action> {
 ///
 /// `binding` is normally a config accelerator string like
 /// `"Cmd+Alt+Space"`; for convenience an action name
-/// (`"toggle_input"`) first resolves to its spec-default
+/// (`"bring_to_front"`) first resolves to its spec-default
 /// accelerator. Key tokens are normalized into the
 /// `global-hotkey` crate's accelerator grammar before parsing — the
 /// crate already accepts every spec spelling verbatim (`/`, `[`, `]`,
@@ -354,10 +354,10 @@ mod tests {
     const CMD_OR_CTRL_MOD: Modifiers = Modifiers::CONTROL;
 
     #[test]
-    fn accelerator_for_toggle_input_parses_cmd_or_ctrl_alt_space() {
+    fn accelerator_for_bring_to_front_parses_cmd_or_ctrl_alt_space() {
         // Spec default `CmdOrCtrl+Alt+Space` must parse — `Space` is a
         // named key in the grammar.
-        let s = accelerator_for("toggle_input").expect("CmdOrCtrl+Alt+Space should parse");
+        let s = accelerator_for("bring_to_front").expect("CmdOrCtrl+Alt+Space should parse");
         assert_eq!(s.mods, CMD_OR_CTRL_MOD | Modifiers::ALT);
         assert_eq!(s.key, Code::Space);
         assert_eq!(s, "CmdOrCtrl+Alt+Space".parse::<Shortcut>().unwrap());
@@ -399,13 +399,14 @@ mod tests {
 
     #[test]
     fn action_for_maps_config_names() {
-        assert_eq!(action_for("toggle_input"), Some(Action::ToggleInput));
+        assert_eq!(action_for("bring_to_front"), Some(Action::BringToFront));
         assert_eq!(action_for("toggle_capture"), Some(Action::ToggleCapture));
         assert_eq!(action_for("start_listen"), Some(Action::StartListen));
         assert_eq!(action_for("show_history"), Some(Action::ShowHistory));
         assert_eq!(action_for("toggle_lock"), Some(Action::ToggleLock));
         // The retired actions (now fixed in-webview keys) and other
         // stale names no longer bind.
+        assert_eq!(action_for("toggle_input"), None);
         assert_eq!(action_for("toggle_visibility"), None);
         assert_eq!(action_for("next_step"), None);
         assert_eq!(action_for("screen_only"), None);
@@ -418,12 +419,16 @@ mod tests {
 
     #[test]
     fn bindings_returns_the_default_set() {
-        // BTreeMap iterates alphabetically: show_history, start_listen,
-        // toggle_capture, toggle_input, toggle_lock.
+        // BTreeMap iterates alphabetically: bring_to_front, show_history,
+        // start_listen, toggle_capture, toggle_lock.
         let got = bindings(&config::default_hotkeys());
         assert_eq!(
             got,
             vec![
+                (
+                    accelerator_for("CmdOrCtrl+Alt+Space").unwrap(),
+                    Action::BringToFront
+                ),
                 (
                     accelerator_for("CmdOrCtrl+Alt+H").unwrap(),
                     Action::ShowHistory
@@ -435,10 +440,6 @@ mod tests {
                 (
                     accelerator_for("CmdOrCtrl+Alt+R").unwrap(),
                     Action::ToggleCapture
-                ),
-                (
-                    accelerator_for("CmdOrCtrl+Alt+Space").unwrap(),
-                    Action::ToggleInput
                 ),
                 (
                     accelerator_for("CmdOrCtrl+Shift+L").unwrap(),
@@ -460,19 +461,19 @@ mod tests {
 
     #[test]
     fn plan_swap_rebound_shortcut_is_drop_plus_add() {
-        // Rebinding `toggle_input` to a new chord: the old
+        // Rebinding `bring_to_front` to a new chord: the old
         // (shortcut, action) pair drops and the new one registers —
         // re-registering over a live combo would hit the OS duplicate
         // error.
         let mut binds = config::default_hotkeys();
         let prev = bindings(&binds);
-        binds.insert("toggle_input".to_string(), "Ctrl+Alt+J".to_string());
+        binds.insert("bring_to_front".to_string(), "Ctrl+Alt+J".to_string());
         let new = bindings(&binds);
         let (keep, drop, add) = plan_swap(&prev, &new);
         let old = accelerator_for("CmdOrCtrl+Alt+Space").unwrap();
         let rebound = accelerator_for("Ctrl+Alt+J").unwrap();
-        assert_eq!(add, vec![(rebound, Action::ToggleInput)]);
-        assert_eq!(drop, vec![(old, Action::ToggleInput)]);
+        assert_eq!(add, vec![(rebound, Action::BringToFront)]);
+        assert_eq!(drop, vec![(old, Action::BringToFront)]);
         // The untouched four stay registered — no churn on their chords.
         assert_eq!(keep.len(), prev.len() - 1);
         assert!(keep.iter().all(|(a, _)| *a != old));

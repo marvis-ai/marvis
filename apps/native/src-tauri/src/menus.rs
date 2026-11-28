@@ -62,9 +62,11 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         let cfg = state.config.lock();
         (cfg.hotkeys.clone(), cfg.window.bar_locked)
     };
-    // The item's displayed accelerator is the configured binding — a
-    // rebind rewrites the label on the next build. It is display-only:
-    // the real chords are the global-shortcut registrations.
+    // Action items besides Start Conversation display their configured
+    // binding — a rebind rewrites the label on the next build. These are
+    // display-only: the real chords are the global-shortcut registrations.
+    // Start Conversation deliberately carries no accelerator now that it
+    // is menu-only.
     let accel = |action: &str| hotkeys.get(action).cloned();
     let capture_running = state
         .capture
@@ -74,13 +76,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     let listen_live = state.listen.status().is_listening();
     let edge = state.pool.lock().live_bar_edge();
 
-    let ask = MenuItem::with_id(
-        app,
-        MENU_ASK,
-        "Start Conversation",
-        true,
-        accel("toggle_input"),
-    )?;
+    let ask = MenuItem::with_id(app, MENU_ASK, "Start Conversation", true, None::<&str>)?;
     let capture = MenuItem::with_id(
         app,
         MENU_CAPTURE,

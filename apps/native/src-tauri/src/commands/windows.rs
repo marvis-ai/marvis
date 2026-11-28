@@ -19,15 +19,21 @@ pub(crate) fn window_set_chat_open(app: AppHandle, open: bool) {
         .set_chat_open(&app, open);
 }
 
-/// Focus the bar window — the `bar:toggle-input` show path needs it so
-/// a global-hotkey reveal lands the user's typing in the field.
+/// Bring the bar window to the front and focus it. Hidden windows are
+/// left hidden; callers use this both for the global bring-to-front
+/// hotkey and for explicit menu-driven conversation reveals.
 #[tauri::command]
 pub(crate) fn window_focus_bar(app: AppHandle) {
     let state = app.state::<AppState>();
     // Clone the handle out so the pool guard drops before `set_focus`.
     let bar = state.pool.lock().bar().cloned();
     if let Some(bar) = bar {
-        let _ = bar.set_focus();
+        // The summon hotkey must never expose an intentionally hidden bar
+        // (onboarding). Make the visibility gate explicit rather than
+        // relying on platform-specific focus behavior for hidden windows.
+        if bar.is_visible().unwrap_or(false) {
+            let _ = bar.set_focus();
+        }
     }
 }
 

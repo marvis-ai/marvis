@@ -173,7 +173,7 @@ fn load_returns_defaults_when_file_missing() {
             .collect::<Vec<_>>()
     );
     assert!(cfg.providers.disabled.is_empty());
-    assert_eq!(cfg.hotkeys["toggle_input"], "CmdOrCtrl+Alt+Space");
+    assert_eq!(cfg.hotkeys["bring_to_front"], "CmdOrCtrl+Alt+Space");
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
@@ -370,7 +370,7 @@ fn partial_toml_fills_defaults_for_missing_keys() {
     assert_eq!(cfg.models.llm_model, "gpt-4o");
     assert_eq!(cfg.providers.models["anthropic"], "gpt-4o");
     assert_eq!(cfg.models.stt_provider, "deepgram");
-    assert_eq!(cfg.hotkeys["toggle_input"], "CmdOrCtrl+Alt+Space");
+    assert_eq!(cfg.hotkeys["bring_to_front"], "CmdOrCtrl+Alt+Space");
     assert!(cfg.window.bar_x.is_none());
 
     // Spec example writes integer positions (`bar_x = 812`) into f64 fields.
@@ -384,18 +384,19 @@ fn partial_toml_fills_defaults_for_missing_keys() {
 #[test]
 fn partial_hotkeys_merge_with_defaults_and_drop_stale() {
     // A user override on the one rebindable action lands; names
-    // this build doesn't know — including the retired
+    // this build doesn't know — including retired `toggle_input`,
     // `toggle_visibility`/`next_step`/`screen_only`/`show_settings`
-    // set — are dropped rather than kept forever.
+    // keys — are dropped rather than kept forever.
     let tmp = tempfile_dir();
     let path = tmp.join("config.toml");
     std::fs::write(
             &path,
-            "[hotkeys]\ntoggle_input = \"Ctrl+Alt+J\"\ntoggle_visibility = \"Cmd+/\"\nnext_step = \"Cmd+Enter\"\n",
+            "[hotkeys]\nbring_to_front = \"Ctrl+Alt+J\"\ntoggle_input = \"CmdOrCtrl+Alt+Space\"\ntoggle_visibility = \"Cmd+/\"\nnext_step = \"Cmd+Enter\"\n",
         )
         .unwrap();
     let cfg = Config::load_from(&path).unwrap();
-    assert_eq!(cfg.hotkeys["toggle_input"], "Ctrl+Alt+J");
+    assert_eq!(cfg.hotkeys["bring_to_front"], "Ctrl+Alt+J");
+    assert!(!cfg.hotkeys.contains_key("toggle_input"));
     assert!(!cfg.hotkeys.contains_key("toggle_visibility"));
     assert!(!cfg.hotkeys.contains_key("next_step"));
     // The user override lands alongside the defaults it didn't set.
@@ -407,7 +408,7 @@ fn partial_hotkeys_merge_with_defaults_and_drop_stale() {
 fn default_hotkeys_matches_spec_table() {
     let hk = default_hotkeys();
     assert_eq!(hk.len(), 5);
-    assert_eq!(hk["toggle_input"], "CmdOrCtrl+Alt+Space");
+    assert_eq!(hk["bring_to_front"], "CmdOrCtrl+Alt+Space");
     assert_eq!(hk["toggle_capture"], "CmdOrCtrl+Alt+R");
     assert_eq!(hk["start_listen"], "CmdOrCtrl+Alt+T");
     assert_eq!(hk["show_history"], "CmdOrCtrl+Alt+H");

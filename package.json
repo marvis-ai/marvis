@@ -12,7 +12,7 @@
   "scripts": {
     "build": "turbo run build",
     "dev:web": "turbo run dev --filter=@marvis/web",
-    "build:dev": "turbo run build:dev --filter=@marvis/native",
+    "dev:native": "turbo run build:dev --filter=@marvis/native",
     "lint": "turbo run lint",
     "check-types": "turbo run check-types",
     "test": "turbo run test",

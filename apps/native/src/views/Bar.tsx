@@ -403,15 +403,6 @@ const Bar = () => {
       .catch(() => {});
   });
 
-  // Configurable bar-local chords. This listener exists only in the bar
-  // webview, so the scope is exactly "while the bar itself is focused";
-  // capture and lock reuse the narrow Rust boundaries the menu actions use.
-  useInAppHotkeys(cfg?.hotkeys, {
-    toggle_capture: () => void captureToggle().catch(() => {}),
-    show_history: showHistoryCard,
-    toggle_lock: () => void windowToggleLock().catch(() => {}),
-  });
-
   // Every card open starts unpinned with no viewed session.
   useEffect(() => {
     if (!cardOpen) {
@@ -508,6 +499,17 @@ const Bar = () => {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [gate, open, cardOpen]);
+
+  // Configurable bar-local chords. This listener exists only in the bar
+  // webview, so the scope is exactly "while the bar itself is focused";
+  // capture and lock reuse the narrow Rust boundaries the menu actions use.
+  // It registers after the fixed-key effect above so Cmd/Ctrl+, keeps
+  // priority through `defaultPrevented` if a user duplicates that chord.
+  useInAppHotkeys(cfg?.hotkeys, {
+    toggle_capture: () => void captureToggle().catch(() => {}),
+    show_history: showHistoryCard,
+    toggle_lock: () => void windowToggleLock().catch(() => {}),
+  });
 
   const collapse = () => {
     setOpen(false);

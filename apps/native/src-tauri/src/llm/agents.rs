@@ -624,7 +624,16 @@ impl AgentProvider {
                 }
             }
             "gemini" => {
-                args.extend(["-p".into(), "--output-format".into(), "stream-json".into()]);
+                // `-p` requires a value; an empty one still enters
+                // headless mode and stdin is appended as the prompt.
+                // Verified against gemini 0.71.1 — bare `-p` dies in
+                // argv parsing before the transport can start.
+                args.extend([
+                    "-p".into(),
+                    "".into(),
+                    "--output-format".into(),
+                    "stream-json".into(),
+                ]);
                 if let Some(dir) = images.files.first().and_then(|f| f.parent()) {
                     args.extend(["--include-directories".into(), dir.to_string_lossy().into_owned()]);
                 }
@@ -2026,11 +2035,13 @@ You are Marvis, a live-meeting copilot developed by Marvis. You help the user un
         let args = gemini.argv(None, "", &images);
         let pos = args.iter().position(|a| a == "--include-directories").expect("include-directories missing");
         assert_eq!(args[pos + 1], "/tmp/marvis-agent-images-x");
+        assert!(args.windows(2).any(|w| w == ["-p", ""]));
 
         // No images → no transport args at all.
         let none = ImageArgs::default();
         assert!(!codex.argv(None, "", &none).iter().any(|a| a == "--image"));
         assert!(!pi.argv(None, "", &none).iter().any(|a| a.starts_with('@')));
+        assert!(!gemini.argv(None, "", &none).iter().any(|a| a == "--include-directories"));
     }
 
     #[test]

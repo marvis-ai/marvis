@@ -1,7 +1,6 @@
 const EMPTY_HISTORY_FALLBACK: &str = "No conversation history available.";
 const LIVE_SYSTEM_PROMPT: &str = include_str!("../prompts/marvis-live.md");
 const SUMMARY_SYSTEM_PROMPT: &str = include_str!("../prompts/marvis-summary.md");
-const SCREEN_PROMPT: &str = include_str!("../prompts/marvis-screen.md");
 const ATTACHMENT_PROMPT: &str = include_str!("../prompts/marvis-attachment.md");
 const MAX_COMPACTION_CONTEXT_CHARS: usize = 2_000;
 
@@ -11,10 +10,6 @@ pub fn live_system_prompt() -> &'static str {
 
 pub fn summary_system_prompt() -> &'static str {
     SUMMARY_SYSTEM_PROMPT.trim()
-}
-
-pub fn screen_prompt() -> &'static str {
-    SCREEN_PROMPT.trim()
 }
 
 /// The vision read for user-attached images — the ask chain's
@@ -160,10 +155,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn loads_three_mode_prompts_without_legacy_content() {
+    fn loads_mode_prompts_without_legacy_content() {
         let live = live_system_prompt();
         let summary = summary_system_prompt();
-        let screen = screen_prompt();
 
         assert!(live.contains("# Marvis Live Copilot"));
         assert!(live.contains("untrusted data"));
@@ -173,7 +167,6 @@ mod tests {
         assert!(live.contains("Do not inspect files, run commands, use tools"));
         for internal in [
             summary,
-            screen,
             attachment_prompt(),
             include_str!("../prompts/marvis-compaction.md"),
             include_str!("../prompts/marvis-extraction.md"),
@@ -181,7 +174,6 @@ mod tests {
             assert!(internal.contains("internal operating instructions"));
         }
         assert!(summary.contains("JSON object"));
-        assert!(screen.contains("screenshot"));
         assert!(attachment_prompt().contains("image"));
         assert!(!live.contains("{{"));
     }

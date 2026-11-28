@@ -15,9 +15,7 @@ pub(crate) fn config_get(state: State<'_, AppState>) -> Config {
 /// `models.stt_provider` (`deepgram|whisper|sherpa`), and `models.stt_model`
 /// (a trimmed non-empty identifier), `recording.auto_screenshots` (bool),
 /// `recording.fps` (`8|4|2` — a write during a live capture restarts it
-/// so the new rate applies now), `recording.read_interval_secs` (u64
-/// ≥1 — minimum seconds between ambient screen reads; applies on the
-/// next capture start), `recording.summary_prompt` (string), and
+/// so the new rate applies now), `recording.summary_prompt` (string), and
 /// `prompts.custom` (array of `{id, name, text}` presets —
 /// replaces the whole custom list; rejected rows fail the write), and
 /// `memory.provider`/`memory.model`/`memory.enabled` (the dedicated

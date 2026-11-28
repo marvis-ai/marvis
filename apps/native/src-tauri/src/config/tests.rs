@@ -508,26 +508,6 @@ fn recording_keys_apply_and_validate() {
 }
 
 #[test]
-fn recording_read_interval_defaults_and_sets() {
-    let prefs = RecordingPrefs::default();
-    assert_eq!(prefs.read_interval_secs, 3);
-    let mut cfg = Config::default();
-    assert!(apply_recording_config(
-        &mut cfg.recording,
-        "recording.read_interval_secs",
-        &serde_json::json!(5)
-    )
-    .unwrap());
-    assert_eq!(cfg.recording.read_interval_secs, 5);
-    assert!(apply_recording_config(
-        &mut cfg.recording,
-        "recording.read_interval_secs",
-        &serde_json::json!(0)
-    )
-    .is_err());
-}
-
-#[test]
 fn normalize_clamps_language_and_fps() {
     let mut cfg = Config::default();
     cfg.app.main_language = "klingon".into();

@@ -70,8 +70,8 @@
 //!
 //! Wiring note for Task 14: `send`/`send_screen_only`/`close` take a
 //! [`Deps`] bundle of `AppState` fields so this module never names the
-//! not-yet-existing `AppState` type. `deps.db`/`deps.ring`/`deps.reader`/
-//! `deps.lifecycle` must be [`Arc`]s — the stream and owned provider lease run
+//! not-yet-existing `AppState` type. `deps.db`/`deps.ring`/`deps.lifecycle`
+//! must be [`Arc`]s — the stream and owned provider lease run
 //! on a spawned task that outlives the command call — and `AppState.ask` must
 //! be an `Arc<AskService>` (all
 //! fields are interior-mutable; the spawned task keeps a share). After
@@ -193,8 +193,8 @@ impl AskState {
 }
 
 /// The `AppState` fields the ask pipeline needs, bundled so this module
-/// compiles before `AppState` exists. `db`/`ring`/`reader`/`memory`/
-/// `config` are owned `Arc`s (the spawned stream task outlives the
+/// compiles before `AppState` exists. `db`/`ring`/`memory`/`config`
+/// are owned `Arc`s (the spawned stream task outlives the
 /// call — `config`'s share is how the scheduled extraction re-reads
 /// `[memory].enabled`); the rest are locked only during synchronous
 /// pre-flight, so plain `&Mutex` borrows suffice.
@@ -204,9 +204,6 @@ pub struct Deps<'a> {
     /// supplies the AppState-owned registry.
     pub lifecycle: Arc<SessionLifecycle>,
     pub ring: Arc<Mutex<RingBuffer>>,
-    /// The ambient screen reader — `resolve_screen` serves its cached
-    /// context while recording runs.
-    pub reader: Arc<screen_read::ScreenReader>,
     /// `state.capture` is live — ring frames are fresh.
     pub capture_running: bool,
     /// The consent-gated extraction service — Arc'd because the

@@ -74,7 +74,6 @@ mod voiceprint;
 mod windows;
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -204,7 +203,6 @@ pub fn run() {
                 lifecycle: SessionLifecycle::new(),
                 ring: Arc::new(Mutex::new(RingBuffer::new(RING_MAX_FRAMES, RING_MAX_BYTES))),
                 capture: Mutex::new(None),
-                screen_reader: Arc::new(screen_read::ScreenReader::new()),
                 capture_target: Mutex::new(None),
                 capture_restart: Mutex::new(None),
                 ask: Arc::new(AskService::new()),

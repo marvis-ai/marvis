@@ -214,6 +214,7 @@ impl ChatMessage {
     }
 
     /// User message pairing a caption with one JPEG frame.
+    #[cfg(test)]
     pub fn user_with_image(text: impl Into<String>, jpeg_bytes: Vec<u8>) -> Self {
         Self::user_with_images(text, vec![jpeg_bytes])
     }

@@ -882,8 +882,7 @@ export const configGet = () => invoke<Config>('config_get');
  * clears), `vision.provider` (`''` or a vision-capable provider id),
  * `vision.models.<id>` (string; `''` removes),
  * `recording.auto_screenshots` (bool), `recording.fps` (`8|4|2`),
- * `recording.read_interval_secs` (number ≥1 — applies on next
- * capture start), `recording.summary_prompt` (string),
+ * `recording.summary_prompt` (string),
  * `prompts.custom` (array of `{id, name, text}` presets —
  * replaces the whole list). Provider
  * order/switches/models go through `providersReorder`/

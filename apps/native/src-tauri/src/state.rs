@@ -51,10 +51,6 @@ pub struct AppState {
     pub(crate) lifecycle: Arc<SessionLifecycle>,
     pub(crate) ring: Arc<Mutex<RingBuffer>>,
     pub(crate) capture: Mutex<Option<PlatformCapture>>,
-    /// The settled-screen describer — fed by the capture callback and
-    /// started/stopped alongside capture, so the ambient `[vision]`
-    /// read only runs while frames actually flow.
-    pub(crate) screen_reader: Arc<screen_read::ScreenReader>,
     /// The picker-selected scope reported by `capture:state` (`None` on
     /// the auto primary-display path). Written under the `capture`
     /// lock — it nests inside it, never the reverse.
@@ -117,7 +113,7 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// The ask pipeline's borrow bundle: `db`/`ring`/`reader`/`memory`/
+    /// The ask pipeline's borrow bundle: `db`/`ring`/`memory`/
     /// `lifecycle`/`config` clone their `Arc`s (the spawned stream outlives the
     /// call), the rest are short-lived `&Mutex` borrows used only in
     /// pre-flight. `capture_running` snapshots the capture slot so
@@ -127,7 +123,6 @@ impl AppState {
             db: Arc::clone(&self.db),
             lifecycle: Arc::clone(&self.lifecycle),
             ring: Arc::clone(&self.ring),
-            reader: Arc::clone(&self.screen_reader),
             memory: Arc::clone(&self.memory),
             compact: Arc::clone(&self.compact),
             config: Arc::clone(&self.config),
@@ -186,7 +181,6 @@ impl AppState {
             lifecycle: SessionLifecycle::new(),
             ring: Arc::new(Mutex::new(RingBuffer::new(RING_MAX_FRAMES, RING_MAX_BYTES))),
             capture: Mutex::new(None),
-            screen_reader: Arc::new(screen_read::ScreenReader::new()),
             capture_target: Mutex::new(None),
             capture_restart: Mutex::new(None),
             ask: Arc::new(AskService::new()),

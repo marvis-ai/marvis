@@ -145,16 +145,6 @@ pub(crate) fn apply_recording_config(
             recording.fps = fps as u32;
             Ok(true)
         }
-        "recording.read_interval_secs" => {
-            let secs = value
-                .as_u64()
-                .ok_or("recording.read_interval_secs must be a number")?;
-            if secs < 1 {
-                return Err("recording.read_interval_secs must be >= 1".into());
-            }
-            recording.read_interval_secs = secs;
-            Ok(true)
-        }
         "recording.summary_prompt" => {
             recording.summary_prompt = value
                 .as_str()
@@ -188,9 +178,6 @@ pub struct RecordingPrefs {
     pub auto_screenshots: bool,
     /// Screen frame-rate cap: 8 | 4 | 2 fps.
     pub fps: u32,
-    /// Minimum seconds between background screen reads (settle gate is
-    /// fixed at ~1s); min 1.
-    pub read_interval_secs: u64,
     /// The summary focus instruction appended to the summary system
     /// prompt (template text or custom); `""` reads as Meeting.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -202,7 +189,6 @@ impl Default for RecordingPrefs {
         Self {
             auto_screenshots: true,
             fps: 4,
-            read_interval_secs: 3,
             summary_prompt: String::new(),
         }
     }
@@ -221,14 +207,15 @@ pub struct CompatPrefs {
     pub base_url: String,
 }
 
-/// The dedicated screen reader (`[vision]`): when `provider` names one
-/// of the vision-capable providers (`ProviderKind::is_vision`), an ask
-/// that has a frame sends it to this model FIRST — the reply is a text
-/// description the failover chain then answers over, so chat providers
-/// never need image support. Keys and `compat.base_url` are shared with
-/// the matching provider row; `providers.order`/`disabled` don't apply
-/// here — this pick is independent of the chain. `""` = off: the frame
-/// attaches to the answering provider as before.
+/// The fallback image describer (`[vision]`): when `provider` names one
+/// of the vision-capable providers (`ProviderKind::is_vision`) and an
+/// answering provider rejects image input, the run's images go to this
+/// model ONCE — the reply is a text description the chat candidate's
+/// text-only retry answers over. It never pre-reads the screen. Keys
+/// and `compat.base_url` are shared with the matching provider row;
+/// `providers.order`/`disabled` don't apply here — this pick is
+/// independent of the chain. `""` = off: a multimodal rejection fails
+/// over to the next candidate instead.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VisionPrefs {

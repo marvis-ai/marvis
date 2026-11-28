@@ -1856,8 +1856,21 @@ You are Marvis, a live-meeting copilot developed by Marvis. You help the user un
         assert!(prompt.contains("[image 1]"), "marker missing: {prompt}");
         assert!(prompt.contains("<image_files>"), "manifest missing: {prompt}");
         assert!(prompt.contains("- image 1: @/"), "manifest path missing: {prompt}");
-        // Temp dir reaped after the run.
-        let leaked: Vec<_> = image_dirs().into_iter().filter(|n| !before.contains(n)).collect();
+        // Temp dir reaped after the run — settle-polled: a foreign
+        // in-flight dir at the check instant is reaped within ms, while
+        // a real leak of ours would persist (same idiom as
+        // `temp_prompt_file_reaped_when_agent_errors`).
+        let mut leaked = Vec::new();
+        for _ in 0..100 {
+            leaked = image_dirs()
+                .into_iter()
+                .filter(|n| !before.contains(n))
+                .collect();
+            if leaked.is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
         assert!(leaked.is_empty(), "image temp dir left behind: {leaked:?}");
         std::fs::remove_dir_all(&dir).unwrap();
     }

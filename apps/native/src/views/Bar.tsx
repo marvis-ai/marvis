@@ -58,6 +58,7 @@ import {
   barContextMenu,
   capturePickBegin,
   captureStop,
+  captureToggle,
   configGet,
   listenStart,
   listenStatus,
@@ -71,6 +72,7 @@ import {
   windowSetBarExpanded,
   windowSetChatOpen,
   windowShowSettings,
+  windowToggleLock,
   type Config,
   type ModelSelection,
   type Preset,
@@ -93,6 +95,7 @@ import { useBarActivity } from '@/hooks/useBarActivity';
 import { useCardGeometry } from '@/hooks/useCardGeometry';
 import { useDictation } from '@/hooks/useDictation';
 import { useGate } from '@/hooks/useGate';
+import { useInAppHotkeys } from '@/hooks/useInAppHotkeys';
 import { usePresets } from '@/hooks/usePresets';
 import { AskAttachments } from '@/components/bar/AskAttachments';
 import { AskInput } from '@/components/bar/AskInput';
@@ -357,15 +360,16 @@ const Bar = () => {
     startListenSession();
   });
 
-  // The `show_history` hotkey and the shared menu's History item —
-  // the same surface as the capsule's History button.
-  useTauriEvent(EV_BAR_SHOW_HISTORY, () => {
+  // The bar-local `show_history` hotkey and the shared menu's History
+  // item — the same surface as the capsule's History button.
+  const showHistoryCard = () => {
     if (gate !== 'main') {
       return;
     }
     setPinned('history');
     void windowSetChatOpen(true).catch(() => {});
-  });
+  };
+  useTauriEvent(EV_BAR_SHOW_HISTORY, showHistoryCard);
 
   // `window.bar_locked` — the persisted position lock. The Lock menu
   // item and the `toggle_lock` hotkey write it through
@@ -397,6 +401,15 @@ const Bar = () => {
     void modelGetSelected()
       .then(setSel)
       .catch(() => {});
+  });
+
+  // Configurable bar-local chords. This listener exists only in the bar
+  // webview, so the scope is exactly "while the bar itself is focused";
+  // capture and lock reuse the narrow Rust boundaries the menu actions use.
+  useInAppHotkeys(cfg?.hotkeys, {
+    toggle_capture: () => void captureToggle().catch(() => {}),
+    show_history: showHistoryCard,
+    toggle_lock: () => void windowToggleLock().catch(() => {}),
   });
 
   // Every card open starts unpinned with no viewed session.

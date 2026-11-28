@@ -222,7 +222,7 @@ fn serialize_conversation(msgs: &[ChatMessage]) -> String {
 /// Every `ImageJpeg` in conversation order — system messages excluded,
 /// the identical traversal `serialize_conversation` numbers its
 /// `[image N]` markers by, so index `i` here IS marker `N = i + 1`.
-#[allow(dead_code)] // reserved for image delivery — ordering is test-pinned meanwhile
+#[allow(dead_code)]
 fn extract_images(msgs: &[ChatMessage]) -> Vec<Vec<u8>> {
     msgs.iter()
         .filter(|m| m.role != Role::System)

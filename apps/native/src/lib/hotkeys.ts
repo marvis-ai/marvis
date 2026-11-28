@@ -18,6 +18,9 @@ export const IN_APP_HOTKEY_ORDER: InAppHotkeyId[] = [
 /** The modifier/key fields accelerator matching needs from KeyboardEvent. */
 export interface HotkeyEvent {
   key: string;
+  /** Physical key (`KeyR`, `Digit1`, `Slash`…) — modifiers-independent,
+   *  unlike macOS Option-transformed `key` values such as `®`. */
+  code?: string;
   metaKey: boolean;
   ctrlKey: boolean;
   altKey: boolean;
@@ -124,7 +127,11 @@ export const acceleratorMatches = (
 ): boolean => {
   if (!accelerator) return false;
   const parsed = parseAccelerator(accelerator);
-  const eventKey = normalizeKey(event.key);
+  // Prefer the physical code: the Rust accelerator grammar is code-shaped
+  // (`KeyR`), and on macOS Option can transform `event.key` into a
+  // composition character even while Command/Ctrl is held.
+  const eventKey =
+    (event.code ? normalizeKey(event.code) : null) ?? normalizeKey(event.key);
   if (!parsed || eventKey === null) return false;
   const wantMeta = parsed.cmd || (isMac && parsed.cmdOrCtrl);
   const wantCtrl = parsed.ctrl || (!isMac && parsed.cmdOrCtrl);

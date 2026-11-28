@@ -128,9 +128,9 @@ export const EV_BAR_TOGGLE_INPUT = 'bar:toggle-input';
  * shared menu's Start Listening item. The webview starts a Listen
  * session (a no-op while one is live). */
 export const EV_BAR_START_LISTEN = 'bar:start-listen';
-/** Emitted to the `bar` window only — the `show_history` hotkey and the
- * shared menu's History item. The webview pins the history section and
- * opens the card. */
+/** Emitted to the `bar` window only — the shared menu's History item.
+ * The bar-local `show_history` hotkey opens the same surface directly.
+ * The webview pins the history section and opens the card. */
 export const EV_BAR_SHOW_HISTORY = 'bar:show-history';
 /** Emitted to the `bar` window only — a preset palette pick
  * (lib.rs `presets_palette_select`); payload is the full `Preset`. */

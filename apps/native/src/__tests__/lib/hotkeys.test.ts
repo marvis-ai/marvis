@@ -39,6 +39,16 @@ test('modifier matching is exact', () => {
   expect(acceleratorMatches(key('r', { ...base, ctrlKey: true }), chord, true)).toBe(false);
 });
 
+test('physical code survives macOS option-transformed key characters', () => {
+  expect(
+    acceleratorMatches(
+      key('®', { code: 'KeyR', metaKey: true, altKey: true }),
+      'CmdOrCtrl+Alt+R',
+      true,
+    ),
+  ).toBe(true);
+});
+
 test('letters match case-insensitively and shift is explicit', () => {
   const chord = 'CmdOrCtrl+Shift+L';
   expect(

@@ -383,9 +383,17 @@ export const ProviderCard = ({
           .catch((e) => logJs(`[model-pick] set FAILED ${String(e)}`));
         setOpenPicker(null);
       }}
-      onEffort={(v) => {
-        void providerSetEffort(def.id, v).then(data.setConfig);
-        setOpenPicker(null);
+      onEffort={(v, close) => {
+        // Every emission commits; only deliberate gestures close. The
+        // opencode free-text input blurs on this very trigger's
+        // mousedown — closing on that blur meant the trailing click
+        // reopened the popover and it could never be closed.
+        void providerSetEffort(def.id, v)
+          .then(data.setConfig)
+          .catch((e) => logJs(`[effort-pick] set FAILED ${String(e)}`));
+        if (close) {
+          setOpenPicker(null);
+        }
       }}
       onOpenSettings={() => void windowShowSettings('providers.agents')}
       onClose={() => setOpenPicker(null)}

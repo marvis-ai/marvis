@@ -48,7 +48,11 @@ mock.module('@tauri-apps/api/core', () => ({
 const { ModelPopover } = await import('@/components/ModelPopover');
 
 const modelCalls: string[] = [];
-const effortCalls: string[] = [];
+// [value, close] tuples — the gesture contract: deliberate picks (a
+// listbox click, Enter) ask the card to close the popover; a blur
+// commit reports close=false because the webview blurs a focused input
+// on ANY outside mousedown (including the trigger's own press).
+const effortCalls: [string, boolean][] = [];
 const closeCalls: boolean[] = [];
 
 const render = (
@@ -66,7 +70,7 @@ const render = (
         surface={surface}
         placement='down'
         onModel={(v) => modelCalls.push(v)}
-        onEffort={(v) => effortCalls.push(v)}
+        onEffort={(v, close) => effortCalls.push([v, close])}
         onOpenSettings={() => {}}
         onClose={() => closeCalls.push(true)}
       />,
@@ -148,6 +152,63 @@ test('opencode renders effort as a free-text variant field', async () => {
   ) as HTMLInputElement;
   expect(input.disabled).toBe(false);
   expect(input.value).toBe('fast');
+});
+
+test('a fixed-option effort pick reports close=true', async () => {
+  // A deliberate listbox pick is a closing gesture — the popover has
+  // nothing left to do once the value lands.
+  await render('claude-code', 'effort', 'sonnet', 'high');
+  const box = document.querySelector(
+    '[role="listbox"][aria-label="Claude Code effort"]',
+  )!;
+  const low = [...box.querySelectorAll('[role="option"]')].find(
+    (o) => o.textContent === 'low',
+  )!;
+  await act(async () =>
+    low.dispatchEvent(
+      new win.MouseEvent('click', { bubbles: true }) as unknown as Event,
+    ),
+  );
+  expect(effortCalls).toEqual([['low', true]]);
+});
+
+test('the free-text effort input reports close=false on blur, close=true on Enter', async () => {
+  // WKWebView blurs a focused input on ANY button mousedown — including
+  // the effort trigger's own press. If the blur commit asked the card
+  // to close, the trailing click would reopen the popover and the
+  // trigger could never close it. Enter stays a deliberate commit.
+  await render('opencode', 'effort', 'openai/gpt-5.2', '');
+  const input = document.querySelector(
+    'input[aria-label="OpenCode effort"]',
+  ) as HTMLInputElement;
+  const setValue = Object.getOwnPropertyDescriptor(
+    Object.getPrototypeOf(input),
+    'value',
+  )!.set!;
+  setValue.call(input, 'fast');
+  await act(async () =>
+    input.dispatchEvent(
+      new win.Event('input', { bubbles: true }) as unknown as Event,
+    ),
+  );
+  await act(async () =>
+    input.dispatchEvent(
+      new win.Event('focusout', { bubbles: true }) as unknown as Event,
+    ),
+  );
+  expect(effortCalls).toEqual([['fast', false]]);
+  await act(async () =>
+    input.dispatchEvent(
+      new win.KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+      }) as unknown as Event,
+    ),
+  );
+  expect(effortCalls).toEqual([
+    ['fast', false],
+    ['fast', true],
+  ]);
 });
 
 test('the model listbox commits through onModel', async () => {

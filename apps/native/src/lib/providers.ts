@@ -99,7 +99,7 @@ export const PROVIDERS: ProviderDef[] = [
     keyOptional: true,
     cli: true,
     effortFree: true,
-    badges: ['open-source', 'live models'],
+    badges: ['open-source', 'effort', 'live models'],
     liveModels: true,
   },
   {
@@ -128,7 +128,9 @@ export const PROVIDERS: ProviderDef[] = [
     keyOptional: true,
     cli: true,
     effortOptions: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
-    badges: ['Inflection', 'effort'],
+    // `@earendil-works/pi-coding-agent` — Earendil Works' open-source
+    // coding agent, not Inflection's Pi assistant.
+    badges: ['open-source', 'effort'],
   },
 ];
 

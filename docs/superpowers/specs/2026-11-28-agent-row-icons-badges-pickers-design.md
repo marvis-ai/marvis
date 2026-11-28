@@ -48,10 +48,10 @@ text-muted-foreground`. Catalog content:
 | --- | --- |
 | claude-code | `Anthropic` `effort` |
 | codex | `OpenAI` `effort` |
-| opencode | `open-source` `live models` |
+| opencode | `open-source` `effort` `live models` |
 | gemini-cli | `Google` |
 | devin | `Cognition` `live models` |
-| pi | `Inflection` `effort` |
+| pi | `open-source` `effort` |
 
 Vendor pill carries what the reference's tagline conveyed; capability pills
 (`effort` = has an effort surface, `live models` = the model list is synced

@@ -86,6 +86,22 @@ const claudeInstalled: AgentStatus = {
   auth_hint: '',
   workdir: '',
 };
+const opencodeInstalled: AgentStatus = {
+  id: 'opencode',
+  installed: true,
+  resolved_path: '/opt/opencode/bin/opencode',
+  version: 'opencode 0.9.1',
+  auth_hint: '',
+  workdir: '',
+};
+const piInstalled: AgentStatus = {
+  id: 'pi',
+  installed: true,
+  resolved_path: '/opt/pi/bin/pi',
+  version: 'pi 0.9.0',
+  auth_hint: '',
+  workdir: '',
+};
 
 const prefsData = (agents: AgentStatus[], c: Config): PrefsData => ({
   status: { keys: [] },
@@ -364,6 +380,83 @@ test('the effort row opens the effort-surface popover; a pick writes provider_se
   // A pick closes the popover.
   expect(
     document.querySelector('[role="listbox"][aria-label="Claude Code effort"]'),
+  ).toBeNull();
+});
+
+test('pi row head carries open-source + effort pills, never Inflection', async () => {
+  // Pi is the open-source `@earendil-works/pi-coding-agent` CLI — the
+  // vendor pill must not claim Inflection's Pi assistant.
+  await render([piInstalled], config(), false, 'pi');
+  expect(expander().textContent).toContain('open-source');
+  expect(expander().textContent).toContain('effort');
+  expect(expander().textContent).not.toContain('Inflection');
+});
+
+test('opencode row head carries all three pills including effort', async () => {
+  // `effortFree` IS an effort surface per the catalog contract — the
+  // pill belongs on the row exactly as `effortOptions` earns it.
+  await render([opencodeInstalled], config(), false, 'opencode');
+  expect(expander().textContent).toContain('open-source');
+  expect(expander().textContent).toContain('effort');
+  expect(expander().textContent).toContain('live models');
+});
+
+test('opencode: a blur commit keeps the effort popover open so the trigger can close it', async () => {
+  // WKWebView blurs a focused input on any button mousedown. With the
+  // free-text input focused, pressing the effort trigger fired the blur
+  // commit, and the card — which closed the popover on EVERY emission —
+  // closed it; the trailing click then REOPENED the popover, so the
+  // trigger could never close it. Blur commits now report close=false:
+  // the write still lands, but only the click toggles the popover.
+  const c = {
+    providers: {
+      order: [],
+      disabled: [],
+      models: { opencode: 'openai/gpt-5.2' },
+    },
+    compat: { name: '', base_url: '' },
+  } as unknown as Config;
+  await render([opencodeInstalled], c, false, 'opencode');
+  await act(async () => expander().click());
+  const trigger = host.querySelector(
+    'button[aria-label="OpenCode effort picker"]',
+  ) as HTMLButtonElement;
+  await act(async () => trigger.click());
+  const input = document.querySelector(
+    'input[aria-label="OpenCode effort"]',
+  ) as HTMLInputElement;
+  expect(input).not.toBeNull();
+  // Type a variant — uncontrolled input, native setter + input event.
+  const setValue = Object.getOwnPropertyDescriptor(
+    Object.getPrototypeOf(input),
+    'value',
+  )!.set!;
+  setValue.call(input, 'fast');
+  await act(async () =>
+    input.dispatchEvent(
+      new win.Event('input', { bubbles: true }) as unknown as Event,
+    ),
+  );
+  // The trigger press blurs the input — the commit lands…
+  await act(async () =>
+    input.dispatchEvent(
+      new win.Event('focusout', { bubbles: true }) as unknown as Event,
+    ),
+  );
+  expect(calls).toContainEqual(['provider_set_effort', 'opencode', 'fast']);
+  // …but the popover must still be open.
+  expect(
+    document.querySelector('input[aria-label="OpenCode effort"]'),
+  ).not.toBeNull();
+  // The trailing click then closes it — pre-fix it reopened instead.
+  await act(async () => {
+    trigger.dispatchEvent(
+      new win.MouseEvent('mousedown', { bubbles: true }) as unknown as Event,
+    );
+  });
+  await act(async () => trigger.click());
+  expect(
+    document.querySelector('input[aria-label="OpenCode effort"]'),
   ).toBeNull();
 });
 

@@ -69,7 +69,13 @@ export const ModelPopover = ({
   surface: 'model' | 'effort';
   placement: 'up' | 'down';
   onModel: (v: string) => void;
-  onEffort: (v: string) => void;
+  /** `close` reports the gesture, not just the value: deliberate picks
+   * (a listbox click, Enter) pass true; the free-text blur passes false
+   * — the webview blurs a focused input on ANY button mousedown
+   * (including the effort trigger's own press), so a blur-driven close
+   * would make the trigger reopen its own popover instead of closing
+   * it. Committing is unaffected — every emission is a write. */
+  onEffort: (v: string, close: boolean) => void;
   onOpenSettings: () => void;
   onClose: () => void;
 }) => {
@@ -283,10 +289,10 @@ export const ModelPopover = ({
                   <Input
                     className={cn(FIELD, 'mt-1')}
                     defaultValue={rememberedEffort}
-                    onBlur={(e) => onEffort(e.target.value.trim())}
+                    onBlur={(e) => onEffort(e.target.value.trim(), false)}
                     onKeyDown={(e) =>
                       e.key === 'Enter' &&
-                      onEffort((e.target as HTMLInputElement).value.trim())
+                      onEffort((e.target as HTMLInputElement).value.trim(), true)
                     }
                     placeholder='variant — needs a model set'
                     disabled={!rememberedModel}
@@ -304,14 +310,14 @@ export const ModelPopover = ({
                   <Opt
                     label='Default'
                     selected={rememberedEffort === ''}
-                    onPick={() => onEffort('')}
+                    onPick={() => onEffort('', true)}
                   />
                   {(def.effortOptions ?? []).map((o) => (
                     <Opt
                       key={o}
                       label={o}
                       selected={rememberedEffort === o}
-                      onPick={() => onEffort(o)}
+                      onPick={() => onEffort(o, true)}
                     />
                   ))}
                 </div>

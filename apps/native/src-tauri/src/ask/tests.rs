@@ -2016,16 +2016,19 @@ use crate::storage::Message;
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// An AMBIENT ring frame (no explicit screen ask) isn't a user
-    /// attachment — a rejecting provider gets the drop-frame retry.
+    /// An AMBIENT ring frame (no explicit screen ask) joins the lazy
+    /// describe — a rejecting provider retries text-only over the frame's
+    /// description rather than dropping it.
     #[tokio::test]
     async fn send_chain_multimodal_error_retries_text_only_once() {
         let dir = tmp_dir();
         let db = Db::at(dir.join("marvis.db")).unwrap();
+        let vision = MockProvider::new(vec![Behavior::Tokens(vec!["the screen".into()])]);
         let provider = MockProvider::new(vec![
             Behavior::Fail(LlmError::MultimodalUnsupported),
             Behavior::Tokens(vec!["answer".into()]),
         ]);
+        let vision_calls = vision.calls();
         let calls = provider.calls();
         let (events, emit) = recorder();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
@@ -2036,7 +2039,7 @@ use crate::storage::Message;
 
         let full = send_chain(
             vec![candidate("openai", provider)],
-            None,
+            Some(candidate("gemini", vision)),
             &db,
             &emit,
             &input,
@@ -2050,13 +2053,17 @@ use crate::storage::Message;
         .await
         .unwrap();
         assert_eq!(full, "answer");
+        assert_eq!(vision_calls.lock().len(), 1);
 
         // Call 1 carried the image; the retry must be text-only.
         let calls = calls.lock();
         assert_eq!(calls.len(), 2);
         assert!(has_image(&calls[0][1]));
         assert!(!has_image(&calls[1][1]));
-        assert_request_text(&calls[1][1], "q");
+        match &calls[1][1].content[0] {
+            ContentPart::Text(t) => assert!(t.contains("<attached_images>\nthe screen")),
+            _ => panic!("retry must start with text"),
+        }
 
         // Successful retry: no ask:error; done still emitted.
         assert!(events.lock().iter().all(|(n, _)| n != EV_ERROR));
@@ -2075,10 +2082,12 @@ use crate::storage::Message;
         // Retry fails multimodal too → one retry only, then ask:error.
         let dir = tmp_dir();
         let db = Db::at(dir.join("marvis.db")).unwrap();
+        let vision = MockProvider::new(vec![Behavior::Tokens(vec!["the screen".into()])]);
         let provider = MockProvider::new(vec![
             Behavior::Fail(LlmError::MultimodalUnsupported),
             Behavior::Fail(LlmError::MultimodalUnsupported),
         ]);
+        let vision_calls = vision.calls();
         let calls = provider.calls();
         let (events, emit) = recorder();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
@@ -2089,7 +2098,7 @@ use crate::storage::Message;
 
         let err = send_chain(
             vec![candidate("openai", provider)],
-            None,
+            Some(candidate("gemini", vision)),
             &db,
             &emit,
             &input,
@@ -2103,6 +2112,7 @@ use crate::storage::Message;
         .await
         .unwrap_err();
         assert!(matches!(err, LlmError::MultimodalUnsupported));
+        assert_eq!(vision_calls.lock().len(), 1);
         assert_eq!(calls.lock().len(), 2);
 
         let got = events.lock().clone();
@@ -2586,6 +2596,160 @@ use crate::storage::Message;
             && p["provider"] == "openai"
             && p["full"] == "answer"));
         assert!(got.iter().all(|(n, _)| n != EV_ERROR));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The ambient frame joins the lazy describe: a text-only rejection
+    /// with recording on sends BOTH the attachments and the frame to the
+    /// vision reader in one call — the retry answers over the description
+    /// instead of dropping the screen.
+    #[tokio::test]
+    async fn multimodal_rejection_describes_frame_and_attachments_together() {
+        let dir = tmp_dir();
+        let db = Db::at(dir.join("marvis.db")).unwrap();
+        let att_root = dir.join("attachments");
+        let vision = MockProvider::new(vec![Behavior::Tokens(vec!["a terminal".into()])]);
+        let chat = MockProvider::new(vec![
+            Behavior::Fail(LlmError::MultimodalUnsupported),
+            Behavior::Tokens(vec!["answer".into()]),
+        ]);
+        let vision_calls = vision.calls();
+        let chat_calls = chat.calls();
+        let (_events, emit) = recorder();
+        let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
+        ring.lock().push(test_frame());
+        let mut input = input(&ring);
+        input.capture_running = true;
+        let cancel = CancellationToken::new();
+
+        let full = send_chain(
+            vec![candidate("openai", chat)],
+            Some(candidate("gemini", vision)),
+            &db,
+            &emit,
+            &input,
+            &cancel,
+            ChainOpts {
+                text: "what broke?",
+                language: "en",
+                attachments: vec![AskAttachmentInput {
+                    name: "shot.png".into(),
+                    jpeg_base64: jpeg_b64(),
+                }],
+                attachments_root: Some(&att_root),
+                ..ChainOpts::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(full, "answer");
+
+        // One vision read; images in order — attachment(s) first, frame last.
+        let vcalls = vision_calls.lock();
+        assert_eq!(vcalls.len(), 1);
+        let vimages: Vec<&Vec<u8>> = vcalls[0][0]
+            .content
+            .iter()
+            .filter_map(|p| match p {
+                ContentPart::ImageJpeg(b) => Some(b),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(vimages.len(), 2);
+        assert_eq!(vimages[1], &vec![1u8, 2, 3]); // test_frame's jpeg
+        drop(vcalls);
+
+        // The retry carries no image bytes and includes the description.
+        let ccalls = chat_calls.lock();
+        assert_eq!(ccalls.len(), 2);
+        let retry = &ccalls[1][1];
+        assert!(!has_image(retry));
+        let text = match &retry.content[0] {
+            ContentPart::Text(t) => t.clone(),
+            _ => panic!("retry must start with text"),
+        };
+        assert!(text.contains("<attached_images>"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The direct-first contract: a candidate that ACCEPTS the images
+    /// answers without the vision reader ever firing — zero describe
+    /// calls for the whole run.
+    #[tokio::test]
+    async fn successful_direct_image_answer_never_calls_vision() {
+        let dir = tmp_dir();
+        let db = Db::at(dir.join("marvis.db")).unwrap();
+        let att_root = dir.join("attachments");
+        let vision = MockProvider::new(vec![Behavior::Tokens(vec!["unused".into()])]);
+        let chat = MockProvider::new(vec![Behavior::Tokens(vec!["read it myself".into()])]);
+        let vision_calls = vision.calls();
+        let chat_calls = chat.calls();
+        let (_events, emit) = recorder();
+        let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
+        let input = input(&ring);
+        let cancel = CancellationToken::new();
+
+        let full = send_chain(
+            vec![candidate("openai", chat)],
+            Some(candidate("gemini", vision)),
+            &db,
+            &emit,
+            &input,
+            &cancel,
+            ChainOpts {
+                text: "what is this?",
+                language: "en",
+                attachments: vec![AskAttachmentInput {
+                    name: "shot.png".into(),
+                    jpeg_base64: jpeg_b64(),
+                }],
+                attachments_root: Some(&att_root),
+                ..ChainOpts::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(full, "read it myself");
+        assert_eq!(vision_calls.lock().len(), 0, "no lazy describe on success");
+        // The answering provider got the real image bytes on the first try.
+        let ccalls = chat_calls.lock();
+        assert_eq!(ccalls.len(), 1);
+        assert!(has_image(&ccalls[0][1]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A frame-only rejection (no composer attachments) still describes —
+    /// the pre-change behavior dropped the frame silently.
+    #[tokio::test]
+    async fn multimodal_rejection_with_frame_only_describes_the_frame() {
+        let dir = tmp_dir();
+        let db = Db::at(dir.join("marvis.db")).unwrap();
+        let vision = MockProvider::new(vec![Behavior::Tokens(vec!["the screen".into()])]);
+        let chat = MockProvider::new(vec![
+            Behavior::Fail(LlmError::MultimodalUnsupported),
+            Behavior::Tokens(vec!["ok".into()]),
+        ]);
+        let vision_calls = vision.calls();
+        let (_events, emit) = recorder();
+        let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
+        ring.lock().push(test_frame());
+        let mut input = input(&ring);
+        input.capture_running = true;
+        let cancel = CancellationToken::new();
+
+        let full = send_chain(
+            vec![candidate("openai", chat)],
+            Some(candidate("gemini", vision)),
+            &db,
+            &emit,
+            &input,
+            &cancel,
+            ChainOpts { text: "q", language: "en", ..ChainOpts::default() },
+        )
+        .await
+        .unwrap();
+        assert_eq!(full, "ok");
+        assert_eq!(vision_calls.lock().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

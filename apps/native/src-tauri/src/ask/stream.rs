@@ -88,8 +88,8 @@ pub(super) fn history_has_images(history: &[ChatMessage]) -> bool {
 
 /// One candidate's full attempt: stream, and on a
 /// `MultimodalUnsupported` rejection retry ONCE text-only — the user's
-/// attachments vision-described into `<attached_images>` when the
-/// reader is configured, a screen frame dropped, history images
+/// attachments AND the ambient frame vision-described together into
+/// `<attached_images>` when the reader is configured, history images
 /// marked. Emits `ask:chunk`/`ask:state{streaming}` but never
 /// `done`/`error`/`idle` — the chain owns the run's protocol; this
 /// owns one provider's messages.
@@ -130,15 +130,22 @@ pub(super) async fn stream_candidate(
             StreamOutcome::Cancelled => return CandidateOutcome::Cancelled,
             StreamOutcome::Failed(e) => {
                 // A vision-incapable model may retry ONCE text-only —
-                // but the user's own attachments are never silently
-                // dropped: the vision reader describes them into an
-                // `<attached_images>` block first (one read per run —
-                // later candidates reuse it). No reader or a failed
-                // read hands off to the next candidate unchanged.
+                // but the turn's images are never silently dropped: the
+                // vision reader describes them into an `<attached_images>`
+                // block first (one read per run — later candidates reuse
+                // it). No reader or a failed read hands off to the next
+                // candidate unchanged.
                 if !retried && e.is_multimodal() {
-                    if !user_images.is_empty() {
+                    // Current-turn image bytes: attachments first, the ambient
+                    // frame last — the same order `build_messages` packs them, so
+                    // the description's "image N" reads match what the model saw.
+                    let mut describe_set: Vec<Vec<u8>> = user_images.to_vec();
+                    if let Some(f) = frame {
+                        describe_set.push(f.jpeg.clone());
+                    }
+                    if !describe_set.is_empty() {
                         match image_fallback
-                            .describe(user_images, text, usage, cancel)
+                            .describe(&describe_set, text, usage, cancel)
                             .await
                         {
                             Ok(true) => {
@@ -160,11 +167,9 @@ pub(super) async fn stream_candidate(
                             Ok(false) => return CandidateOutcome::Cancelled,
                             Err(_) => {}
                         }
-                    } else if frame.is_some() || history_has_images(history) {
-                        // No new attachments: the droppable material is
-                        // the frame, plus any persisted history images a
-                        // text-only model would reject — those degrade
-                        // to `[image attachment]` markers.
+                    } else if history_has_images(history) {
+                        // Nothing current to describe — persisted history images a
+                        // text-only model would reject degrade to markers.
                         retried = true;
                         msgs = build_messages(
                             &text_only_history(history),

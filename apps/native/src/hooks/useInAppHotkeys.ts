@@ -18,9 +18,16 @@ export const useInAppHotkeys = (
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      // A held key must not toggle capture/lock repeatedly; an already
-      // handled fixed key (notably Cmd/Ctrl+,) keeps priority.
-      if (event.repeat || event.defaultPrevented) return;
+      // A held key must not toggle capture/lock repeatedly. Settings is
+      // a fixed bar key, so it wins deterministically even if the user
+      // rebinds an action to the same chord; other already-handled keys
+      // win through `defaultPrevented`.
+      const fixedSettings =
+        event.key === ',' &&
+        (event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
+        !event.shiftKey;
+      if (event.repeat || event.defaultPrevented || fixedSettings) return;
       const action = inAppHotkeyForEvent(event, latest.current.hotkeys ?? {});
       if (!action) return;
       event.preventDefault();

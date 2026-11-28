@@ -503,8 +503,8 @@ const Bar = () => {
   // Configurable bar-local chords. This listener exists only in the bar
   // webview, so the scope is exactly "while the bar itself is focused";
   // capture and lock reuse the narrow Rust boundaries the menu actions use.
-  // It registers after the fixed-key effect above so Cmd/Ctrl+, keeps
-  // priority through `defaultPrevented` if a user duplicates that chord.
+  // The hook itself gives the fixed Cmd/Ctrl+, settings chord priority
+  // if a user duplicates that binding.
   useInAppHotkeys(cfg?.hotkeys, {
     toggle_capture: () => void captureToggle().catch(() => {}),
     show_history: showHistoryCard,

@@ -1,10 +1,11 @@
 /**
- * Hotkeys — the rebindable global actions (`hotkeys.*` in config.toml)
- * plus the fixed keys the bar webview owns. Click a global binding to
- * rebind it: the row arms, the next chord becomes the accelerator (a
- * modifier is required — a bare key would hijack normal typing), Esc
- * cancels. Writes go through `config_set`, which delta-swaps the
- * registered set.
+ * Hotkeys — two scopes of rebindable `hotkeys.*` chords plus the fixed
+ * keys the bar webview owns. Global chords are registered with the OS;
+ * in-app chords are matched only while the bar itself is focused. Click
+ * a rebindable binding to arm its row: the next chord becomes the
+ * accelerator (a modifier is required — a bare key would hijack normal
+ * typing), Esc cancels. Writes go through `config_set`; global writes
+ * delta-swap the registered set.
  */
 import { useEffect, useState } from 'react';
 import { configSet } from '@/lib/commands';
@@ -12,29 +13,54 @@ import { H2, PRF_ROWS, SUB, cn } from '@/lib/classes';
 import { Kbd, PrefRow } from './bits';
 import type { PrefsData } from './types';
 
-const ACTIONS: { id: string; label: string }[] = [
-  { id: 'bring_to_front', label: 'Bring Marvis to front' },
-  { id: 'toggle_capture', label: 'Start / stop screen recording' },
-  { id: 'start_listen', label: 'Start listening' },
-  { id: 'show_history', label: 'History' },
-  { id: 'toggle_lock', label: 'Lock bar position' },
+type BindingAction = { id: string; label: string; description: string };
+
+const GLOBAL_ACTIONS: BindingAction[] = [
+  {
+    id: 'bring_to_front',
+    label: 'Bring Marvis to front',
+    description: 'Raises and focuses the bar without opening the input.',
+  },
+  {
+    id: 'start_listen',
+    label: 'Start Listening',
+    description: 'Starts a meeting transcription session.',
+  },
+];
+
+const IN_APP_ACTIONS: BindingAction[] = [
+  {
+    id: 'toggle_capture',
+    label: 'Start / stop screen recording',
+    description: 'Starts or stops ambient screen recording.',
+  },
+  {
+    id: 'show_history',
+    label: 'History',
+    description: 'Opens the conversation history card.',
+  },
+  {
+    id: 'toggle_lock',
+    label: 'Lock bar position',
+    description: 'Prevents or allows dragging the bar.',
+  },
 ];
 
 /** The bar webview's fixed bindings — displayed, never rebindable. */
 const FIXED: { label: string; sub: string; accels: string[] }[] = [
   {
     label: 'Settings',
-    sub: 'Only while the bar is active',
+    sub: 'Opens Settings while the bar is active.',
     accels: ['CmdOrCtrl+,'],
   },
   {
     label: 'Send · new line',
-    sub: 'Enter sends, Shift+Enter adds a line',
+    sub: 'Enter sends; Shift+Enter adds a line.',
     accels: ['Enter', 'Shift+Enter'],
   },
   {
     label: 'Send with screenshot',
-    sub: 'At the input',
+    sub: 'Sends the Ask with the current screen frame.',
     accels: ['CmdOrCtrl+Enter'],
   },
 ];
@@ -73,6 +99,9 @@ const keyToken = (key: string): string | null => {
   return /^F\d{1,2}$/.test(key) ? key : null;
 };
 
+const GROUP =
+  'mb-1 mt-4 font-mono text-[10px] font-medium uppercase tracking-[0.08em] text-muted-foreground';
+
 export const HotkeysTab = ({ data }: { data: PrefsData }) => {
   const hk = data.config?.hotkeys ?? {};
   /** The action id currently listening for a chord. */
@@ -110,8 +139,8 @@ export const HotkeysTab = ({ data }: { data: PrefsData }) => {
       }
       const accel = [...mods, token].join('+');
       if (accel === hk[listening]) {
-        // The existing chord — keep it. The binding stays registered,
-        // so this press fired the real action through the OS anyway.
+        // The existing chord — keep it. For a global binding this press
+        // may already have fired the real action through the OS.
         setListening(null);
         setHint(null);
         return;
@@ -128,41 +157,59 @@ export const HotkeysTab = ({ data }: { data: PrefsData }) => {
     // re-arms whenever the armed action or the bindings change.
   }, [listening, hk]);
 
+  const bindingRow = (a: BindingAction, last = false) => {
+    const accel = hk[a.id];
+    const armed = listening === a.id;
+    return (
+      <PrefRow
+        key={a.id}
+        label={a.label}
+        sub={
+          <>
+            {a.description}
+            {armed && (
+              <span className='mt-0.5 block text-accent'>
+                {hint ?? 'press a shortcut with ⌘, ⌃ or ⌥'}
+              </span>
+            )}
+          </>
+        }
+        last={last}>
+        <button
+          type='button'
+          className={cn(
+            'cursor-pointer rounded-md border-0 bg-transparent p-0',
+            armed && 'shadow-(--focus-ring)',
+          )}
+          title='Click to rebind'
+          onClick={() => {
+            setListening(armed ? null : a.id);
+            setHint(null);
+          }}>
+          <Kbd accel={accel ?? ''} />
+        </button>
+      </PrefRow>
+    );
+  };
+
   return (
     <>
       <h2 className={H2}>Hotkeys</h2>
       <p className={SUB}>
-        These chords work anywhere — click a binding, then press the new one;
-        Esc cancels. The rest are fixed keys inside the bar.
+        Global chords work anywhere. In-app chords fire while the bar is
+        focused. Click a binding, then press the new one; Esc cancels.
       </p>
 
+      <h3 className={GROUP}>Global hotkeys</h3>
       <div className={PRF_ROWS}>
-        {ACTIONS.map((a) => {
-          const accel = hk[a.id];
-          const armed = listening === a.id;
-          return (
-            <PrefRow
-              key={a.id}
-              label={a.label}
-              sub={
-                armed ? (hint ?? 'press a shortcut with ⌘, ⌃ or ⌥') : undefined
-              }>
-              <button
-                type='button'
-                className={cn(
-                  'cursor-pointer rounded-md border-0 bg-transparent p-0',
-                  armed && 'shadow-(--focus-ring)',
-                )}
-                title='Click to rebind'
-                onClick={() => {
-                  setListening(armed ? null : a.id);
-                  setHint(null);
-                }}>
-                <Kbd accel={accel ?? ''} />
-              </button>
-            </PrefRow>
-          );
-        })}
+        {GLOBAL_ACTIONS.map((a, i) =>
+          bindingRow(a, i === GLOBAL_ACTIONS.length - 1),
+        )}
+      </div>
+
+      <h3 className={GROUP}>In-app hotkeys</h3>
+      <div className={PRF_ROWS}>
+        {IN_APP_ACTIONS.map((a) => bindingRow(a))}
         {FIXED.map((f, i) => (
           <PrefRow
             key={f.label}

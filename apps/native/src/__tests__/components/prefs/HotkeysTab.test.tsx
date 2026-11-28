@@ -62,3 +62,37 @@ test('shows bring-to-front instead of the retired start-conversation hotkey', as
   expect(host.textContent).toContain('Bring Marvis to front');
   expect(host.textContent).not.toContain('Start conversation');
 });
+
+test('groups global and in-app hotkeys with descriptions', async () => {
+  await act(async () => root.render(<HotkeysTab data={data} />));
+  const text = host.textContent ?? '';
+  const order = [
+    'Global hotkeys',
+    'Bring Marvis to front',
+    'Start Listening',
+    'In-app hotkeys',
+    'Start / stop screen recording',
+    'History',
+    'Lock bar position',
+    'Settings',
+  ];
+  let at = -1;
+  for (const part of order) {
+    const next = text.indexOf(part, at + 1);
+    expect(next, `${part} should appear in order`).toBeGreaterThan(at);
+    at = next;
+  }
+  for (const description of [
+    'Raises and focuses the bar without opening the input.',
+    'Starts a meeting transcription session.',
+    'Starts or stops ambient screen recording.',
+    'Opens the conversation history card.',
+    'Prevents or allows dragging the bar.',
+    'Opens Settings while the bar is active.',
+    'Enter sends; Shift+Enter adds a line.',
+    'Sends the Ask with the current screen frame.',
+  ]) {
+    expect(text).toContain(description);
+  }
+  expect(host.querySelectorAll('button[title="Click to rebind"]').length).toBe(5);
+});

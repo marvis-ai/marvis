@@ -1,9 +1,10 @@
 /**
- * The shared model+effort popover — the Agents-tab card's model field
- * and the bar's ModelChip both open it. MODEL row (a DOM listbox over
- * the live list, plus free-text for cli defs), EFFORT row (only when
- * the def exposes a surface), footer (Synced-from-CLI badge + a
- * settings deep-link). Model listing self-fetches on mount.
+ * The cli card's model/effort popover — the expanded provider row's
+ * MODEL and EFFORT fields each open it with a `surface` filtering
+ * which section renders: model (search + grouped listbox + datalist)
+ * or effort (fixed-options listbox / free-text variant). Model listing
+ * self-fetches on mount — but only in the model surface; the effort
+ * surface never invokes `model_list_available`.
  *
  * Native <select>/<datalist> are deliberately avoided — their popups
  * are native overlays that can fail to appear inside a fixed portal in
@@ -55,6 +56,7 @@ export const ModelPopover = ({
   def,
   rememberedModel,
   rememberedEffort,
+  surface,
   placement,
   onModel,
   onEffort,
@@ -64,6 +66,7 @@ export const ModelPopover = ({
   def: ProviderDef;
   rememberedModel: string;
   rememberedEffort: string;
+  surface: 'model' | 'effort';
   placement: 'up' | 'down';
   onModel: (v: string) => void;
   onEffort: (v: string) => void;
@@ -79,17 +82,20 @@ export const ModelPopover = ({
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    void modelListAvailable(def.id)
-      .then((list) => {
-        logJs(`[model-pick] mount+list ${def.id}: ${list.length} groups`);
-        setGroups(list);
-      })
-      .catch((e) => {
-        logJs(`[model-pick] list FAILED ${def.id}: ${String(e)}`);
-        setGroups([]);
-      });
+    // The effort surface renders no model UI — skip the fetch entirely.
+    if (surface !== 'effort') {
+      void modelListAvailable(def.id)
+        .then((list) => {
+          logJs(`[model-pick] mount+list ${def.id}: ${list.length} groups`);
+          setGroups(list);
+        })
+        .catch((e) => {
+          logJs(`[model-pick] list FAILED ${def.id}: ${String(e)}`);
+          setGroups([]);
+        });
+    }
     return () => logJs(`[model-pick] unmount ${def.id}`);
-  }, [def.id]);
+  }, [def.id, surface]);
 
   // Outside-press + Escape close. `mousedown`, not `click`: the pill's
   // click that mounts this popover keeps bubbling to `document`, and a
@@ -191,8 +197,8 @@ export const ModelPopover = ({
             left: pos?.left ?? 0,
             visibility: pos ? 'visible' : 'hidden',
           }}>
-          <p className={LBL}>Model</p>
-          {(def.cli || all.length > 0) && (
+          {surface === 'model' && <p className={LBL}>Model</p>}
+          {surface === 'model' && (def.cli || all.length > 0) && (
             <Input
               className={cn(FIELD, 'mt-1 focus:shadow-none')}
               list={def.cli ? `mp-${def.id}` : undefined}
@@ -212,7 +218,7 @@ export const ModelPopover = ({
               aria-label={`${def.label} model`}
             />
           )}
-          {hasList && (
+          {surface === 'model' && hasList && (
             <div
               role='listbox'
               aria-label={`${def.label} model`}
@@ -261,7 +267,7 @@ export const ModelPopover = ({
               )}
             </div>
           )}
-          {def.cli && (
+          {surface === 'model' && def.cli && (
             <datalist id={`mp-${def.id}`}>
               {(def.suggestedModels ?? []).map((m) => (
                 <option key={m} value={m} />
@@ -269,7 +275,7 @@ export const ModelPopover = ({
             </datalist>
           )}
 
-          {hasEffort && (
+          {surface === 'effort' && hasEffort && (
             <>
               <p className={cn(LBL, 'mt-2.5')}>Effort</p>
               {def.effortFree ? (

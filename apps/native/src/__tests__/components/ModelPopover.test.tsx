@@ -30,11 +30,13 @@ const grouped: Record<string, { label: string; models: string[] }[]> = {
     { label: 'Claude Opus 4.6', models: ['opus', 'claude-opus-4-6'] },
   ],
 };
+const fetches: string[] = [];
 mock.module('@tauri-apps/api/core', () => ({
   convertFileSrc: (path: string) => path,
   invoke: (command: string, args?: Record<string, unknown>) => {
     if (command === 'model_list_available') {
       const p = args!.provider as string;
+      fetches.push(p);
       return Promise.resolve(
         grouped[p] ?? [{ label: '', models: lists[p] ?? [] }],
       );
@@ -51,6 +53,7 @@ const closeCalls: boolean[] = [];
 
 const render = (
   defId: string,
+  surface: 'model' | 'effort',
   rememberedModel = '',
   rememberedEffort = '',
 ) =>
@@ -60,6 +63,7 @@ const render = (
         def={providerFor(defId)!}
         rememberedModel={rememberedModel}
         rememberedEffort={rememberedEffort}
+        surface={surface}
         placement='down'
         onModel={(v) => modelCalls.push(v)}
         onEffort={(v) => effortCalls.push(v)}
@@ -75,6 +79,7 @@ beforeEach(() => {
   modelCalls.length = 0;
   effortCalls.length = 0;
   closeCalls.length = 0;
+  fetches.length = 0;
   // Fresh realm per test — `host`, rendered inputs, and `win` stay in one
   // happy-dom document no matter what earlier files left behind.
   win = new GlobalWindow();
@@ -97,7 +102,7 @@ test('a plain cli def has no effort surface at all', async () => {
   // gemini-cli: no effortOptions, no effortFree — the row must not render;
   // with an empty live list and no suggestions the model falls back to a
   // free-text input + (empty) datalist.
-  await render('gemini-cli');
+  await render('gemini-cli', 'model');
   expect(document.querySelector('[aria-label="Gemini CLI effort"]')).toBeNull();
   expect(document.body.textContent).not.toContain('Effort');
   expect(
@@ -109,7 +114,7 @@ test('a plain cli def has no effort surface at all', async () => {
 });
 
 test('claude-code renders effort as a listbox over its fixed options', async () => {
-  await render('claude-code', 'sonnet', 'high');
+  await render('claude-code', 'effort', 'sonnet', 'high');
   const box = document.querySelector(
     '[role="listbox"][aria-label="Claude Code effort"]',
   );
@@ -129,7 +134,7 @@ test('claude-code renders effort as a listbox over its fixed options', async () 
 test('opencode renders effort as a free-text variant field', async () => {
   // `effortFree` merges into `--model` as model#variant — without a model
   // there is nothing to attach the variant to, so the field stays disabled.
-  await render('opencode');
+  await render('opencode', 'effort');
   let input = document.querySelector(
     'input[aria-label="OpenCode effort"]',
   ) as HTMLInputElement;
@@ -137,7 +142,7 @@ test('opencode renders effort as a free-text variant field', async () => {
   expect(input.disabled).toBe(true);
   expect(document.body.textContent).toContain('requires a model set');
 
-  await render('opencode', 'openai/gpt-5.2', 'fast');
+  await render('opencode', 'effort', 'openai/gpt-5.2', 'fast');
   input = document.querySelector(
     'input[aria-label="OpenCode effort"]',
   ) as HTMLInputElement;
@@ -148,7 +153,7 @@ test('opencode renders effort as a free-text variant field', async () => {
 test('the model listbox commits through onModel', async () => {
   // A live list renders the listbox; a remembered model missing from the
   // list stays pinned as the first option so the pick never looks lost.
-  await render('claude-code', 'stale-model');
+  await render('claude-code', 'model', 'stale-model');
   const box = document.querySelector(
     '[role="listbox"][aria-label="Claude Code model"]',
   )!;
@@ -173,7 +178,7 @@ test('option mousedown is prevented so the input cannot blur away the pick', asy
   // option's mousedown — the blur committed the stale text and unmounted
   // the row before its click could land, so the pick was swallowed and
   // the OLD value was written back. preventDefault keeps the focus.
-  await render('claude-code', 'sonnet');
+  await render('claude-code', 'model', 'sonnet');
   const box = document.querySelector(
     '[role="listbox"][aria-label="Claude Code model"]',
   )!;
@@ -201,7 +206,7 @@ test("the opening click cannot close the popover — outside-press is mousedown,
   // the right primitive: the opener's mousedown already fired before
   // the listener exists, so a bare `click` must never close it while a
   // real press outside still does.
-  await render('claude-code');
+  await render('claude-code', 'model');
   const pop = document.querySelector('[role="listbox"]')!.closest('div')!;
   document.dispatchEvent(
     new win.MouseEvent('click', { bubbles: true }) as unknown as Event,
@@ -221,7 +226,7 @@ test("the opening click cannot close the popover — outside-press is mousedown,
 test('the CLI-default option is always present, even with a model remembered', async () => {
   // Revert path: once a model is picked the '' option must stay in the
   // listbox or there is no way back to the CLI default.
-  await render('claude-code', 'sonnet');
+  await render('claude-code', 'model', 'sonnet');
   const box = document.querySelector(
     '[role="listbox"][aria-label="Claude Code model"]',
   )!;
@@ -238,7 +243,7 @@ test('the CLI-default option is always present, even with a model remembered', a
 test('the empty option reads Default on non-cli defs', async () => {
   // "CLI default" only makes sense for agent defs — an LLM provider's
   // fallback is its catalog defaultModel, so the label stays generic.
-  await render('openai');
+  await render('openai', 'model');
   const box = document.querySelector(
     '[role="listbox"][aria-label="OpenAI model"]',
   )!;
@@ -248,7 +253,7 @@ test('the empty option reads Default on non-cli defs', async () => {
 test('the search field filters live and only Enter commits a typed id', async () => {
   // The input is search-only — blur must NOT commit (search text would
   // overwrite the selection); Enter on the typed text is the commit.
-  await render('devin');
+  await render('devin', 'model');
   const input = document.querySelector(
     'input[aria-label="Devin model"]',
   ) as HTMLInputElement;
@@ -297,7 +302,7 @@ test('the search field filters live and only Enter commits a typed id', async ()
 });
 
 test('family groups render sticky headers over their variants', async () => {
-  await render('devin');
+  await render('devin', 'model');
   const box = document.querySelector(
     '[role="listbox"][aria-label="Devin model"]',
   )!;
@@ -318,4 +323,31 @@ test('family groups render sticky headers over their variants', async () => {
     'opus',
     'claude-opus-4-6',
   ]);
+});
+
+test('the effort surface omits all model UI and never fetches the list', async () => {
+  await render('claude-code', 'effort', 'sonnet', 'high');
+  expect(fetches).toEqual([]);
+  expect(
+    document.querySelector('input[aria-label="Claude Code model"]'),
+  ).toBeNull();
+  expect(
+    document.querySelector('[role="listbox"][aria-label="Claude Code model"]'),
+  ).toBeNull();
+  // The effort section itself still renders.
+  expect(
+    document.querySelector('[role="listbox"][aria-label="Claude Code effort"]'),
+  ).not.toBeNull();
+});
+
+test('the model surface omits the effort section', async () => {
+  await render('claude-code', 'model', 'sonnet', 'high');
+  expect(fetches).toEqual(['claude-code']);
+  expect(
+    document.querySelector('[aria-label="Claude Code effort"]'),
+  ).toBeNull();
+  expect(document.body.textContent).not.toContain('Effort');
+  expect(
+    document.querySelector('[role="listbox"][aria-label="Claude Code model"]'),
+  ).not.toBeNull();
 });

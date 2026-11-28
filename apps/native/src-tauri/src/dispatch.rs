@@ -1,6 +1,8 @@
 //! Event dispatch — the closures `run()` hands to the hotkey plugin,
 //! the deep-link plugin, and `on_menu_event` map their actions onto the
 //! same boundaries commands use (`toggle_capture`, `set_bar_locked`, …).
+//! Only the two global hotkey actions dispatch here; the bar-local
+//! hotkeys are matched by the focused bar webview.
 //! Each owns an `AppHandle` and re-resolves `AppState` per event so it
 //! survives gate transitions and webview reloads.
 
@@ -42,9 +44,8 @@ pub(crate) fn swap_hotkeys(app: &AppHandle) {
 /// shown" collapse), so dispatch only emits — it never touches
 /// `chat_open`.
 const EV_BAR_TOGGLE_INPUT: &str = "bar:toggle-input";
-/// Rust→bar events the shared menu and the `start_listen` /
-/// `show_history` hotkeys fire. The webview owns both surfaces —
-/// dispatch only emits.
+/// Rust→bar events the shared menu and the global `start_listen`
+/// hotkey fire. The webview owns both surfaces — dispatch only emits.
 const EV_BAR_START_LISTEN: &str = "bar:start-listen";
 const EV_BAR_SHOW_HISTORY: &str = "bar:show-history";
 /// Emitted to the `bar` window only — a preset palette pick
@@ -70,16 +71,8 @@ pub(crate) fn hotkey_dispatch(app: &AppHandle) -> impl Fn(hotkey::Action) + Send
     let app = app.clone();
     move |action| match action {
         hotkey::Action::BringToFront => window_focus_bar(app.clone()),
-        hotkey::Action::ToggleCapture => toggle_capture(&app),
         hotkey::Action::StartListen => {
             let _ = app.emit_to(windows::BAR_LABEL, EV_BAR_START_LISTEN, ());
-        }
-        hotkey::Action::ShowHistory => {
-            let _ = app.emit_to(windows::BAR_LABEL, EV_BAR_SHOW_HISTORY, ());
-        }
-        hotkey::Action::ToggleLock => {
-            let locked = app.state::<AppState>().config.lock().window.bar_locked;
-            set_bar_locked(&app, !locked);
         }
     }
 }

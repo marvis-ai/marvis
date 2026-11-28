@@ -1,14 +1,13 @@
 //! Global hotkeys: every OS-level binding is config-driven
-//! (`config.hotkeys.*`) — Settings → Hotkeys rebinds them, and the
-//! bar's movement/snap is pointer-driven so there are no
-//! fixed-position shortcuts. The bound actions mirror the shared
-//! menu's items (`menus.rs`): `bring_to_front` surfaces the bar,
-//! `toggle_capture` the recorder, `start_listen` a meeting Listen,
-//! `show_history` the session list, `toggle_lock` the position lock.
-//! Every other key is fixed inside
-//! the bar webview: `Cmd+,` opens settings while the bar is active,
-//! and at the input `Enter` sends, `Shift+Enter` adds a line, and
-//! `Cmd+Enter` sends with the current screen frame.
+//! (`config.hotkeys.*`), but only two actions are global —
+//! `bring_to_front` surfaces the bar and `start_listen` begins a
+//! meeting Listen. The screen-recording, history, and position-lock
+//! entries in the same config table are rebindable bar-local chords:
+//! the focused bar webview matches and dispatches them, so they never
+//! fire while another app (or only Settings) is focused. Every other
+//! key is fixed inside the bar webview: `Cmd+,` opens settings while
+//! the bar is active, and at the input `Enter` sends, `Shift+Enter`
+//! adds a line, and `Cmd+Enter` sends with the current screen frame.
 //!
 //! Dispatch is decoupled: this module reports [`Action`]s through a
 //! caller-supplied closure (lib.rs `hotkey_dispatch`).
@@ -29,36 +28,20 @@ pub enum Action {
     /// by default). Dispatch is Rust-side; the webview's shape is not
     /// mutated.
     BringToFront,
-    /// `toggle_capture` — start/stop ambient screen recording
-    /// (`Cmd+Alt+R` by default). Dispatched Rust-side to the shared
-    /// capture start/stop boundary.
-    ToggleCapture,
     /// `start_listen` — begin a meeting Listen session (`Cmd+Alt+T` by
     /// default). Start-only; dispatch emits `bar:start-listen` and the
     /// webview no-ops while a session is live.
     StartListen,
-    /// `show_history` — open the card on the session list
-    /// (`Cmd+Alt+H` by default). Dispatch emits `bar:show-history`.
-    ShowHistory,
-    /// `toggle_lock` — freeze/unfreeze the bar's position
-    /// (`Cmd+Shift+L` by default). Dispatched Rust-side to the
-    /// `window.bar_locked` write.
-    ToggleLock,
 }
 
-/// Config action name (`[hotkeys]` table key) → `Action`.
-/// `None` for names this module doesn't know — including the retired
-/// `toggle_visibility`/`next_step`/`screen_only`/`show_settings` set
-/// (now fixed in-webview keys — see the module doc). Unknown names are
-/// skipped with a warning at registration so a stale config key can't
-/// kill the rest.
+/// Config action name (`[hotkeys]` table key) → global `Action`.
+/// `None` for the bar-local `toggle_capture`/`show_history`/`toggle_lock`
+/// entries, the retired fixed-key set, and unknown stale names. Only the
+/// `Some` actions reach OS registration.
 fn action_for(name: &str) -> Option<Action> {
     match name {
         "bring_to_front" => Some(Action::BringToFront),
-        "toggle_capture" => Some(Action::ToggleCapture),
         "start_listen" => Some(Action::StartListen),
-        "show_history" => Some(Action::ShowHistory),
-        "toggle_lock" => Some(Action::ToggleLock),
         _ => None,
     }
 }
@@ -124,7 +107,8 @@ fn bindings(binds: &BTreeMap<String, String>) -> Vec<(Shortcut, Action)> {
     let mut out = Vec::new();
     for (name, accel) in binds {
         let Some(action) = action_for(name) else {
-            log::warn!("hotkey: unknown action {name:?} (bound to {accel:?}); skipping");
+            // The config table intentionally carries bar-local actions too;
+            // they are matched by the focused bar webview, not registered here.
             continue;
         };
         match accelerator_for(accel) {
@@ -400,10 +384,12 @@ mod tests {
     #[test]
     fn action_for_maps_config_names() {
         assert_eq!(action_for("bring_to_front"), Some(Action::BringToFront));
-        assert_eq!(action_for("toggle_capture"), Some(Action::ToggleCapture));
         assert_eq!(action_for("start_listen"), Some(Action::StartListen));
-        assert_eq!(action_for("show_history"), Some(Action::ShowHistory));
-        assert_eq!(action_for("toggle_lock"), Some(Action::ToggleLock));
+        // Screen recording, history, and lock stay config-backed but are
+        // matched by the focused bar webview rather than registered globally.
+        assert_eq!(action_for("toggle_capture"), None);
+        assert_eq!(action_for("show_history"), None);
+        assert_eq!(action_for("toggle_lock"), None);
         // The retired actions (now fixed in-webview keys) and other
         // stale names no longer bind.
         assert_eq!(action_for("toggle_input"), None);
@@ -419,8 +405,8 @@ mod tests {
 
     #[test]
     fn bindings_returns_the_default_set() {
-        // BTreeMap iterates alphabetically: bring_to_front, show_history,
-        // start_listen, toggle_capture, toggle_lock.
+        // The full config table still carries the three bar-local
+        // bindings, but the OS-global registry narrows to these two.
         let got = bindings(&config::default_hotkeys());
         assert_eq!(
             got,
@@ -430,20 +416,8 @@ mod tests {
                     Action::BringToFront
                 ),
                 (
-                    accelerator_for("CmdOrCtrl+Alt+H").unwrap(),
-                    Action::ShowHistory
-                ),
-                (
                     accelerator_for("CmdOrCtrl+Alt+T").unwrap(),
                     Action::StartListen
-                ),
-                (
-                    accelerator_for("CmdOrCtrl+Alt+R").unwrap(),
-                    Action::ToggleCapture
-                ),
-                (
-                    accelerator_for("CmdOrCtrl+Shift+L").unwrap(),
-                    Action::ToggleLock
                 ),
             ]
         );
@@ -474,7 +448,7 @@ mod tests {
         let rebound = accelerator_for("Ctrl+Alt+J").unwrap();
         assert_eq!(add, vec![(rebound, Action::BringToFront)]);
         assert_eq!(drop, vec![(old, Action::BringToFront)]);
-        // The untouched four stay registered — no churn on their chords.
+        // The untouched global pair stays registered — no churn on its chord.
         assert_eq!(keep.len(), prev.len() - 1);
         assert!(keep.iter().all(|(a, _)| *a != old));
     }

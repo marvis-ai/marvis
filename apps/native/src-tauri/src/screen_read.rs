@@ -27,12 +27,12 @@ pub(crate) fn looks_like_screen_intent(text: &str) -> bool {
     INTENT_KEYWORDS.iter().any(|k| t.contains(k))
 }
 
-/// The user's attached images → one text description — a silent
-/// intermediate read used by the ask chain when the answering model
-/// rejects image input. All images ride
-/// one request in pick order, with the question quoted so the read
-/// focuses on what the ask needs. `Ok(None)` = cancelled; `Err` =
-/// provider failure (the caller hands off to the next candidate).
+/// The turn's images (attachments plus any ambient frame) → one text
+/// description — a silent intermediate read used by the ask chain when
+/// the answering model rejects image input. All images ride one request
+/// in pick order, with the question quoted so the read focuses on what
+/// the ask needs. `Ok(None)` = cancelled; `Err` = provider failure (the
+/// caller hands off to the next candidate).
 pub(crate) async fn describe_images(
     provider: &dyn Provider,
     images: &[Vec<u8>],

@@ -669,7 +669,7 @@ impl AskService {
         // The failover chain: `providers.order` minus disabled/unusable.
         // An empty chain is the "no usable provider" error — nothing to
         // fall back TO, so the card links straight to settings. The
-        // screen reader (`[vision]`), the armed preset's resolution, and
+        // fallback image describer (`[vision]`), the armed preset's resolution, and
         // its `{lang}` substitution all read under the same lock.
         let (candidates, vision, language, instruction, preset_hit, memory) = {
             let cfg = deps.config.lock();

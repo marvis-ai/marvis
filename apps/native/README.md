@@ -24,9 +24,9 @@ keys, storage — the webview is UI only.
 - **Ask** — type a question (`Enter` / `Cmd`/`Ctrl+Enter` sends,
   `Shift+Enter`
   adds a line): the latest captured screen frame goes with it and the
-  answer streams back as markdown. An optional **vision provider** reads
-  the frame first and answers over its text description, so chat
-  providers never need image support.
+  answer streams back as markdown. Images go straight to the answering
+  provider; an optional **vision provider** is the fallback describer —
+  it steps in only when a provider rejects image input.
 - **Provider failover chain** — OpenAI, Anthropic, Gemini, OpenRouter,
   Ollama, or any OpenAI-compatible endpoint (bring your own keys). Drag
   to re-rank, toggle to disable; a failed provider hands off to the next.
@@ -39,7 +39,9 @@ keys, storage — the webview is UI only.
 - **Screen capture** — continuous ~4 fps stream (ScreenCaptureKit on
   macOS, Windows.Graphics.Capture, XDG portal + PipeWire on Linux) into
   an in-memory ring buffer (120 frames / 64 MB, JPEG @ 384 px).
-  Screenshots are never written to disk.
+  Screenshots are never written to disk for API providers;
+  coding-agent CLIs receive them through private per-run temp files,
+  deleted after each run.
 - **Hotkeys** — `Cmd`/`Ctrl+Alt+Space` brings Marvis to the front and
   `Cmd`/`Ctrl+Alt+T` starts listening; those two are global and rebindable
   in Settings → Hotkeys. Screen recording, history, and the bar position
@@ -206,9 +208,10 @@ One webview bundle serves every window: each `WebviewWindow` loads
 
 ### How the pipelines flow
 
-- **Ask:** `ask_send` → newest `RingBuffer` frame → optional vision
-  provider describes it (`<screen_context>`) → try each candidate in
-  `providers.order` until one streams → both sides persist to
+- **Ask:** `ask_send` → newest `RingBuffer` frame rides as image
+  bytes → try each candidate in `providers.order` until one streams
+  (a candidate that rejects image input triggers one lazy vision
+  describe, then retries text-only) → both sides persist to
   `ai_messages` in the single `ask` session.
 - **Listen:** `MicSource` + `SystemAudioSource` → normalized 16 kHz mono
   `PcmChunk`s → `SttProvider` → `TurnAssembler` state machine (interim vs

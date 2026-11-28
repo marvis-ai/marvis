@@ -2515,7 +2515,7 @@ use crate::storage::Message;
     }
 
     /// The multimodal fallback: a candidate that rejects image input
-    /// triggers ONE vision read over the user's attachments, then the
+    /// triggers ONE vision read over the turn's images, then the
     /// SAME provider retries text-only with the `<attached_images>`
     /// block — the images are described, never silently dropped.
     #[tokio::test]

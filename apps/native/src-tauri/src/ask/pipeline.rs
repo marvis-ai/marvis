@@ -500,8 +500,9 @@ pub(crate) async fn send_chain(
     // unknowable — errors carry none).
     let mut usage = TokenUsage::default();
     // The multimodal fallback: when a chat candidate rejects image
-    // input, the vision reader describes the user's attachments ONCE —
-    // every later candidate's text-only retry reuses the block.
+    // input, the vision reader describes the turn's images — attachments
+    // plus any ambient frame — ONCE; every later candidate's
+    // text-only retry reuses the block.
     let mut image_fallback = ImageFallback {
         vision: vision.as_ref(),
         described: None,

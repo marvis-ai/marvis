@@ -740,7 +740,7 @@ fn provider_chain_requires_a_base_url_for_compatible() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// The screen reader is off until `vision.provider` names a usable
+/// The fallback image describer is off until `vision.provider` names a usable
 /// pick — keyed for hosted, `compat.base_url` + a model for
 /// compatible — and resolves its model from `vision.models` or the
 /// vision default.

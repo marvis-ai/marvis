@@ -40,10 +40,11 @@ keys, storage — the webview is UI only.
   macOS, Windows.Graphics.Capture, XDG portal + PipeWire on Linux) into
   an in-memory ring buffer (120 frames / 64 MB, JPEG @ 384 px).
   Screenshots are never written to disk.
-- **Hotkeys** — `Cmd`/`Ctrl+Alt+Space` brings Marvis to the front
-  (global, rebindable in Settings → Hotkeys). Additional global chords
-  control screen recording, listening, history, and the bar position lock.
-  Inside the bar: `Cmd`/`Ctrl+,` opens settings, `Enter` /
+- **Hotkeys** — `Cmd`/`Ctrl+Alt+Space` brings Marvis to the front and
+  `Cmd`/`Ctrl+Alt+T` starts listening; those two are global and rebindable
+  in Settings → Hotkeys. Screen recording, history, and the bar position
+  lock are rebindable in-app chords that fire only while the bar is
+  focused. Fixed bar keys: `Cmd`/`Ctrl+,` opens settings, `Enter` /
   `Cmd`/`Ctrl+Enter` sends, `Shift+Enter` adds a line.
 - **`marvis://` deep links** — `marvis://ask?text=…` asks; any other
   `marvis://*` link focuses the bar.
@@ -162,8 +163,8 @@ One webview bundle serves every window: each `WebviewWindow` loads
 │  AppState (lib.rs) — Mutex/Arc bundle wired via app.manage()              │
 │                                                                          │
 │  Gate: NeedsPermission ──(onboarding_done ∧ screen access)──> Main        │
-│   enter_main: full hotkey set + start capture                             │
-│   leave_main: cancel ask, stop capture, limited hotkeys                   │
+│   enter_main: start capture                                               │
+│   leave_main: cancel ask, stop capture                                    │
 │                                                                          │
 │  ask.rs     question + newest ring frame → failover chain → stream tokens │
 │  listen.rs  mic+system PCM → STT → TurnAssembler → transcripts, summaries │

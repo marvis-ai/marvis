@@ -207,15 +207,19 @@ snapped edges keep a 12px margin; panels drop 8px from the bar.
   (`#rrggbb`, `#3a7294` default); theme.ts applies it to `--accent` and
   every token downstream (`--primary`, soft/text variants, focus ring)
   derives live. The "one hue" rule holds — the user just picks which hue.
-- **Hotkeys** — the global, rebindable chords live in `[hotkeys]`:
-  `bring_to_front` (`CmdOrCtrl+Alt+Space`) raises and focuses the bar
-  without changing its shape; `toggle_capture`, `start_listen`,
-  `show_history`, and `toggle_lock` keep their menu actions. Clicking a
-  binding captures the next chord (modifier required, Esc cancels) and
-  writes it through `config_set`, which delta-swaps the registered set.
-  The rest are fixed keys inside the bar: `Cmd+,` opens settings while
-  the bar is active, `Enter` sends / `Shift+Enter` adds a line /
-  `Cmd+Enter` sends with the current screenshot at the input. No fixed
+- **Hotkeys** — the configurable chords live in `[hotkeys]`, grouped in
+  Settings by scope. The global group is `bring_to_front`
+  (`CmdOrCtrl+Alt+Space`, raises and focuses the bar without changing its
+  shape) and `start_listen` (`CmdOrCtrl+Alt+T`). The in-app group is
+  `toggle_capture`, `show_history`, and `toggle_lock`: the focused bar
+  webview matches those chords itself, so they never fire from another
+  app or from Settings. Clicking a binding captures the next chord
+  (modifier required, Esc cancels) and writes it through `config_set`;
+  global writes delta-swap the registered set. Capture/history/lock menu
+  items stay clickable but intentionally show no accelerator label. The
+  rest are fixed keys inside the bar: `Cmd+,` opens settings while the
+  bar is active, `Enter` sends / `Shift+Enter` adds a line / `Cmd+Enter`
+  sends with the current screenshot at the input. No fixed
   move/scroll/click-through/display shortcuts — the bar moves by drag
   or the Bar-tab picker.
 - Appearance control (Auto / Light / Dark segmented) lives in General;

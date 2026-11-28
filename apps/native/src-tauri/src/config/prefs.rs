@@ -601,10 +601,10 @@ fn is_false(v: &bool) -> bool {
 }
 
 /// The configurable bindings (Settings → Hotkeys rebinds each).
-/// `bring_to_front` raises and focuses the bar without changing its
-/// shape; the rest map to the shared menu's actions — the
-/// screen-recording toggle, meeting Listen, the history card, and the
-/// position lock. Every other key is fixed inside the bar webview:
+/// `bring_to_front` and `start_listen` are the two OS-global chords;
+/// screen recording, history, and the position lock are bar-local
+/// chords matched by the focused bar webview. Every other key is fixed
+/// inside the bar webview:
 /// `Cmd+,` opens settings while the bar is active, and at the input
 /// `Enter` sends / `Shift+Enter` adds a line / `Cmd+Enter` sends with
 /// the current screen frame.

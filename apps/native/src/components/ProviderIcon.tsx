@@ -90,14 +90,14 @@ export const providerMark = (
   return BY_ID[provider] ?? { Icon: LuSparkles };
 };
 
-// Every mark renders as one quiet silhouette — white at half opacity —
-// so brand colors never fight the bar's palette. Component marks take
-// it via `fill` overrides (the `:not([fill=none])` guard keeps
-// stroke-drawn lucide paths hollow); `<img>` svg files can't be
-// reached by CSS, so a brightness/invert filter flattens them instead.
-const TINT =
-  'fill-white/50 text-white/50 [&_*:not([fill=none])]:fill-white/50';
-const IMG_TINT = 'brightness-0 invert opacity-50';
+// Every mark renders as one quiet silhouette in the theme's muted
+// foreground — brand colors never fight the bar's palette. Component
+// marks take it via `fill` overrides (the `:not([fill=none])` guard
+// keeps stroke-drawn lucide paths hollow); `<img>` svg files can't be
+// reached by CSS, so brightness(0) flattens them to a black silhouette
+// and `.is-dark` inverts that to white — quiet in both themes.
+const TINT = 'text-fg-2 fill-current [&_*:not([fill=none])]:fill-current';
+const IMG_TINT = 'opacity-50 brightness-0 dark:invert';
 
 export const ProviderIcon = ({
   provider,

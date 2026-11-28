@@ -90,11 +90,11 @@ const drag = {
   over: false,
 };
 
-const render = (agents: AgentStatus[], c = config(), enabled = false) =>
+const render = (agents: AgentStatus[], c = config(), enabled = false, defId = 'devin') =>
   act(async () =>
     root.render(
       <ProviderCard
-        def={providerFor('devin')!}
+        def={providerFor(defId)!}
         data={prefsData(agents, c)}
         enabled={enabled}
         isPrimary={false}
@@ -220,4 +220,33 @@ test('a missing binary grays the card and locks the switch off even when enabled
   expect(liveRow.className).not.toContain('opacity-55');
   expect(enableSwitch()!.disabled).toBe(false);
   expect(enableSwitch()!.getAttribute('aria-checked')).toBe('true');
+});
+
+test('cli row head carries the brand tile and catalog pills', async () => {
+  await render([installed]);
+  // The tile sits inside the expander, marked for tests like data-prov-row.
+  const tile = expander().querySelector('[data-agent-tile]');
+  expect(tile).not.toBeNull();
+  // devin's mark is a component icon — an svg inside the tile.
+  expect(tile!.querySelector('svg')).not.toBeNull();
+  expect(expander().textContent).toContain('Cognition');
+  expect(expander().textContent).toContain('live models');
+});
+
+test('cli collapsed state text is the picked model or CLI default', async () => {
+  await render([installed], config('devin-1'));
+  expect(expander().textContent).toContain('devin-1');
+  await render([installed]);
+  expect(expander().textContent).toContain('CLI default');
+  // A missing binary keeps the one detection note — never a model.
+  await render([missing]);
+  expect(expander().textContent).toContain('not installed');
+  expect(expander().textContent).not.toContain('CLI default');
+});
+
+test('non-cli rows render neither tile nor pills', async () => {
+  await render([installed], config(), false, 'openai');
+  expect(expander().querySelector('[data-agent-tile]')).toBeNull();
+  expect(expander().textContent).not.toContain('Cognition');
+  expect(expander().textContent).not.toContain('effort');
 });

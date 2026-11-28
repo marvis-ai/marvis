@@ -30,6 +30,14 @@ export interface ProviderDef {
   /** Free-text effort token (opencode's `model#variant`) — the EFFORT
    * row renders as an input and merges into `--model`. */
   effortFree?: boolean;
+  /** Agents-tab pill badges after the row name — vendor + capability
+   * surface. Static catalog truth mirroring the backend spec table
+   * (same hand-maintained contract as `effortOptions`). */
+  badges?: string[];
+  /** The model list is fetched live from the CLI itself — mirrors
+   * `fetch_model_list`'s devin/opencode arms. Backs the Model row's
+   * "synced from CLI" label hint in the expanded card. */
+  liveModels?: boolean;
 }
 
 export const PROVIDERS: ProviderDef[] = [
@@ -73,6 +81,7 @@ export const PROVIDERS: ProviderDef[] = [
     cli: true,
     suggestedModels: ['sonnet', 'opus', 'haiku'],
     effortOptions: ['low', 'medium', 'high', 'xhigh', 'max'],
+    badges: ['Anthropic', 'effort'],
   },
   {
     id: 'codex',
@@ -81,6 +90,7 @@ export const PROVIDERS: ProviderDef[] = [
     keyOptional: true,
     cli: true,
     effortOptions: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+    badges: ['OpenAI', 'effort'],
   },
   {
     id: 'opencode',
@@ -89,6 +99,8 @@ export const PROVIDERS: ProviderDef[] = [
     keyOptional: true,
     cli: true,
     effortFree: true,
+    badges: ['open-source', 'live models'],
+    liveModels: true,
   },
   {
     id: 'gemini-cli',
@@ -96,6 +108,7 @@ export const PROVIDERS: ProviderDef[] = [
     keyPlaceholder: '',
     keyOptional: true,
     cli: true,
+    badges: ['Google'],
   },
   {
     id: 'devin',
@@ -105,6 +118,8 @@ export const PROVIDERS: ProviderDef[] = [
     cli: true,
     // Short names always resolve to the family's latest (docs.devin.ai/cli/models)
     suggestedModels: ['swe', 'opus', 'sonnet', 'codex', 'gemini'],
+    badges: ['Cognition', 'live models'],
+    liveModels: true,
   },
   {
     id: 'pi',
@@ -113,6 +128,7 @@ export const PROVIDERS: ProviderDef[] = [
     keyOptional: true,
     cli: true,
     effortOptions: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+    badges: ['Inflection', 'effort'],
   },
 ];
 

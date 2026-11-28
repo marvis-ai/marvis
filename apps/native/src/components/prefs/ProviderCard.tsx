@@ -64,6 +64,7 @@ import {
   cn,
 } from '@/lib/classes';
 import { ModelPopover } from '@/components/ModelPopover';
+import { ProviderIcon } from '@/components/ProviderIcon';
 import { Switch } from './bits';
 import type { PrefsData } from './types';
 
@@ -174,11 +175,12 @@ export const ProviderCard = ({
   const switchOn = enabled && !cliMissing;
 
   // Prototype state text: masked key + chosen model (`…7B2q · gpt-4o`).
-  // A cli head shows no path — that lives in the open body; only a
-  // missing binary earns a note in the collapsed row.
+  // A cli head shows no path — that lives in the open body; the collapsed
+  // row carries the picked model (or the 'CLI default' fallback), and a
+  // missing binary keeps its detection note instead.
   const stateText = def.cli
     ? agent?.installed
-      ? ''
+      ? remembered || 'CLI default'
       : 'not installed'
     : def.id === 'ollama'
       ? 'local · no key needed'
@@ -383,7 +385,25 @@ export const ProviderCard = ({
                 : 'bg-[color-mix(in_oklch,var(--fg)_20%,transparent)]',
             )}
           />
+          {def.cli && (
+            <span
+              data-agent-tile
+              className='grid size-7 flex-none place-items-center rounded-md border border-border bg-fg-soft'>
+              <ProviderIcon
+                provider={def.id}
+                className='size-4'
+              />
+            </span>
+          )}
           <span className='text-[13.5px] font-semibold'>{label}</span>
+          {def.cli &&
+            def.badges?.map((b) => (
+              <span
+                key={b}
+                className='flex-none rounded-full border border-border px-1.5 py-px text-[10px] font-medium text-muted-foreground'>
+                {b}
+              </span>
+            ))}
           <span
             className={cn(
               'ml-auto max-w-65 truncate font-mono text-[10.5px]',

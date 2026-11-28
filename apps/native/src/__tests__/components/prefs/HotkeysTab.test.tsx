@@ -14,9 +14,14 @@ Object.assign(globalThis, {
 });
 const { createRoot } = await import('react-dom/client');
 
+const invokes: { command: string; args?: unknown }[] = [];
 mock.module('@tauri-apps/api/core', () => ({
   convertFileSrc: (path: string) => path,
-  invoke: (command: string) => {
+  invoke: (command: string, args?: unknown) => {
+    invokes.push({ command, args });
+    if (command === 'config_set') {
+      return Promise.resolve({});
+    }
     throw new Error(`Unexpected command: ${command}`);
   },
 }));
@@ -48,6 +53,7 @@ const data: PrefsData = {
 let host: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 beforeEach(() => {
+  invokes.length = 0;
   host = document.createElement('div');
   document.body.appendChild(host);
   root = createRoot(host);
@@ -95,4 +101,28 @@ test('groups global and in-app hotkeys with descriptions', async () => {
     expect(text).toContain(description);
   }
   expect(host.querySelectorAll('button[title="Click to rebind"]').length).toBe(5);
+});
+
+test('rebinding uses the physical key when macOS Option transforms key', async () => {
+  await act(async () => root.render(<HotkeysTab data={data} />));
+  const button = host.querySelectorAll<HTMLButtonElement>(
+    'button[title="Click to rebind"]',
+  )[2];
+  await act(async () => button.click());
+  await act(async () => {
+    window.dispatchEvent(
+      new window.KeyboardEvent('keydown', {
+        key: '®',
+        code: 'KeyR',
+        metaKey: true,
+        altKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  expect(invokes).toContainEqual({
+    command: 'config_set',
+    args: { key: 'hotkeys.toggle_capture', value: 'Cmd+Alt+R' },
+  });
 });

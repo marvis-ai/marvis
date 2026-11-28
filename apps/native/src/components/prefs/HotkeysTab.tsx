@@ -75,10 +75,13 @@ const HELD_MODIFIERS = new Set([
   'Fn',
 ]);
 
-/** `KeyboardEvent.key` → the accelerator token `parse_accelerator`
- * accepts. Single letters/digits and the spec's symbol set pass
- * verbatim (letters uppercased); arrows and friends get named. */
-const keyToken = (key: string): string | null => {
+/** Keyboard event → the accelerator token `parse_accelerator`
+ * accepts. Prefer the physical `code`: macOS Option can transform
+ * `key` into composition characters (`®` for KeyR), while the Rust
+ * accelerator grammar is physical-key shaped. Letters digits and the
+ * spec's symbol set pass verbatim (letters uppercased); arrows and
+ * friends get named. */
+const keyToken = (key: string, code?: string): string | null => {
   const named: Record<string, string> = {
     Enter: 'Enter',
     Tab: 'Tab',
@@ -88,8 +91,29 @@ const keyToken = (key: string): string | null => {
     ArrowDown: 'Down',
     ArrowLeft: 'Left',
     ArrowRight: 'Right',
+    Space: 'Space',
     ' ': 'Space',
   };
+  const punctuation: Record<string, string> = {
+    Slash: '/',
+    BracketLeft: '[',
+    BracketRight: ']',
+    Backslash: '\\',
+    Backquote: '`',
+    Comma: ',',
+    Period: '.',
+    Minus: '-',
+    Equal: '=',
+    Semicolon: ';',
+    Quote: "'",
+  };
+  if (code) {
+    if (/^Key[A-Z]$/.test(code)) return code.slice(3);
+    if (/^Digit\d$/.test(code)) return code.slice(5);
+    if (named[code]) return named[code];
+    if (punctuation[code]) return punctuation[code];
+    if (/^F\d{1,2}$/.test(code)) return code;
+  }
   if (named[key]) {
     return named[key];
   }
@@ -133,7 +157,7 @@ export const HotkeysTab = ({ data }: { data: PrefsData }) => {
         setHint('Add ⌘, ⌃ or ⌥ — a bare key would fire while typing');
         return;
       }
-      const token = keyToken(e.key);
+      const token = keyToken(e.key, e.code);
       if (!token) {
         return;
       }

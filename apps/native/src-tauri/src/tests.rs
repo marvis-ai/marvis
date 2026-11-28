@@ -871,3 +871,20 @@ fn provider_set_effort_is_in_the_command_contract() {
     let prefs = include_str!("config/prefs.rs");
     assert!(prefs.contains("pub efforts:"));
 }
+
+#[test]
+fn overlay_windows_never_pin_always_on_top() {
+    for (name, src) in [
+        ("windows/build.rs", include_str!("windows/build.rs")),
+        ("windows/pool.rs", include_str!("windows/pool.rs")),
+    ] {
+        assert!(
+            !src.contains(concat!(".always", "_on_top(true)")),
+            "{name} must not build windows always-on-top"
+        );
+        assert!(
+            !src.contains(concat!("set_always", "_on_top")),
+            "{name} must not change the always-on-top level"
+        );
+    }
+}

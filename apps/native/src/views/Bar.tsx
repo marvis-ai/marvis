@@ -1,5 +1,5 @@
 /**
- * The always-on-top bar (`?view=bar`) — the UNIFIED window. Two shapes:
+ * The floating bar (`?view=bar`) — the UNIFIED window. Two shapes:
  *
  *  - Pill modes (mini | input | permission): the 172⇄600×64 capsule⇄
  *    input morph — the capsule IS the window under liquid glass, so

@@ -266,7 +266,6 @@ impl WindowPool {
             },
         );
         let _ = win.show();
-        let _ = win.set_always_on_top(true);
         movement::animate(&win, target, ANIM_DUR);
     }
 
@@ -337,9 +336,6 @@ impl WindowPool {
 
     pub fn hide_prefs(&self) {
         if let Some(win) = &self.prefs {
-            // Drop the focused-only float before hiding — a hidden
-            // window must never hold the always-on-top level.
-            let _ = win.set_always_on_top(false);
             let _ = win.hide();
         }
     }

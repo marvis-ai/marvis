@@ -104,11 +104,10 @@ const CHAT_DEFAULT_H: f64 = 480.0;
 const CARD_RADIUS: f64 = 18.0;
 /// The preferences window — a decorated macOS window backed by the
 /// AbuttedSidebar liquid-glass material (transparent titlebar, traffic
-/// lights overlaying the sidebar column), not an overlay panel. It
-/// floats only while
-/// focused — the bar keeps its global always-on-top level. Label
-/// `prefs`, `?view=prefs`; it hosts both the settings sidebar and
-/// the onboarding wizard, switched by `prefs:mode` emits.
+/// lights overlaying the sidebar column), not an overlay panel. It uses
+/// normal z-order like every Marvis window. Label `prefs`,
+/// `?view=prefs`; it hosts both the settings sidebar and the onboarding
+/// wizard, switched by `prefs:mode` emits.
 pub const PREFS_LABEL: &str = "prefs";
 const PREFS_W: f64 = 720.0;
 const PREFS_H: f64 = 520.0;

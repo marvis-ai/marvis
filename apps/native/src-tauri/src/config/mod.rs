@@ -117,8 +117,8 @@ impl Config {
         }
 
         // The vision pick is stricter than the chain's: an id outside
-        // `is_vision` (or junk) turns the reader off rather than letting
-        // a hand-edited file name a provider the UI can't represent.
+        // `is_vision` (or junk) turns the fallback describer off rather
+        // than letting a hand-edited file name a provider the UI can't represent.
         let vision = |id: &str| ProviderKind::from_str(id).is_some_and(|k| k.is_vision());
         if !self.vision.provider.is_empty() && !vision(&self.vision.provider) {
             self.vision.provider.clear();

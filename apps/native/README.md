@@ -38,7 +38,7 @@ keys, storage — the webview is UI only.
   tiny / base / small models downloaded on demand from Hugging Face).
 - **Screen capture** — continuous ~4 fps stream (ScreenCaptureKit on
   macOS, Windows.Graphics.Capture, XDG portal + PipeWire on Linux) into
-  an in-memory ring buffer (120 frames / 64 MB, JPEG @ 384 px).
+  an in-memory ring buffer (120 frames / 64 MB, JPEG capped at 1600 px wide).
   Screenshots are never written to disk for API providers;
   coding-agent CLIs receive them through private per-run temp files,
   deleted after each run.

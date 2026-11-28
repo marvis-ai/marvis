@@ -20,10 +20,9 @@
 //! the first-question fallback until it lands, then `sessions:changed`
 //! refreshes it; a `stop` can't recall it, so an ended session still
 //! gets named). A provider `MultimodalUnsupported` rejection retries
-//! once text-only (per attempt): a screen frame is simply dropped,
-//! while the user's own attachments are first described by the
-//! `[vision]` reader into an `<attached_images>` block — never
-//! silently discarded.
+//! once text-only (per attempt): the turn's attachments and ambient
+//! frame are first described together by the `[vision]` reader into an
+//! `<attached_images>` block — never silently discarded.
 //!
 //! Runs are PER-SESSION and concurrent: [`AskService::send`] resolves
 //! the run's session up-front, registers it in the `runs` table, and

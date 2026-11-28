@@ -233,6 +233,60 @@ fn extract_images(msgs: &[ChatMessage]) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// Claude's stream-json stdin: ONE user event whose content blocks
+/// interleave the serialized transcript with base64 JPEG image blocks
+/// in exact part order — positions are precise, so no `[image N]`
+/// markers are needed. Ends with a newline (NDJSON); EOF after the
+/// line starts the run.
+fn claude_image_input(msgs: &[ChatMessage]) -> String {
+    use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+    let mut blocks: Vec<Value> = Vec::new();
+    let mut text = String::new();
+    macro_rules! flush_text {
+        () => {
+            // Whitespace-only text is separator residue (a message that
+            // ends in an image leaves one trailing '\n' behind) — it
+            // carries no content and must not become its own block.
+            if !text.trim().is_empty() {
+                blocks.push(serde_json::json!({"type": "text", "text": std::mem::take(&mut text)}));
+            }
+        };
+    }
+    for m in msgs.iter().filter(|m| m.role != Role::System) {
+        match m.role {
+            Role::System => {}
+            Role::User => text.push_str("User:\n"),
+            Role::Assistant => text.push_str("Assistant:\n"),
+        }
+        for part in &m.content {
+            match part {
+                ContentPart::Text(t) => {
+                    text.push_str(t);
+                    text.push('\n');
+                }
+                ContentPart::ImageJpeg(bytes) => {
+                    flush_text!();
+                    blocks.push(serde_json::json!({
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": "image/jpeg",
+                            "data": B64.encode(bytes),
+                        }
+                    }));
+                }
+            }
+        }
+        text.push('\n');
+    }
+    flush_text!();
+    let event = serde_json::json!({
+        "type": "user",
+        "message": {"role": "user", "content": blocks},
+    });
+    format!("{event}\n")
+}
+
 /// Embedded-system fallback for agents with no per-run system channel.
 /// The wrapper marks the instructions as application-owned data rather
 /// than opening user text; it is not a security boundary, so embedded
@@ -632,15 +686,17 @@ impl AgentProvider {
         on_token: &mut (dyn FnMut(&str) + Send),
     ) -> Result<StreamReply, LlmError> {
         let images = extract_images(msgs);
-        // Claude's inline stream-json input lands separately — until then it
-        // keeps the upfront rejection so its fallback stays honest.
-        if !images.is_empty() && self.spec.bin == "claude" {
-            return Err(LlmError::MultimodalUnsupported);
-        }
         let system = system_text(msgs);
-        let mut prompt = match self.spec.system_prompt {
-            SystemPromptDelivery::Embedded => serialize_prompt(msgs),
-            _ => serialize_conversation(msgs),
+        // Claude takes images inline as stream-json blocks — no temp files;
+        // every other agent uses the file transport below.
+        let claude_inline = self.spec.bin == "claude" && !images.is_empty();
+        let mut prompt = if claude_inline {
+            claude_image_input(msgs)
+        } else {
+            match self.spec.system_prompt {
+                SystemPromptDelivery::Embedded => serialize_prompt(msgs),
+                _ => serialize_conversation(msgs),
+            }
         };
         // File transports: private per-run temp images, reaped by the guard
         // on every exit. The manifest correlates `[image N]` markers with
@@ -649,7 +705,7 @@ impl AgentProvider {
         // which must outlive `child.wait()` below (declared before `child`,
         // so it drops after it).
         let mut image_files: Vec<PathBuf> = Vec::new();
-        let _image_guard = if images.is_empty() {
+        let _image_guard = if images.is_empty() || claude_inline {
             TempDirGuard(None)
         } else {
             let (guard, files) = write_image_files(&images).await?;
@@ -724,7 +780,7 @@ impl AgentProvider {
         cmd.args(self.argv(
             prompt_file.0.as_deref(),
             &system,
-            &ImageArgs { files: &image_files, stream_json_input: false },
+            &ImageArgs { files: &image_files, stream_json_input: claude_inline },
         ))
             .envs(self.env_overrides(system_file.0.as_deref()))
             .current_dir(run_workdir)
@@ -1504,6 +1560,9 @@ mod tests {
         let stdin = std::fs::read_to_string(dir.join("captured-stdin")).unwrap();
         assert!(args.contains("--system-prompt"));
         assert!(args.contains("Marvis Live Copilot"));
+        // Image-free runs keep the plain-text stdin protocol — the
+        // stream-json input format is only for inline image blocks.
+        assert!(!args.contains("--input-format"), "argv: {args}");
         assert!(!stdin.contains("Marvis Live Copilot"));
         assert!(stdin.contains("User:\nWho are you?"));
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1822,12 +1881,90 @@ You are Marvis, a live-meeting copilot developed by Marvis. You help the user un
         assert!(!root.exists(), "image temp dir must be reaped on drop");
     }
 
+    #[test]
+    fn claude_image_input_interleaves_text_and_image_blocks() {
+        let msgs = vec![
+            ChatMessage::text(Role::System, "sys"),
+            ChatMessage::user_with_images("what is this?", vec![vec![1, 2, 3]]),
+        ];
+        let line = claude_image_input(&msgs);
+        assert!(line.ends_with('\n'));
+        // NDJSON: exactly one event line — embedded newlines stay escaped.
+        assert_eq!(line.matches('\n').count(), 1);
+        let v: Value = serde_json::from_str(line.trim_end()).unwrap();
+        assert_eq!(v["type"], "user");
+        assert_eq!(v["message"]["role"], "user");
+        let content = v["message"]["content"].as_array().unwrap();
+        let types: Vec<&str> = content.iter().map(|b| b["type"].as_str().unwrap()).collect();
+        assert_eq!(types, ["text", "image"]);
+        assert!(content[0]["text"].as_str().unwrap().contains("User:\nwhat is this?"));
+        assert_eq!(content[1]["source"]["type"], "base64");
+        assert_eq!(content[1]["source"]["media_type"], "image/jpeg");
+        use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+        let bytes = B64.decode(content[1]["source"]["data"].as_str().unwrap()).unwrap();
+        assert_eq!(bytes, vec![1u8, 2, 3]);
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
-    async fn claude_still_rejects_images_until_inline_input_lands() {
-        let p = AgentProvider::for_test(&CLAUDE_SPEC, "/bin/cat".into());
-        let msgs = vec![ChatMessage::user_with_image("see", vec![1, 2])];
-        let err = p.stream_chat(&msgs, &mut |_| {}).await.unwrap_err();
-        assert!(matches!(err, LlmError::MultimodalUnsupported));
+    async fn claude_image_run_uses_stream_json_stdin_without_temp_files() {
+        let dir = std::env::temp_dir().join(format!("marvis-claude-img-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("fake-claude");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > captured-args\ncat > captured-stdin\nprintf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\",\"usage\":{}}'\n",
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let p = AgentProvider {
+            workdir: dir.to_string_lossy().to_string(),
+            ..AgentProvider::for_test(&CLAUDE_SPEC, bin)
+        };
+        // Snapshot-set comparison, not a count: parallel tests in this
+        // process share the pid prefix, so a concurrent file-agent test
+        // can create/reap its own dir mid-run and skew a count. The
+        // settle poll below handles the remaining overlap — a foreign
+        // in-flight dir at the check instant is reaped within ms, while
+        // a real leak of ours would persist (same idiom as
+        // `temp_prompt_file_reaped_when_agent_errors`).
+        let image_dirs = || {
+            let prefix = format!("marvis-agent-images-{}-", std::process::id());
+            std::fs::read_dir(std::env::temp_dir())
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .map(|e| e.file_name())
+                .filter(|n| n.to_string_lossy().starts_with(&prefix))
+                .collect::<Vec<_>>()
+        };
+        let before = image_dirs();
+        let msgs = vec![
+            ChatMessage::text(Role::System, "sys"),
+            ChatMessage::user_with_image("what color?", vec![9, 9]),
+        ];
+        let reply = p.stream_chat(&msgs, &mut |_| {}).await.unwrap();
+        assert_eq!(reply.full, "ok");
+        let args = std::fs::read_to_string(dir.join("captured-args")).unwrap();
+        assert!(args.contains("--input-format"), "argv: {args}");
+        assert!(args.contains("stream-json"));
+        let stdin = std::fs::read_to_string(dir.join("captured-stdin")).unwrap();
+        let v: Value = serde_json::from_str(stdin.trim()).unwrap();
+        assert_eq!(v["type"], "user");
+        assert!(v["message"]["content"].as_array().unwrap().iter().any(|b| b["type"] == "image"));
+        let mut leaked = Vec::new();
+        for _ in 0..100 {
+            leaked = image_dirs()
+                .into_iter()
+                .filter(|n| !before.contains(n))
+                .collect();
+            if leaked.is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(leaked.is_empty(), "claude must not write image temp files: {leaked:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

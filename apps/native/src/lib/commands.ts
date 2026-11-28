@@ -112,10 +112,11 @@ export interface CompatPrefs {
   base_url: string;
 }
 
-/** `[vision]` section — the dedicated screen reader. `provider` is a
- * vision-capable provider id or `''` (off — frames attach to the
- * answering chat provider); `models.<id>` is its per-provider model
- * memory, same shape as `providers.models`. Keys and the compat
+/** `[vision]` section — the fallback image describer. Images go straight
+ * to the answering provider or agent; `provider` is a vision-capable id
+ * invoked once after a multimodal rejection, or `''` (off — the rejection
+ * fails over to the next chain provider). `models.<id>` is its per-provider
+ * model memory, same shape as `providers.models`. Keys and the compat
  * endpoint are shared with the provider rows above. */
 export interface VisionPrefs {
   provider: string;

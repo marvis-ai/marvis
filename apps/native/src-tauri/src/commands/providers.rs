@@ -153,13 +153,14 @@ pub(crate) fn provider_candidates(cfg: &Config, ks: &Keystore) -> Vec<ProviderCa
         .collect()
 }
 
-/// The configured screen reader (`[vision]`): `vision.provider` resolved
+/// The configured fallback image describer (`[vision]`), used only after
+/// an answering candidate rejects image input: `vision.provider` resolved
 /// the same way as a chain candidate — key where one is required,
 /// `compat.base_url` for a compatible endpoint, a resolvable model from
 /// `vision.models.<id>` or the provider's vision default — but
 /// INDEPENDENT of `providers.order`/`disabled` (a chat-disabled provider
-/// may still read the screen). `None` = off or unusable; the ask then
-/// attaches the frame to the answering provider as before.
+/// may still describe images). `None` = off or unusable; a multimodal
+/// rejection then hands off to the next candidate without a text-only retry.
 pub(crate) fn vision_candidate(cfg: &Config, ks: &Keystore) -> Option<ProviderCandidate> {
     let kind = ProviderKind::from_str(&cfg.vision.provider).filter(|k| k.is_vision())?;
     let api_key = ks.key(kind.as_str());

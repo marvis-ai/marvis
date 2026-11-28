@@ -158,10 +158,10 @@ impl ProviderKind {
         self.is_cli()
     }
 
-    /// Selectable as the dedicated screen reader (Settings → Providers →
-    /// Screen reading): the hosted vision APIs plus a compatible endpoint.
+    /// Selectable as the fallback image describer (Settings → Providers →
+    /// Vision): the hosted vision APIs plus a compatible endpoint.
     /// Anthropic and Ollama can read images too, but aren't in the pick
-    /// list — the chain still passes frames to them directly.
+    /// list — the chain passes images to them directly.
     pub fn is_vision(&self) -> bool {
         matches!(
             self,
@@ -473,8 +473,8 @@ pub(crate) fn static_models(kind: ProviderKind) -> &'static [&'static str] {
     }
 }
 
-/// What the screen reader resolves to when `vision.models.<id>` is
-/// empty — cheap/fast vision models, not the chat flagships. A
+/// What the fallback image describer resolves to when `vision.models.<id>`
+/// is empty — cheap/fast vision models, not the chat flagships. A
 /// compatible endpoint gets no default: its model id is free text in
 /// Settings (there's no static catalog to guess from).
 pub(crate) fn vision_default_model(kind: ProviderKind) -> Option<&'static str> {

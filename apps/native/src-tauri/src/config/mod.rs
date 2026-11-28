@@ -33,7 +33,7 @@ pub struct Config {
     pub hotkeys: BTreeMap<String, String>,
     pub window: WindowPrefs,
     pub compat: CompatPrefs,
-    /// The dedicated screen reader — see [`VisionPrefs`].
+    /// The fallback image describer — see [`VisionPrefs`].
     pub vision: VisionPrefs,
     /// User-defined prompt presets — see [`PromptPrefs`].
     pub prompts: PromptPrefs,

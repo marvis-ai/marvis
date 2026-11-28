@@ -1,10 +1,10 @@
 /**
- * Screen reading — the dedicated vision reader (`[vision]` config), the
- * Vision tab under Settings → Providers. When a provider is picked, an
- * ask with a frame sends the screenshot to this model FIRST: its reply
- * is a text description the failover chain then answers over, so chat
- * providers never need image support. "Off" attaches the frame to the
- * answering provider directly, as before.
+ * Screen reading fallback — the optional vision describer (`[vision]`
+ * config), the Vision tab under Settings → Providers. Images normally
+ * go straight to the answering provider or agent: this model is only
+ * invoked after a provider rejects image input — it describes the
+ * turn's images once so the text-only retry can still answer. "Off"
+ * means a multimodal rejection fails over to the next chain provider.
  *
  * The provider pick is a `ToggleGroup` (single-select; "Off" writes
  * `vision.provider = ''`). The group's `bg-muted`/`border-input`
@@ -136,9 +136,9 @@ export const VisionSection = ({ data }: { data: PrefsData }) => {
   return (
     <>
       <p className={SUB}>
-        A separate vision model describes each screenshot and hands the text to
-        your chat provider — the LLM chain never needs image support. Keys and
-        the compatible endpoint come from the LLM tab.
+        A fallback vision model. Images go straight to the answering provider —
+        this model only steps in when that provider can't read images, describing
+        them once so the retry can still answer.
       </p>
 
       <div className={cn(PROV_CARD, 'border-border')}>

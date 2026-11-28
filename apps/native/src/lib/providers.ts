@@ -148,10 +148,10 @@ export const CLI_BINS: Record<string, string> = {
 export const providerFor = (id: string): ProviderDef | undefined =>
   PROVIDERS.find((p) => p.id === id);
 
-/** The screen-reader pick list (Settings → Providers → Screen reading)
+/** The fallback image-describer pick list (Settings → Providers → Vision)
  * — mirrors `ProviderKind::is_vision` on the Rust side. Anthropic and
- * Ollama read images but aren't offered; the chain still passes frames
- * to them directly when the reader is off. */
+ * Ollama read images but aren't offered; answering providers and agents
+ * receive images directly first. */
 export const VISION_PROVIDERS: ProviderDef[] = PROVIDERS.filter((p) =>
   ['openai', 'gemini', 'openrouter', 'compatible'].includes(p.id),
 );

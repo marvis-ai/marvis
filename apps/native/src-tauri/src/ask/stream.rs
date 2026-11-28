@@ -1,10 +1,10 @@
 use super::*;
 
 /// The run's multimodal fallback — the `[vision]` provider describes
-/// the user's attachments when a chat candidate can't take image
-/// input. `described` memoizes the `<attached_images>`
-/// block: one vision read per run, shared by every candidate's
-/// text-only retry.
+/// the turn's images (attachments plus any ambient frame) when a
+/// candidate can't take image input. `described` memoizes the
+/// `<attached_images>` block: one vision read per run, shared by every
+/// candidate's text-only retry.
 pub(super) struct ImageFallback<'a> {
     pub(super) vision: Option<&'a ProviderCandidate>,
     pub(super) described: Option<String>,
@@ -241,12 +241,12 @@ pub(super) async fn stream_once(
 
 /// `[system] + history + [user]` — history rows may carry their own
 /// persisted images; the new user turn pairs `text` with the composer
-/// `images` first and the frame's JPEG after when one was captured —
-/// screen material rides as image bytes, never a text description;
-/// text-only otherwise (and on the frame-dropping retry).
-/// On the attachment-describe retry the caller passes `attached` — the
-/// vision reader's `<attached_images>` text — and no image parts, so a
-/// text-only model sees the images' content without their bytes.
+/// `images` first and the frame's JPEG after when one was captured, so
+/// the first attempt sends screen material as image bytes. On the
+/// vision-described retry the caller passes `attached` — the
+/// `<attached_images>` text for the turn's attachments and frame
+/// together — and no image parts, so a text-only model sees the images'
+/// content without their bytes.
 /// The system message is
 /// `live_system_prompt_with_profile(language, instruction, profile, compaction)` —
 /// the armed `instruct` preset's text after the language directive, followed

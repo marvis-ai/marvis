@@ -312,8 +312,9 @@ pub(crate) fn serialize_prompt(msgs: &[ChatMessage]) -> String {
 }
 
 /// `PromptVia::TempFile` prompt path. The file holds the serialized
-/// prompt — including any `<screen_context>` — so a drop guard reaps
-/// it on every `stream_chat_inner` exit, not just the success path.
+/// prompt — including any `<screen_context>` passed through from older
+/// history rows — so a drop guard reaps it on every `stream_chat_inner`
+/// exit, not just the success path.
 struct PromptFileGuard(Option<PathBuf>);
 
 impl Drop for PromptFileGuard {

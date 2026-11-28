@@ -39,8 +39,10 @@ your device except the requests you send to the providers you choose.
   the latest screen frame, sends it with your prompt to your LLM, and
   streams the answer back as markdown. Screen content stays in an
   in-memory ring buffer (~60 s horizon, capped at 120 frames / 64 MB) —
-  screenshots are never written to disk. An optional **vision provider**
-  can read the frame first and answer over its text description.
+  never written to disk for API providers; coding-agent CLIs receive
+  frames through private per-run temp files (`0600` where mode bits
+  exist), deleted after each run. An optional **vision provider**
+  describes images only after the answering provider rejects image input.
 - **Listen** — dual-channel meeting capture: mic ("me") + system audio
   ("them") → streaming speech-to-text → live transcript with speaker labels
   → rolling AI summaries every 5 turns.
@@ -167,9 +169,10 @@ bytes never cross that boundary. See
 
 ## Data locations
 
-Everything Marvis writes lives in a single dotdir — `~/.marvis`
+Persistent data lives in a single dotdir — `~/.marvis`
 (`%USERPROFILE%\.marvis` on Windows), created `0700` where the OS has
-mode bits — no platform application-data dir, no temp files:
+mode bits — no platform application-data dir. Coding-agent hand-offs use
+private per-run temp files outside it, deleted after each run.
 
 ```text
 ~/.marvis/

@@ -37,6 +37,14 @@ pub(crate) fn window_focus_bar(app: AppHandle) {
     }
 }
 
+/// Bar-local hotkey boundary for the position lock — same config write
+/// and menu refresh as the Lock menu item.
+#[tauri::command]
+pub(crate) fn window_toggle_lock(app: AppHandle) {
+    let locked = app.state::<AppState>().config.lock().window.bar_locked;
+    set_bar_locked(&app, !locked);
+}
+
 /// Same entry point as the bar's `Cmd+,` and the tray's Settings item —
 /// `section` deep-links a prefs surface ("providers.agents" …); the
 /// tray/shortcut pass none. Main-thread for the `show_prefs` reason.

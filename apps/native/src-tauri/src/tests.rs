@@ -888,3 +888,19 @@ fn overlay_windows_never_pin_always_on_top() {
         );
     }
 }
+
+/// The bar-local capture/lock hotkeys invoke narrow commands rather than
+/// duplicating state transitions in the webview; both commands reuse the
+/// same Rust boundaries as the menu actions.
+#[test]
+fn in_app_hotkey_commands_are_registered_and_reuse_shared_boundaries() {
+    let lib = include_str!("lib.rs");
+    assert!(lib.contains(concat!("capture", "_toggle,")));
+    assert!(lib.contains(concat!("window", "_toggle_lock,")));
+    assert!(include_str!("commands/capture.rs")
+        .contains("pub(crate) fn capture_toggle(app: AppHandle)"));
+    assert!(include_str!("commands/capture.rs").contains("toggle_capture(&app)"));
+    assert!(include_str!("commands/windows.rs")
+        .contains("pub(crate) fn window_toggle_lock(app: AppHandle)"));
+    assert!(include_str!("commands/windows.rs").contains("set_bar_locked(&app, !locked)"));
+}

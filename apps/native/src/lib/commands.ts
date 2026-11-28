@@ -726,6 +726,9 @@ export const windowSetChatOpen = (open: boolean) =>
  * bring-to-front hotkey and by explicit menu-driven conversation reveals. */
 export const windowFocusBar = () => invoke<void>('window_focus_bar');
 
+/** Bar-local hotkey for the persisted bar-position lock. */
+export const windowToggleLock = () => invoke<void>('window_toggle_lock');
+
 /** The pill⇄input morph resizes the window itself (the capsule IS the
  * window under liquid glass) — report `expanded` so Rust can animate
  * the idle 172 ⇄ expanded 600 width change. */
@@ -758,6 +761,10 @@ export const permissionsOpenPrefs = (section: string) =>
 export const captureStart = () => invoke<CaptureStatus>('capture_start');
 export const captureStop = () => invoke<CaptureStatus>('capture_stop');
 export const captureStatus = () => invoke<CaptureStatus>('capture_status');
+
+/** Bar-local recorder hotkey — the menu action's primary-display
+ *  toggle, distinct from the record button's picker flow. */
+export const captureToggle = () => invoke<void>('capture_toggle');
 
 /** The record button's start path — the native content-sharing picker
  *  (window / display / application). The Rust command returns `()`, so
@@ -867,7 +874,7 @@ export const memoryHistory = (id: number) =>
 export const configGet = () => invoke<Config>('config_get');
 
 /**
- * Writable keys only: `hotkeys.bring_to_front`, `window.bar_x`, `window.bar_y`
+ * Writable keys only: `hotkeys.<action>`, `window.bar_x`, `window.bar_y`
  * (number sets, null clears), `app.onboarding_done` (bool),
  * `app.appearance` (`'auto'|'light'|'dark'`), `app.accent` (`'#rrggbb'`,
  * `''` resets), `app.main_language` (`'en'|'zh'|'ja'|'ko'|'fr'|'es'`),

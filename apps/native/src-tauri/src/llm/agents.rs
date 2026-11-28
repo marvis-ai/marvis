@@ -863,7 +863,7 @@ impl AgentProvider {
         let screen_embedded_reply = self.spec.system_prompt == SystemPromptDelivery::Embedded
             && !system.trim().is_empty();
         while let Ok(Some(line)) = lines.next_line().await {
-            for parsed in parser.line(&line)?.into_iter() {
+            for parsed in parser.line(&line).map_err(map_parser_error)?.into_iter() {
                 if let Some(t) = parsed.token {
                     if !screen_embedded_reply {
                         on_token(&t);
@@ -947,6 +947,23 @@ impl AgentProvider {
                 self.bin.display()
             ))),
         }
+    }
+}
+
+/// Structured protocol errors bypass the stderr/exit mapping. Classify
+/// them at the single point every parser error enters the stream result
+/// so an agent's image rejection still arms the lazy vision fallback.
+fn map_parser_error(err: LlmError) -> LlmError {
+    match err {
+        LlmError::Cli(message) => {
+            let hay = message.to_lowercase();
+            if IMAGE_UNSUPPORTED_PATTERNS.iter().any(|p| hay.contains(p)) {
+                LlmError::MultimodalUnsupported
+            } else {
+                LlmError::Cli(message)
+            }
+        }
+        err => err,
     }
 }
 
@@ -2002,6 +2019,32 @@ You are Marvis, a live-meeting copilot developed by Marvis. You help the user un
         // Unrelated errors stay Cli.
         let err = map_exit_error(Some(1), "boom", "", &CODEX_SPEC);
         assert!(matches!(err, LlmError::Cli(_)));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_structured_image_rejection_maps_to_multimodal_unsupported() {
+        let dir = std::env::temp_dir().join(format!("marvis-codex-imgerr-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("fake-codex");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\nprintf '%s\\n' '{\"type\":\"error\",\"error\":{\"message\":\"this model does not support image input\"}}'\ncat >/dev/null\n",
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let p = AgentProvider::for_test(&CODEX_SPEC, bin);
+
+        let err = p
+            .stream_chat(
+                &[ChatMessage::user_with_image("what is this?", vec![1, 2, 3])],
+                &mut |_| {},
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LlmError::MultimodalUnsupported));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

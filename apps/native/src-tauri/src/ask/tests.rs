@@ -3093,6 +3093,91 @@ use crate::storage::Message;
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// No current-turn bytes means there is nothing to describe: a
+    /// rejection caused only by persisted history images retries with
+    /// markers alone and must never spend a vision call.
+    #[tokio::test]
+    async fn send_chain_history_only_rejection_retries_with_markers_without_vision() {
+        let dir = tmp_dir();
+        let db = Db::at(dir.join("marvis.db")).unwrap();
+        let att_root = dir.join("attachments");
+        let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
+        let input = input(&ring);
+        let cancel = CancellationToken::new();
+
+        // Seed history through the real pipeline: turn 1 persists an
+        // image-bearing user row and its assistant answer.
+        send_chain(
+            vec![candidate("openai", MockProvider::new(vec![
+                Behavior::Tokens(vec!["first".into()]),
+            ]))],
+            None,
+            &db,
+            &recorder().1,
+            &input,
+            &cancel,
+            ChainOpts {
+                text: "first question",
+                language: "en",
+                attachments: vec![AskAttachmentInput {
+                    name: "p.jpg".into(),
+                    jpeg_base64: jpeg_b64(),
+                }],
+                attachments_root: Some(&att_root),
+                ..ChainOpts::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        // Turn 2 carries no attachment and no frame. The provider still
+        // rejects because the history tail contains image bytes; the
+        // markers-only retry must not invoke the vision reader.
+        let vision = MockProvider::new(vec![Behavior::Tokens(vec!["unused".into()])]);
+        let chat = MockProvider::new(vec![
+            Behavior::Fail(LlmError::MultimodalUnsupported),
+            Behavior::Tokens(vec!["second".into()]),
+        ]);
+        let vision_calls = vision.calls();
+        let chat_calls = chat.calls();
+        let full = send_chain(
+            vec![candidate("openai", chat)],
+            Some(candidate("gemini", vision)),
+            &db,
+            &recorder().1,
+            &input,
+            &cancel,
+            ChainOpts {
+                text: "second question",
+                language: "en",
+                attachments_root: Some(&att_root),
+                ..ChainOpts::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(full, "second");
+        assert!(vision_calls.lock().is_empty(), "history-only retry must not describe");
+
+        let ccalls = chat_calls.lock();
+        assert_eq!(ccalls.len(), 2, "the rejection must retry once");
+        assert!(has_image(&ccalls[0][1]), "the seeded history image caused the rejection");
+        let retry_msgs = &ccalls[1];
+        assert!(retry_msgs.iter().all(|m| !has_image(m)));
+        assert!(retry_msgs[..retry_msgs.len() - 1].iter().any(|m| {
+            m.content.iter().any(|p| matches!(
+                p,
+                ContentPart::Text(t) if t == "[image attachment]"
+            ))
+        }));
+        let current = &retry_msgs[retry_msgs.len() - 1];
+        match &current.content[0] {
+            ContentPart::Text(t) => assert!(!t.contains("<attached_images>")),
+            _ => panic!("retry must be text-only"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The describe's spend folds into `ask:done` usage — same as the
     /// screen read's — so a vision-assisted turn reports its full cost.
     #[tokio::test]

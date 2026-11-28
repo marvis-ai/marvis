@@ -132,7 +132,7 @@ fn bindings(binds: &BTreeMap<String, String>) -> Vec<(Shortcut, Action)> {
             None => {
                 log::warn!("hotkey: accelerator {accel:?} for action {name:?} didn't parse");
                 // Fall back to the spec default — a bad hand-edit must not
-                // leave the action (e.g. `toggle_input`) unbound.
+                // leave the action (e.g. `bring_to_front`) unbound.
                 if let Some(default_accel) = crate::config::default_hotkeys().get(name.as_str()) {
                     if let Some(shortcut) = accelerator_for(default_accel) {
                         out.push((shortcut, action));

@@ -686,8 +686,7 @@ impl WindowPool {
     }
 
     /// `window_toggle_all`/tray Toggle: open ⇄ close the card. (The
-    /// `toggle_input` hotkey is NOT here — it only morphs the bar's
-    /// input pill, webview-side.)
+    /// input-pill morph is webview-side and does not route here.)
     pub fn toggle_chat(&mut self, app: &AppHandle) {
         self.set_chat_open(app, !self.chat_open);
     }

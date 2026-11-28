@@ -90,13 +90,13 @@ const drag = {
   over: false,
 };
 
-const render = (agents: AgentStatus[], c = config()) =>
+const render = (agents: AgentStatus[], c = config(), enabled = false) =>
   act(async () =>
     root.render(
       <ProviderCard
         def={providerFor('devin')!}
         data={prefsData(agents, c)}
-        enabled={false}
+        enabled={enabled}
         isPrimary={false}
         onToggleEnabled={() => {}}
         drag={drag}
@@ -174,18 +174,27 @@ test('cli row model trigger opens the popover; a pick writes model_set_selected'
   ).toBeNull();
 });
 
-test('cli row shows path · version when installed', async () => {
+test('cli head hides the path; the open body shows path · version only', async () => {
   await render([installed]);
+  // Collapsed: the head row carries no detection detail at all (the
+  // body stays in the DOM under `hidden`, so assert on the head
+  // button itself, not the host).
+  expect(expander().textContent).not.toContain('/opt/devin/bin/devin');
+  expect(expander().textContent).not.toContain('devin 0.4.2');
+  await act(async () => expander().click());
   expect(host.textContent).toContain('/opt/devin/bin/devin');
   expect(host.textContent).toContain('devin 0.4.2');
-  // The open body repeats the detection and adds the resolved workdir.
-  await act(async () => expander().click());
-  expect(host.textContent).toContain('/Users/test/work');
+  // The workdir and the tools explainer are gone — the path line is
+  // the body's only detection note.
+  expect(host.textContent).not.toContain('/Users/test/work');
+  expect(host.textContent).not.toContain('Runs its own tools');
 });
 
 test('cli row shows install hint when the binary is missing', async () => {
   await render([missing]);
-  expect(host.textContent).toContain('not installed');
+  // The collapsed head carries the one detection note a missing
+  // binary earns — no path ever lands here.
+  expect(expander().textContent).toContain('not installed');
   await act(async () => expander().click());
   expect(host.textContent).toContain(
     'devin not found on PATH — install it and reopen Settings',
@@ -194,4 +203,21 @@ test('cli row shows install hint when the binary is missing', async () => {
   expect(
     host.querySelector('span[title="Install the CLI first"]'),
   ).not.toBeNull();
+});
+
+test('a missing binary grays the card and locks the switch off even when enabled in config', async () => {
+  // Fresh configs carry no `disabled` entries — a never-installed cli
+  // would otherwise render as an active pink-ON row that can't answer.
+  await render([missing], config(), true);
+  const row = host.querySelector('[data-prov-row]') as HTMLElement;
+  expect(row.className).toContain('opacity-55');
+  expect(enableSwitch()!.disabled).toBe(true);
+  expect(enableSwitch()!.getAttribute('aria-checked')).toBe('false');
+
+  // Installed + enabled is the live row: no dimming, switch on and free.
+  await render([installed], config(), true);
+  const liveRow = host.querySelector('[data-prov-row]') as HTMLElement;
+  expect(liveRow.className).not.toContain('opacity-55');
+  expect(enableSwitch()!.disabled).toBe(false);
+  expect(enableSwitch()!.getAttribute('aria-checked')).toBe('true');
 });

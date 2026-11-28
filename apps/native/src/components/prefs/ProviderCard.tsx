@@ -20,9 +20,11 @@
  * as a datalist — no static catalog exists for an arbitrary endpoint.
  *
  * Cli providers (local coding-agent CLIs) have no key field at all:
- * the row's state comes from `agents_status` — the resolved binary path
- * and version when installed, a "not found on PATH" note otherwise —
- * plus the agent's resolved spawn workdir. Their model field is a
+ * the row's state comes from `agents_status` — the collapsed head stays
+ * clean (only a missing binary earns a "not installed" note) while the
+ * open body shows the resolved path + version, or the install hint.
+ * A card whose binary is missing grays and its switch locks off,
+ * whatever the config's enabled flag says. Their model field is a
  * trigger button opening the shared `ModelPopover` (model + effort).
  *
  * Model memory is per-provider (`providers.models.<id>`): the picker
@@ -124,9 +126,7 @@ export const ProviderCard = ({
   const masked = status?.keys.find(([p]) => p === def.id)?.[1] ?? null;
   const compatConfigured = !!config?.compat.base_url;
   /** The `agents_status` row for cli defs — detection, never stored keys. */
-  const agent = def.cli
-    ? data.agents.find((a) => a.id === def.id)
-    : undefined;
+  const agent = def.cli ? data.agents.find((a) => a.id === def.id) : undefined;
   const isSet =
     def.id === 'ollama'
       ? false
@@ -167,11 +167,18 @@ export const ProviderCard = ({
             : 'Set the endpoint first'
           : 'Save an API key first';
 
-  // Prototype state text: masked key + chosen model (`…7B2q · gpt-4o`);
-  // a cli row shows its resolved binary path + probed version instead.
+  /** A missing cli binary can't answer no matter what the config's
+   * enabled flag says — the card grays and the switch locks off until
+   * the binary lands on PATH. */
+  const cliMissing = def.cli && !(agent?.installed ?? false);
+  const switchOn = enabled && !cliMissing;
+
+  // Prototype state text: masked key + chosen model (`…7B2q · gpt-4o`).
+  // A cli head shows no path — that lives in the open body; only a
+  // missing binary earns a note in the collapsed row.
   const stateText = def.cli
     ? agent?.installed
-      ? [agent.resolved_path, agent.version].filter(Boolean).join(' · ')
+      ? ''
       : 'not installed'
     : def.id === 'ollama'
       ? 'local · no key needed'
@@ -349,7 +356,7 @@ export const ProviderCard = ({
           : open
             ? 'border-[color-mix(in_oklch,var(--accent)_50%,var(--border))]'
             : 'border-border',
-        drag.active ? 'opacity-40' : !enabled && 'opacity-55',
+        drag.active ? 'opacity-40' : !switchOn && 'opacity-55',
       )}
       {...drag.row}>
       <div className='flex items-center gap-2.5'>
@@ -403,10 +410,10 @@ export const ProviderCard = ({
             don't fire reliably. */}
         <span title={enableHint}>
           <Switch
-            checked={enabled}
+            checked={switchOn}
             onChange={onToggleEnabled}
-            disabled={!enabled && !usable}
-            ariaLabel={`${enabled ? 'Disable' : 'Enable'} ${label}`}
+            disabled={!switchOn && !usable}
+            ariaLabel={`${switchOn ? 'Disable' : 'Enable'} ${label}`}
           />
         </span>
       </div>
@@ -443,34 +450,23 @@ export const ProviderCard = ({
           </>
         )}
 
-        {def.cli && (
-          <>
-            {agent?.installed ? (
-              <p className={cn(PROV_NOTE, 'mt-0 mb-2.5')}>
-                <span className={NUM}>{agent.resolved_path}</span>
-                {agent.version && (
-                  <>
-                    {' '}
-                    · <span className={NUM}>{agent.version}</span>
-                  </>
-                )}
-              </p>
-            ) : (
-              <p className={cn(PROV_NOTE, 'mt-0 mb-2.5')}>
-                {CLI_BINS[def.id] ?? def.id} not found on PATH — install it
-                and reopen Settings
-              </p>
-            )}
-            {agent?.workdir && (
-              <p className={cn(PROV_NOTE, 'mt-0 mb-2.5')}>
-                works in <span className={NUM}>{agent.workdir}</span>
-              </p>
-            )}
+        {def.cli &&
+          (agent?.installed ? (
             <p className={cn(PROV_NOTE, 'mt-0 mb-2.5')}>
-              Runs its own tools in that folder — the chat shows text only.
+              <span className={NUM}>{agent.resolved_path}</span>
+              {agent.version && (
+                <>
+                  {' '}
+                  · <span className={NUM}>{agent.version}</span>
+                </>
+              )}
             </p>
-          </>
-        )}
+          ) : (
+            <p className={cn(PROV_NOTE, 'mt-0 mb-2.5')}>
+              {CLI_BINS[def.id] ?? def.id} not found on PATH — install it and
+              reopen Settings
+            </p>
+          ))}
 
         {def.id !== 'ollama' && !def.cli && (
           <div className='mt-1.5 flex items-center gap-1.5'>

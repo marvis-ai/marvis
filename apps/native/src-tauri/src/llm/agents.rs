@@ -186,28 +186,52 @@ fn system_text(msgs: &[ChatMessage]) -> String {
 }
 
 /// `msgs` → just the visible conversation: `User:`/`Assistant:` blocks,
-/// final turn last. Images never reach this — callers reject multimodal
-/// upfront.
+/// final turn last. Images serialize as `[image N]` markers in part
+/// order — N indexes the `extract_images` traversal, so callers can
+/// attach the same bytes in the same order.
 fn serialize_conversation(msgs: &[ChatMessage]) -> String {
     let mut out = String::new();
+    let mut n = 0usize;
     for m in msgs.iter().filter(|m| m.role != Role::System) {
         if !out.is_empty() {
             out.push_str("\n\n");
         }
-        let text = message_text(m);
         match m.role {
             Role::System => {}
-            Role::User => {
-                out.push_str("User:\n");
-                out.push_str(&text);
+            Role::User => out.push_str("User:\n"),
+            Role::Assistant => out.push_str("Assistant:\n"),
+        }
+        let mut first = true;
+        for part in &m.content {
+            if !first {
+                out.push('\n');
             }
-            Role::Assistant => {
-                out.push_str("Assistant:\n");
-                out.push_str(&text);
+            first = false;
+            match part {
+                ContentPart::Text(t) => out.push_str(t),
+                ContentPart::ImageJpeg(_) => {
+                    n += 1;
+                    out.push_str(&format!("[image {n}]"));
+                }
             }
         }
     }
     out
+}
+
+/// Every `ImageJpeg` in conversation order — system messages excluded,
+/// the identical traversal `serialize_conversation` numbers its
+/// `[image N]` markers by, so index `i` here IS marker `N = i + 1`.
+#[allow(dead_code)] // reserved for image delivery — ordering is test-pinned meanwhile
+fn extract_images(msgs: &[ChatMessage]) -> Vec<Vec<u8>> {
+    msgs.iter()
+        .filter(|m| m.role != Role::System)
+        .flat_map(|m| m.content.iter())
+        .filter_map(|p| match p {
+            ContentPart::ImageJpeg(bytes) => Some(bytes.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Embedded-system fallback for agents with no per-run system channel.
@@ -1264,6 +1288,47 @@ mod tests {
         assert!(p.contains("be brief"));
         assert!(p.contains("</marvis_operating_instructions>\n\nUser:\nfirst"));
         assert!(!p.starts_with("be brief\n\nUser:"));
+    }
+
+    #[test]
+    fn serialize_conversation_marks_images_in_part_order() {
+        let msgs = vec![
+            ChatMessage::text(Role::System, "sys"),
+            ChatMessage::user_with_images("look at this", vec![vec![1, 2]]),
+            ChatMessage::text(Role::Assistant, "nice shot"),
+            ChatMessage::user_with_images("and this", vec![vec![3]]),
+        ];
+        let out = serialize_conversation(&msgs);
+        assert_eq!(
+            out,
+            "User:\nlook at this\n[image 1]\n\nAssistant:\nnice shot\n\nUser:\nand this\n[image 2]"
+        );
+    }
+
+    #[test]
+    fn extract_images_matches_marker_order() {
+        let msgs = vec![
+            ChatMessage::text(Role::System, "sys"),
+            ChatMessage::user_with_images("a", vec![vec![9], vec![8]]),
+            ChatMessage::text(Role::User, "plain"),
+            ChatMessage::user_with_images("b", vec![vec![7]]),
+        ];
+        let images = extract_images(&msgs);
+        assert_eq!(images, vec![vec![9u8], vec![8u8], vec![7u8]]);
+    }
+
+    #[test]
+    fn serialize_conversation_text_only_is_unchanged() {
+        let msgs = vec![
+            ChatMessage::text(Role::System, "sys"),
+            ChatMessage::text(Role::User, "first"),
+            ChatMessage::text(Role::Assistant, "answer"),
+            ChatMessage::text(Role::User, "second"),
+        ];
+        assert_eq!(
+            serialize_conversation(&msgs),
+            "User:\nfirst\n\nAssistant:\nanswer\n\nUser:\nsecond"
+        );
     }
 
     #[test]

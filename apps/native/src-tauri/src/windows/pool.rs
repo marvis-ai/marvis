@@ -64,6 +64,11 @@ pub struct WindowPool {
 /// quiet) instead of rewriting `config.toml` on every pixel.
 static BAR_MOVE_GEN: AtomicU64 = AtomicU64::new(0);
 
+/// Generation pairing every alert show/hide — the exit slide's deferred
+/// `hide()` only lands when no newer show/hide superseded it (a show
+/// racing the exit must not lose its window to the stale hide).
+static ALERT_GEN: AtomicU64 = AtomicU64::new(0);
+
 impl WindowPool {
     /// Build ONLY the bar window — it now hosts the chat/listen card
     /// modes itself, so no feature windows exist to build later.
@@ -247,6 +252,7 @@ impl WindowPool {
             log::warn!("windows::show_alert: alert window not created");
             return;
         };
+        ALERT_GEN.fetch_add(1, Ordering::Relaxed);
         self.reclamp();
         let anchor = self.target_rect();
         let target = clamp_to_work_area(
@@ -269,10 +275,37 @@ impl WindowPool {
         movement::animate(&win, target, ANIM_DUR);
     }
 
+    /// Symmetric exit: the toast slides back up the same `SHOW_OFFSET_Y`
+    /// it dropped in on, then hides. The hide is deferred past the
+    /// animation and generation-guarded — a `show_alert` racing the exit
+    /// cancels the slide (movement's per-label slots) and must not lose
+    /// its window to the stale hide. Only y ever moves on this window,
+    /// so a mid-flight rect read can't tear.
     pub fn hide_alert(&self) {
-        if let Some(win) = &self.alert {
+        let Some(win) = &self.alert else {
+            return;
+        };
+        let gen = ALERT_GEN.fetch_add(1, Ordering::Relaxed) + 1;
+        let Some(rect) = window_rect(win) else {
             let _ = win.hide();
-        }
+            return;
+        };
+        movement::animate(
+            win,
+            Rect {
+                y: rect.y - SHOW_OFFSET_Y,
+                ..rect
+            },
+            ANIM_DUR,
+        );
+        let win = win.clone();
+        tauri::async_runtime::spawn(async move {
+            // +50 ms covers the final tick's main-thread dispatch.
+            tokio::time::sleep(ANIM_DUR + Duration::from_millis(50)).await;
+            if ALERT_GEN.load(Ordering::Relaxed) == gen {
+                let _ = win.hide();
+            }
+        });
     }
 
     /// Show the prefs window in `mode` (`"settings"` or `"onboarding"`).

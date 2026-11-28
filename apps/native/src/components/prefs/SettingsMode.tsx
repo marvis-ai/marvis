@@ -82,20 +82,27 @@ export const SettingsMode = ({ data }: { data: PrefsData }) => {
         </span>
       </nav>
       <div className='min-w-0 overflow-y-auto bg-background px-6 pt-8 pb-5.5'>
-        {tab === 'general' && <GeneralTab data={data} />}
-        {tab === 'bar' && <BarTab />}
-        {tab === 'recording' && <RecordingTab data={data} />}
-        {tab === 'presets' && <PresetsTab data={data} />}
-        {tab === 'memory' && <MemoryTab data={data} />}
-        {tab === 'providers' && (
-          <ProvidersTab
-            data={data}
-            subSeed={subSeed}
-          />
-        )}
-        {tab === 'hotkeys' && <HotkeysTab data={data} />}
-        {tab === 'privacy' && <PrivacyTab />}
-        {tab === 'about' && <AboutTab />}
+        {/* `key` remounts the pane per tab, so the enter fade replays
+            on every switch — the same state-change cue the onboarding
+            steps use. */}
+        <div
+          key={tab}
+          className='animate-fade-in'>
+          {tab === 'general' && <GeneralTab data={data} />}
+          {tab === 'bar' && <BarTab />}
+          {tab === 'recording' && <RecordingTab data={data} />}
+          {tab === 'presets' && <PresetsTab data={data} />}
+          {tab === 'memory' && <MemoryTab data={data} />}
+          {tab === 'providers' && (
+            <ProvidersTab
+              data={data}
+              subSeed={subSeed}
+            />
+          )}
+          {tab === 'hotkeys' && <HotkeysTab data={data} />}
+          {tab === 'privacy' && <PrivacyTab />}
+          {tab === 'about' && <AboutTab />}
+        </div>
       </div>
     </div>
   );

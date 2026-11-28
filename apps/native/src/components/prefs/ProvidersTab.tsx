@@ -198,8 +198,11 @@ export const ProvidersTab = ({
             </TabsTrigger>
           ))}
         </TabsList>
+        {/* Panels stay mounted (`hidden` → display:none when inactive),
+            so the enter fade restarts every time a panel re-shows. */}
         <TabsContent
           value='llm'
+          className='animate-fade-in'
           keepMounted>
           <p className={SUB}>
             Drag to set failover priority — the top provider answers, the rest
@@ -209,6 +212,7 @@ export const ProvidersTab = ({
         </TabsContent>
         <TabsContent
           value='agents'
+          className='animate-fade-in'
           keepMounted>
           <div className='mb-3 flex items-center justify-between'>
             <div className='inline-flex overflow-hidden rounded-md border border-border'>
@@ -258,10 +262,13 @@ export const ProvidersTab = ({
         </TabsContent>
         <TabsContent
           value='vision'
+          className='animate-fade-in'
           keepMounted>
           <VisionSection data={data} />
         </TabsContent>
-        <TabsContent value='voice'>
+        <TabsContent
+          value='voice'
+          className='animate-fade-in'>
           <p className={SUB}>
             Choose the speech-to-text provider for listen mode. API keys stay
             masked.

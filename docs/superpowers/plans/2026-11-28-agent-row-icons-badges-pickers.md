@@ -25,11 +25,13 @@
 ### Task 1: Catalog badges/liveModels + row-head icon tile, pills, collapsed model text
 
 **Files:**
+
 - Modify: `apps/native/src/lib/providers.ts`
 - Modify: `apps/native/src/components/prefs/ProviderCard.tsx`
 - Test: `apps/native/src/__tests__/components/prefs/ProviderCard.test.tsx`
 
 **Interfaces:**
+
 - Consumes: existing `ProviderIcon` (`@/components/ProviderIcon`) — props `provider`, optional `compatName`/`compatBase`/`model`, `className`
 - Produces: `ProviderDef.badges?: string[]`, `ProviderDef.liveModels?: boolean` — Task 3 consumes `liveModels` for the Model row label; nothing else consumes these fields
 
@@ -212,10 +214,12 @@ git commit -m "Agents-tab rows gain brand tiles, pill badges, collapsed model te
 ### Task 2: ModelPopover `surface` prop
 
 **Files:**
+
 - Modify: `apps/native/src/components/ModelPopover.tsx`
 - Test: `apps/native/src/__tests__/components/ModelPopover.test.tsx`
 
 **Interfaces:**
+
 - Consumes: nothing from Task 1
 - Produces: `ModelPopover` props gain required `surface: 'model' | 'effort'` — Task 3's card rows pass it; in `'effort'` the popover never invokes `model_list_available`
 
@@ -274,6 +278,7 @@ Reset `fetches` in `beforeEach` with the other arrays:
 ```
 
 Update every existing test's render call (they currently pass `(defId, rememberedModel?, rememberedEffort?)`):
+
 - `'a plain cli def has no effort surface at all'` → `render('gemini-cli', 'model')`
 - `'claude-code renders effort as a listbox over its fixed options'` → `render('claude-code', 'effort', 'sonnet', 'high')`
 - `'opencode renders effort as a free-text variant field'` → `render('opencode', 'effort')` and `render('opencode', 'effort', 'openai/gpt-5.2', 'fast')`
@@ -471,10 +476,12 @@ git commit -m "ModelPopover gains a surface prop filtering model vs effort secti
 ### Task 3: Card inline MODEL / EFFORT rows
 
 **Files:**
+
 - Modify: `apps/native/src/components/prefs/ProviderCard.tsx`
 - Test: `apps/native/src/__tests__/components/prefs/ProviderCard.test.tsx`
 
 **Interfaces:**
+
 - Consumes: `ProviderDef.liveModels`/`badges` (Task 1), `ModelPopover`'s required `surface` prop (Task 2)
 - Produces: nothing consumed elsewhere — the card's picker UX is terminal
 

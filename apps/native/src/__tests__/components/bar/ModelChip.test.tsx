@@ -3,9 +3,11 @@ import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
 import { GlobalWindow } from 'happy-dom';
 import { act } from 'react';
 import type { Config, ModelSelection } from '@/lib/commands';
-import { SiOpencode, SiX } from 'react-icons/si';
+import { SiAnthropic, SiOpencode, SiOpenrouter, SiX } from 'react-icons/si';
 import { RiOpenaiFill, RiDeepseekFill } from 'react-icons/ri';
-import { CodexIcon, DevinIcon } from '@dev.icons/react';
+import { LuSparkles } from 'react-icons/lu';
+import { CodexIcon, DevinIcon, QwenIcon } from '@dev.icons/react';
+import { GoogleGeminiIcon } from '@dev.icons/react/mono';
 
 // A module-scope window lets react-dom import; each test re-seats the
 // globals — other files' tests swap in their own GlobalWindow mid-suite.
@@ -96,6 +98,24 @@ test('an empty chain reads No provider', async () => {
   expect(reveal().textContent).toBe('No provider');
 });
 
+test('the chip mark follows the selected model for a compatible chain head', async () => {
+  const cfg = {
+    ...config,
+    compat: { name: 'SiliconFlow', base_url: 'https://api.siliconflow.cn/v1' },
+  } as unknown as Config;
+  await render(
+    { provider: 'compatible', model: 'deepseek-ai/DeepSeek-V4.1-Flash' },
+    cfg,
+  );
+  const deepseekSvg = host.querySelector('svg')?.outerHTML;
+  await render({ provider: 'compatible', model: 'Qwen/Qwen3-8B' }, cfg);
+  const qwenSvg = host.querySelector('svg')?.outerHTML;
+  // Same endpoint, different model families — the marks must differ.
+  expect(deepseekSvg).not.toBeNull();
+  expect(qwenSvg).not.toBeNull();
+  expect(deepseekSvg).not.toBe(qwenSvg);
+});
+
 test('a model-less selection reveals the provider name', async () => {
   await render({ provider: 'openai', model: '' });
   expect(pill().title).toBe('OpenAI');
@@ -135,4 +155,56 @@ test('providerMark detects famous compat endpoints by name or URL', async () => 
   expect(providerMark('compatible', 'my lab', 'http://10.0.0.2:8000')).toEqual(
     expect.objectContaining({ Icon: expect.anything() }),
   );
+});
+
+test('providerMark follows the model brand through aggregator providers', async () => {
+  // A brand-neutral endpoint can't keyword-match — SiliconFlow carries
+  // every vendor, so the model id is the only brand signal.
+  expect(
+    providerMark(
+      'compatible',
+      'SiliconFlow',
+      'https://api.siliconflow.cn/v1',
+      'deepseek-ai/DeepSeek-V4.1-Flash',
+    ),
+  ).toEqual({ Icon: RiDeepseekFill });
+  expect(
+    iconOf(
+      providerMark(
+        'compatible',
+        'SiliconFlow',
+        'https://api.siliconflow.cn/v1',
+        'Qwen/Qwen3-8B',
+      ),
+    ),
+  ).toBe(QwenIcon);
+  // OpenRouter defers to the model the same way.
+  expect(
+    providerMark('openrouter', '', '', 'anthropic/claude-opus-4.5'),
+  ).toEqual({ Icon: SiAnthropic });
+  expect(
+    iconOf(providerMark('openrouter', '', '', 'google/gemini-4-carbon')),
+  ).toBe(GoogleGeminiIcon);
+  // Model-first is uniform — an opencode gateway model names its brand too.
+  expect(
+    providerMark('opencode', '', '', 'opencode-go/deepseek-v4-pro'),
+  ).toEqual({ Icon: RiDeepseekFill });
+});
+
+test('providerMark falls through model miss → endpoint → provider mark → sparkles', async () => {
+  // A branded endpoint behind a custom-named (keywordless) model still
+  // resolves by URL.
+  expect(
+    providerMark('compatible', '', 'https://api.deepseek.com', 'my-finetune'),
+  ).toEqual({ Icon: RiDeepseekFill });
+  // OpenRouter serving an unrecognized model keeps its own mark.
+  expect(
+    providerMark('openrouter', '', '', 'nousresearch/hermes-3'),
+  ).toEqual({ Icon: SiOpenrouter });
+  // Nothing recognized anywhere — the generic sparkles fallback.
+  expect(
+    providerMark('compatible', 'my lab', 'http://10.0.0.2:8000', 'foo-9b'),
+  ).toEqual({ Icon: LuSparkles });
+  // A first-party model with no vendor keyword keeps the provider mark.
+  expect(iconOf(providerMark('devin', '', '', 'swe-2-1-max'))).toBe(DevinIcon);
 });

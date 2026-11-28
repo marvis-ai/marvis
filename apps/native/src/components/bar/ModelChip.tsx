@@ -36,9 +36,14 @@ export const ModelChip = ({
         provider={selection?.provider ?? ''}
         compatName={config?.compat.name ?? ''}
         compatBase={config?.compat.base_url ?? ''}
+        model={selection?.model ?? ''}
         className='size-5'
       />
-      <span className='max-w-0 overflow-hidden whitespace-nowrap transition-all duration-(--motion-fast) group-hover:max-w-36'>
+      {/* No transition on the reveal: animating max-width reflows the
+          input row every frame, and the flex-1 composer absorbs the
+          width change either way — an instant snap moves nothing the
+          cursor might be aiming at. */}
+      <span className='max-w-0 overflow-hidden whitespace-nowrap group-hover:max-w-36'>
         {reveal}
       </span>
     </span>

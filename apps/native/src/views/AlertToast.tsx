@@ -40,7 +40,10 @@ const AlertToast = () => {
   useTauriEvent<AlertPayload | null>(EV_ALERT_SHOW, setAlert);
 
   const dismiss = useCallback(() => {
-    setAlert(null);
+    // Local state deliberately stays: `hide_alert` slides the window out
+    // over ~180 ms before hiding it, and clearing here would unmount the
+    // content mid-slide — the exit would play on an empty transparent
+    // window. The window hide is the visual dismissal.
     void alertDismiss().catch(() => {});
   }, []);
 

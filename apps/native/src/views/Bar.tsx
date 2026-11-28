@@ -1117,7 +1117,10 @@ const Bar = () => {
             Display-only in the bar: the mark rests, the model name
             slides out on hover; switching stays in Settings. */}
           {showInputRow && !composerBusy && (
-            <ModelChip selection={sel} config={cfg} />
+            <ModelChip
+              selection={sel}
+              config={cfg}
+            />
           )}
           {/* A live run ON THIS conversation swaps the composer's
             right-side affordances (attach / presets / dictation) for
@@ -1374,12 +1377,21 @@ const Bar = () => {
             }}
           />
         )}
-        {/* Capsule shimmer — accent duotone follows light/dark via the
-            tokens; masked to the border ring, pointer-events-none. */}
-        <ShineBorder
-          shineColor={['#A07CFE', '#FE8FB5', '#FFBE7B', 'var(--accent)']}
-          borderWidth={1.8}
-        />
+        {/* Capsule edge — always the same 1.8 px inner ring: a quiet
+            solid accent border at rest, the ShineBorder shimmer layered
+            over it while a run is live. The shine's gradient is mostly
+            transparent, so the solid ring fills its gaps — the border
+            never appears or vanishes, activation reads as the ring
+            coming alive. Gating the shimmer on active work keeps the
+            perpetual background-position repaint bounded to live runs
+            (motion is state; an always-on shimmer is idle decoration). */}
+        <div className='pointer-events-none absolute inset-0 rounded-[inherit] border-[1.8px] border-accent/40' />
+        {activeWork && (
+          <ShineBorder
+            shineColor={['#A07CFE', '#FE8FB5', '#FFBE7B', 'var(--accent)']}
+            borderWidth={1.8}
+          />
+        )}
       </div>
     </div>
   );

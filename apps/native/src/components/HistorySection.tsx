@@ -97,7 +97,9 @@ export const HistorySection = ({
   };
 
   return (
-    <div className='flex min-h-0 flex-1 flex-col'>
+    // Remounts per section switch — the enter fade replays (see
+    // ChatSection).
+    <div className='flex min-h-0 flex-1 flex-col animate-fade-in'>
       {/* Back on the left — the header doubles as the card's drag
           region. This section drops the shared input row: it's a
           picker, not a chat surface. */}

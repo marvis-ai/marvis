@@ -453,7 +453,9 @@ export const ListenSection = ({
   }, [blocks, summary, pinned]);
 
   return (
-    <div className='flex min-h-0 flex-1 flex-col'>
+    // Remounts per section switch — the enter fade replays (see
+    // ChatSection).
+    <div className='flex min-h-0 flex-1 flex-col animate-fade-in'>
       <ListenHeader
         onBack={onBack}
         title={title}

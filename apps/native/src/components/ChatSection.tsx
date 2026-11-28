@@ -623,7 +623,10 @@ export const ChatSection = ({
   );
 
   return (
-    <div className='flex min-h-0 flex-1 flex-col'>
+    // Sections remount on every chat⇄listen⇄history switch, so the
+    // enter fade replays — the window height already animates, this
+    // keeps the content swap from being a hard cut.
+    <div className='flex min-h-0 flex-1 flex-col animate-fade-in'>
       <CardHeader
         title='Chat'
         onBack={onBack}>

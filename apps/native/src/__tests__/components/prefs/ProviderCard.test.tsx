@@ -110,6 +110,14 @@ const piInstalled: AgentStatus = {
   auth_hint: '',
   workdir: '',
 };
+const geminiInstalled: AgentStatus = {
+  id: 'gemini-cli',
+  installed: true,
+  resolved_path: '/opt/gemini/bin/gemini',
+  version: 'gemini 0.9.0',
+  auth_hint: '',
+  workdir: '',
+};
 
 const prefsData = (agents: AgentStatus[], c: Config): PrefsData => ({
   status: { keys: [] },
@@ -406,6 +414,12 @@ test('pi row head carries open-source, effort, and live models pills, never Infl
   expect(expander().textContent).toContain('effort');
   expect(expander().textContent).toContain('live models');
   expect(expander().textContent).not.toContain('Inflection');
+});
+
+test('gemini-cli row head carries Google and live models pills', async () => {
+  await render([geminiInstalled], config(), false, 'gemini-cli');
+  expect(expander().textContent).toContain('Google');
+  expect(expander().textContent).toContain('live models');
 });
 
 test('opencode row head carries all three pills including effort', async () => {

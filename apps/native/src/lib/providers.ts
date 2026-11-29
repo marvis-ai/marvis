@@ -110,7 +110,8 @@ export const PROVIDERS: ProviderDef[] = [
     keyPlaceholder: '',
     keyOptional: true,
     cli: true,
-    badges: ['Google'],
+    badges: ['Google', 'live models'],
+    liveModels: true,
   },
   {
     id: 'devin',

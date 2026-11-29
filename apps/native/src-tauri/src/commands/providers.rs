@@ -649,6 +649,26 @@ async fn fetch_model_list(
                 live
             }
         }
+        Some(ProviderKind::GeminiCli) => {
+            let state = app.state::<AppState>();
+            let (bin, workdir) = {
+                let cfg = state.config.lock();
+                let entry = cfg.agents.entry_for("gemini-cli");
+                (
+                    llm::agents::spec_for(ProviderKind::GeminiCli)
+                        .and_then(|s| llm::agents::resolve_binary(&entry, s)),
+                    cfg.agents.workdir_for("gemini-cli"),
+                )
+            };
+            let live = match bin {
+                Some(bin) => llm::agents::gemini_models(&bin, &workdir).await,
+                None => Vec::new(),
+            };
+            flat(llm::agents::or_fallback(
+                live,
+                llm::agents::GEMINI_MODELS_FALLBACK,
+            ))
+        }
         Some(kind) => flat(
             llm::static_models(kind)
                 .iter()

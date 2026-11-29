@@ -1262,6 +1262,47 @@ fn parse_pi_models(out: &str) -> Vec<ModelGroup> {
     groups
 }
 
+/// Curated last-resort rows for `gemini --list-models` failures — the
+/// verified 2026-11 lineup. Same rot caveat as the other fallbacks.
+pub(crate) const GEMINI_MODELS_FALLBACK: &[&str] =
+    &["auto", "gemini-2.5-pro", "gemini-3.5-flash", "gemini-3.1-flash-lite"];
+
+/// `gemini --list-models` → human-format report: unindented `id (Name)`
+/// entries followed by indented `Description:`/`Context limit:` metadata.
+/// Any failure → empty, matching opencode_models.
+pub async fn gemini_models(bin: &Path, workdir: &str) -> Vec<String> {
+    let fut = tokio::process::Command::new(bin)
+        .args(["--list-models"])
+        .current_dir(workdir)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let Ok(Ok(o)) = tokio::time::timeout(VALIDATE_TIMEOUT, fut).await else {
+        return Vec::new();
+    };
+    if !o.status.success() {
+        return Vec::new();
+    }
+    parse_gemini_models(&String::from_utf8_lossy(&o.stdout))
+}
+
+/// Entry lines are the unindented `<id> (<name>)` shape — the leading
+/// parenthetical is what separates a model entry from the `Available …:`
+/// title and from wrapped description text. The id is the first token.
+fn parse_gemini_models(out: &str) -> Vec<String> {
+    out.lines()
+        .filter(|l| !l.starts_with(char::is_whitespace))
+        .filter_map(|l| {
+            let mut parts = l.splitn(2, '(');
+            let id = parts.next()?.trim();
+            let has_parens = parts.next().is_some();
+            (has_parens && !id.is_empty() && !id.contains(char::is_whitespace))
+                .then(|| id.to_string())
+        })
+        .collect()
+}
+
 /// Plain-text passthrough: `devin -p` writes the reply to stdout.
 /// Each line re-emits with its newline so formatting survives.
 pub(crate) struct DevinParser;
@@ -2357,6 +2398,43 @@ garbage line with no structure at all
         );
         assert!(parse_pi_models("").is_empty());
         assert!(parse_pi_models("provider  model  context  max-out  thinking  images\n").is_empty());
+    }
+
+    #[test]
+    fn parse_gemini_models_extracts_ids_and_includes_auto() {
+        let out = "\
+Available Gemini Models:
+
+auto (Auto)
+  Description:   Let Gemini CLI decide the best model for the task: gemini-2.5-pro, gemini-3.5-flash
+  Context limit: 1,048,576 input tokens / 65,536 output tokens
+
+gemini-2.5-pro (gemini-2.5-pro)
+  Context limit: 1,048,576 input tokens / 65,536 output tokens
+
+gemini-3.5-flash (gemini-3.5-flash)
+  Context limit: 1,048,576 input tokens / 65,536 output tokens
+
+gemini-3.1-flash-lite (gemini-3.1-flash-lite)
+  Context limit: 1,048,576 input tokens / 65,536 output tokens
+";
+        assert_eq!(
+            parse_gemini_models(out),
+            vec![
+                "auto".to_string(),
+                "gemini-2.5-pro".to_string(),
+                "gemini-3.5-flash".to_string(),
+                "gemini-3.1-flash-lite".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_gemini_models_empty_and_noise() {
+        assert!(parse_gemini_models("").is_empty());
+        assert!(parse_gemini_models("Available Gemini Models:\n").is_empty());
+        // metadata-only text yields nothing — ids require the parenthetical
+        assert!(parse_gemini_models("  Context limit: 1,048,576\n").is_empty());
     }
 
     #[test]

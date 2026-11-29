@@ -1409,11 +1409,12 @@ fn parse_anthropic_page(v: &Value) -> AnthropicPage {
                 .collect()
         })
         .unwrap_or_default();
-    if !v["has_more"].as_bool().unwrap_or(false) {
-        return AnthropicPage::Terminal(ids);
-    }
-    match v["last_id"].as_str().filter(|s| !s.is_empty()) {
-        Some(cursor) => AnthropicPage::More(ids, cursor.to_string()),
+    match v["has_more"].as_bool() {
+        Some(false) => AnthropicPage::Terminal(ids),
+        Some(true) => match v["last_id"].as_str().filter(|s| !s.is_empty()) {
+            Some(cursor) => AnthropicPage::More(ids, cursor.to_string()),
+            None => AnthropicPage::Broken,
+        },
         None => AnthropicPage::Broken,
     }
 }
@@ -2591,7 +2592,11 @@ gemini-3.1-flash-lite (gemini-3.1-flash-lite)
         );
         assert_eq!(
             parse_anthropic_page(&serde_json::json!({})),
-            AnthropicPage::Terminal(Vec::new())
+            AnthropicPage::Broken
+        );
+        assert_eq!(
+            parse_anthropic_page(&serde_json::json!({"data": [], "has_more": "false"})),
+            AnthropicPage::Broken
         );
     }
 
@@ -2660,6 +2665,19 @@ gemini-3.1-flash-lite (gemini-3.1-flash-lite)
         invalid["last_id"] = serde_json::json!(42);
 
         for broken in [missing, invalid] {
+            let (out, cursors) = collect_anthropic_test_pages(vec![good.clone(), broken]).await;
+            assert!(out.is_empty());
+            assert_eq!(cursors, vec![None, Some("cursor-1".to_string())]);
+        }
+    }
+
+    #[tokio::test]
+    async fn anthropic_models_schema_broken_later_page_discards_partial_list() {
+        let good = anthropic_page(&["claude-opus-5-5"], true, Some("cursor-1"));
+        for broken in [
+            serde_json::json!({"data": [{"id": "claude-sonnet-5-5", "type": "model"}]}),
+            serde_json::json!({}),
+        ] {
             let (out, cursors) = collect_anthropic_test_pages(vec![good.clone(), broken]).await;
             assert!(out.is_empty());
             assert_eq!(cursors, vec![None, Some("cursor-1".to_string())]);

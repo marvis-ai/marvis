@@ -975,7 +975,7 @@ mod tests {
         // 'é' is 0xC3 0xA9. Splitting mid-char across two pushes must not
         // corrupt it: decoding only ever runs on COMPLETE events, never on
         // raw stream chunks (a lossy per-chunk decode would mangle this).
-        let event = "data: {\"choices\":[{\"delta\":{\"content\":\"héllo\"}}]}\n\n";
+        let event = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"héllo\"}\n\n";
         let bytes = event.as_bytes();
         let split = bytes.iter().position(|b| *b == 0xC3).unwrap() + 1;
 
@@ -1072,7 +1072,7 @@ mod tests {
         // Tokens already emitted are delivered, then the stream dies on the
         // error payload — a silent `None` would swallow a provider failure.
         let body = concat!(
-            "data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n",
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hi\"}\n\n",
             "data: {\"error\":{\"message\":\"boom\",\"code\":500}}\n\n"
         );
         let url = serve_once(vec![sse_response(body)]).await;
@@ -1090,7 +1090,7 @@ mod tests {
     async fn stream_sse_decodes_chars_split_across_tcp_writes() {
         // Same guarantee as the drain test, but through the real
         // bytes_stream() path with the body fragmented into two writes.
-        let body = "data: {\"choices\":[{\"delta\":{\"content\":\"héllo\"}}]}\n\n";
+        let body = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"héllo\"}\n\n";
         let head = format!(
             "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n",
             body.len()

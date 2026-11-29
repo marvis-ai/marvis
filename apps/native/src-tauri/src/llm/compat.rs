@@ -23,7 +23,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use super::openai::{request_body, OpenAiProvider};
+use super::openai::{chat_request_body, parse_chat_event};
 use super::{ChatMessage, LlmError, Provider, StreamReply, CONNECT_TIMEOUT, VALIDATE_TIMEOUT};
 
 /// Statuses on `{base}/models` that mean "reachable, but no listing here".
@@ -116,8 +116,8 @@ impl CompatProvider {
         self.preflight()?;
         let req = self
             .authed(self.client.post(self.url("chat/completions")?))
-            .json(&request_body(&self.model, msgs));
-        super::stream_sse(req, OpenAiProvider::parse_event, on_token).await
+            .json(&chat_request_body(&self.model, msgs));
+        super::stream_sse(req, parse_chat_event, on_token).await
     }
 
     async fn validate_inner(&self) -> Result<(), LlmError> {
@@ -289,7 +289,7 @@ mod tests {
 
     #[test]
     fn body_reuses_the_openai_wire_format() {
-        let body = request_body("llama-3.3-70b", &[ChatMessage::text(Role::User, "hi")]);
+        let body = chat_request_body("llama-3.3-70b", &[ChatMessage::text(Role::User, "hi")]);
         assert_eq!(body["model"], "llama-3.3-70b");
         assert_eq!(body["stream"], true);
         assert_eq!(body["messages"][0]["role"], "user");

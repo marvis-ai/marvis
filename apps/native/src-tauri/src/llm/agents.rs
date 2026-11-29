@@ -1318,6 +1318,10 @@ pub(crate) const CLAUDE_MODELS_FALLBACK: &[&str] = &[
     "claude-fable-5-2",
 ];
 
+/// Real catalogs are dozens of rows at limit=100; twenty pages is far
+/// past generous, so needing another means upstream pagination is broken.
+const ANTHROPIC_MAX_PAGES: usize = 20;
+
 /// `GET api.anthropic.com/v1/models` — paginated (`has_more` + `after_id=
 /// <last_id>`, page size 100). Any failure mid-pagination discards the
 /// whole fetch: a partial list masquerading as complete is worse than the
@@ -1330,38 +1334,72 @@ pub async fn anthropic_models(api_key: &str) -> Vec<String> {
     else {
         return Vec::new();
     };
-    let mut ids = Vec::new();
-    let mut after: Option<String> = None;
-    loop {
-        let mut req = client
-            .get("https://api.anthropic.com/v1/models")
-            .header("x-api-key", api_key)
-            .header("anthropic-version", "2023-06-01")
-            .query(&[("limit", "100")]);
-        if let Some(cursor) = &after {
-            req = req.query(&[("after_id", cursor.as_str())]);
+    collect_anthropic_models(|after| {
+        let client = &client;
+        async move {
+            let mut req = client
+                .get("https://api.anthropic.com/v1/models")
+                .header("x-api-key", api_key)
+                .header("anthropic-version", "2023-06-01")
+                .query(&[("limit", "100")]);
+            if let Some(cursor) = &after {
+                req = req.query(&[("after_id", cursor.as_str())]);
+            }
+            let resp = req.send().await.ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            resp.json::<Value>().await.ok()
         }
-        let Ok(resp) = req.send().await else {
-            return Vec::new();
-        };
-        if !resp.status().is_success() {
-            return Vec::new();
-        }
-        let Ok(body) = resp.json::<serde_json::Value>().await else {
-            return Vec::new();
-        };
-        let (mut page, next) = parse_anthropic_page(&body);
-        ids.append(&mut page);
-        match next {
-            Some(cursor) => after = Some(cursor),
-            None => return ids,
-        }
-    }
+    })
+    .await
 }
 
-/// One `/v1/models` page → (`type:"model"` ids, cursor for the next page
-/// when `has_more`). Defensive about missing fields throughout.
-fn parse_anthropic_page(v: &Value) -> (Vec<String>, Option<String>) {
+/// The pagination loop, with page fetching injected so its failure
+/// contract is testable without network. Broken schema, a stuck cursor,
+/// or the page cap all discard the partial accumulation.
+async fn collect_anthropic_models<F, Fut>(mut fetch_page: F) -> Vec<String>
+where
+    F: FnMut(Option<String>) -> Fut,
+    Fut: Future<Output = Option<Value>>,
+{
+    let mut ids = Vec::new();
+    let mut after: Option<String> = None;
+    for _ in 0..ANTHROPIC_MAX_PAGES {
+        let Some(body) = fetch_page(after.clone()).await else {
+            return Vec::new();
+        };
+        match parse_anthropic_page(&body) {
+            AnthropicPage::Terminal(mut page) => {
+                ids.append(&mut page);
+                return ids;
+            }
+            AnthropicPage::More(mut page, cursor) => {
+                if after.as_deref() == Some(cursor.as_str()) {
+                    return Vec::new();
+                }
+                ids.append(&mut page);
+                after = Some(cursor);
+            }
+            AnthropicPage::Broken => return Vec::new(),
+        }
+    }
+    Vec::new()
+}
+
+/// One `/v1/models` page, split by what pagination may do next. `Broken`
+/// is reserved for a schema contradiction (`has_more` without a usable
+/// cursor) — unlike a missing terminal `has_more`, it must fail the fetch.
+#[derive(Debug, PartialEq, Eq)]
+enum AnthropicPage {
+    Terminal(Vec<String>),
+    More(Vec<String>, String),
+    Broken,
+}
+
+/// One `/v1/models` page → `type:"model"` ids plus its pagination state.
+/// Defensive about missing fields throughout.
+fn parse_anthropic_page(v: &Value) -> AnthropicPage {
     let ids = v["data"]
         .as_array()
         .map(|arr| {
@@ -1371,12 +1409,13 @@ fn parse_anthropic_page(v: &Value) -> (Vec<String>, Option<String>) {
                 .collect()
         })
         .unwrap_or_default();
-    let next = if v["has_more"].as_bool().unwrap_or(false) {
-        v["last_id"].as_str().map(String::from)
-    } else {
-        None
-    };
-    (ids, next)
+    if !v["has_more"].as_bool().unwrap_or(false) {
+        return AnthropicPage::Terminal(ids);
+    }
+    match v["last_id"].as_str().filter(|s| !s.is_empty()) {
+        Some(cursor) => AnthropicPage::More(ids, cursor.to_string()),
+        None => AnthropicPage::Broken,
+    }
 }
 
 /// Plain-text passthrough: `devin -p` writes the reply to stdout.
@@ -2528,15 +2567,16 @@ gemini-3.1-flash-lite (gemini-3.1-flash-lite)
             }"#,
         )
         .unwrap();
-        let (ids, next) = parse_anthropic_page(&v);
         assert_eq!(
-            ids,
-            vec![
-                "claude-opus-5-5".to_string(),
+            parse_anthropic_page(&v),
+            AnthropicPage::More(
+                vec![
+                    "claude-opus-5-5".to_string(),
+                    "claude-sonnet-5-5".to_string()
+                ],
                 "claude-sonnet-5-5".to_string()
-            ]
+            )
         );
-        assert_eq!(next, Some("claude-sonnet-5-5".to_string()));
     }
 
     #[test]
@@ -2545,10 +2585,114 @@ gemini-3.1-flash-lite (gemini-3.1-flash-lite)
             r#"{"data":[{"id":"claude-haiku-5-5","type":"model"}],"has_more":false,"last_id":"claude-haiku-5-5"}"#,
         )
         .unwrap();
-        let (ids, next) = parse_anthropic_page(&v);
-        assert_eq!(ids, vec!["claude-haiku-5-5".to_string()]);
-        assert_eq!(next, None);
-        assert!(parse_anthropic_page(&serde_json::json!({})).0.is_empty());
+        assert_eq!(
+            parse_anthropic_page(&v),
+            AnthropicPage::Terminal(vec!["claude-haiku-5-5".to_string()])
+        );
+        assert_eq!(
+            parse_anthropic_page(&serde_json::json!({})),
+            AnthropicPage::Terminal(Vec::new())
+        );
+    }
+
+    fn anthropic_page(ids: &[&str], has_more: bool, last_id: Option<&str>) -> Value {
+        let mut v = serde_json::json!({
+            "data": ids
+                .iter()
+                .map(|id| serde_json::json!({"id": id, "type": "model"}))
+                .collect::<Vec<_>>(),
+            "has_more": has_more,
+        });
+        if let Some(last_id) = last_id {
+            v["last_id"] = serde_json::json!(last_id);
+        }
+        v
+    }
+
+    async fn collect_anthropic_test_pages(pages: Vec<Value>) -> (Vec<String>, Vec<Option<String>>) {
+        let mut pages = pages.into_iter();
+        let mut cursors = Vec::new();
+        let out = collect_anthropic_models(|after| {
+            cursors.push(after);
+            let page = pages.next().expect("unexpected page fetch");
+            std::future::ready(Some(page))
+        })
+        .await;
+        (out, cursors)
+    }
+
+    #[tokio::test]
+    async fn anthropic_models_accumulates_pages_until_terminal() {
+        let (out, cursors) = collect_anthropic_test_pages(vec![
+            anthropic_page(
+                &["claude-opus-5-5", "claude-sonnet-5-5"],
+                true,
+                Some("cursor-1"),
+            ),
+            anthropic_page(&["claude-haiku-5-5"], true, Some("cursor-2")),
+            anthropic_page(&["claude-fable-5-2"], false, None),
+        ])
+        .await;
+        assert_eq!(
+            out,
+            vec![
+                "claude-opus-5-5".to_string(),
+                "claude-sonnet-5-5".to_string(),
+                "claude-haiku-5-5".to_string(),
+                "claude-fable-5-2".to_string()
+            ]
+        );
+        assert_eq!(
+            cursors,
+            vec![
+                None,
+                Some("cursor-1".to_string()),
+                Some("cursor-2".to_string())
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn anthropic_models_broken_cursor_page_discards_partial_list() {
+        let good = anthropic_page(&["claude-opus-5-5"], true, Some("cursor-1"));
+        let missing = anthropic_page(&["claude-sonnet-5-5"], true, None);
+        let mut invalid = anthropic_page(&["claude-sonnet-5-5"], true, Some("cursor-2"));
+        invalid["last_id"] = serde_json::json!(42);
+
+        for broken in [missing, invalid] {
+            let (out, cursors) = collect_anthropic_test_pages(vec![good.clone(), broken]).await;
+            assert!(out.is_empty());
+            assert_eq!(cursors, vec![None, Some("cursor-1".to_string())]);
+        }
+    }
+
+    #[tokio::test]
+    async fn anthropic_models_repeated_cursor_discards_partial_list() {
+        let (out, cursors) = collect_anthropic_test_pages(vec![
+            anthropic_page(&["claude-opus-5-5"], true, Some("stuck-cursor")),
+            anthropic_page(&["claude-sonnet-5-5"], true, Some("stuck-cursor")),
+            anthropic_page(&["claude-haiku-5-5"], false, None),
+        ])
+        .await;
+        assert!(out.is_empty());
+        assert_eq!(cursors, vec![None, Some("stuck-cursor".to_string())]);
+    }
+
+    #[tokio::test]
+    async fn anthropic_models_page_cap_discards_partial_list() {
+        let pages = (0..20)
+            .map(|i| {
+                let model = format!("claude-model-{i}");
+                let cursor = format!("cursor-{i}");
+                anthropic_page(&[&model], true, Some(&cursor))
+            })
+            .collect();
+        let (out, cursors) = collect_anthropic_test_pages(pages).await;
+        let expected_cursors = std::iter::once(None)
+            .chain((0..19).map(|i| Some(format!("cursor-{i}"))))
+            .collect::<Vec<_>>();
+        assert!(out.is_empty());
+        assert_eq!(cursors, expected_cursors);
     }
 
     #[test]

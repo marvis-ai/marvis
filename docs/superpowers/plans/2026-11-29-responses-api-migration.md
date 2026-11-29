@@ -90,7 +90,7 @@ fn openai_error_event_aborts_via_parse_event() {
     assert!(matches!(err, LlmError::Http { status: 0, .. }), "{err:?}");
 
     let err = OpenAiProvider::parse_event(
-        r#"data: {"type":"response.failed","response":{"error":{"message":"bad image","code":"invalid_image"}}}"#,
+        r#"data: {"type":"response.failed","response":{"error":{"message":"image input unsupported","code":"invalid_image"}}}"#,
     )
     .unwrap_err();
     assert!(matches!(err, LlmError::MultimodalUnsupported), "{err:?}");
@@ -799,11 +799,11 @@ Expected: no API keys, no unrelated user dirty-file edits, no formatting-only ch
 - [ ] **Step 5: Final commit if verification required fixes**
 
 ```sh
-git add apps/native/src-tauri/src apps/native/src
+git add <only-files-touched-by-verification-fixes>
 git commit -m "Verify OpenAI Responses migration"
 ```
 
-Do not stage or commit unrelated user-modified files listed in Global Constraints.
+Do not use directory-wide staging here. Do not stage or commit unrelated user-modified files listed in Global Constraints.
 
 ## Self-review notes
 

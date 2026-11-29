@@ -31,6 +31,8 @@ import { configSet, modelListAvailable } from '@/lib/commands';
 import {
   VISION_DEFAULT_MODEL,
   VISION_PROVIDERS,
+  compatApiMode,
+  compatGenerationPath,
   providerLabel,
 } from '@/lib/providers';
 import {
@@ -67,6 +69,7 @@ export const VisionSection = ({ data }: { data: PrefsData }) => {
 
   const masked = status?.keys.find(([p]) => p === provider)?.[1] ?? null;
   const compatUrl = config?.compat.base_url ?? '';
+  const apiMode = compatApiMode(config?.compat.api_mode);
   const remembered = provider ? (config?.vision?.models?.[provider] ?? '') : '';
   /** What the reader answers with — memory or the vision default (''
    * for compatible until the user types an id). */
@@ -122,7 +125,13 @@ export const VisionSection = ({ data }: { data: PrefsData }) => {
       }
       return (
         <>
-          Posts to <span className={NUM}>{compatUrl}/chat/completions</span>
+          Posts to{' '}
+          <span className={NUM}>
+            {compatUrl}/{compatGenerationPath(apiMode)}
+          </span>
+          {apiMode === 'auto'
+            ? ' · falls back to chat/completions when unsupported'
+            : ''}
           {masked ? ` · key ${masked}` : ' · no key — open endpoint'}.
         </>
       );

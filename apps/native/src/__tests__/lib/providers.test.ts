@@ -2,6 +2,8 @@
 import { describe, expect, test } from 'bun:test';
 import {
   CLI_BINS,
+  compatApiMode,
+  compatGenerationPath,
   orderedProviders,
   providerFor,
   PROVIDERS,
@@ -52,5 +54,21 @@ describe('agent cli providers', () => {
     expect(ordered.some((d) => d.id === 'claude-code')).toBe(true);
     // `pi` is the catalog tail — an order missing it appends it last.
     expect(ordered[ordered.length - 1]?.id).toBe('pi');
+  });
+});
+
+describe('compatible endpoint api mode helpers', () => {
+  test('compatApiMode keeps the two explicit modes and normalizes fallback values to auto', () => {
+    expect(compatApiMode('responses')).toBe('responses');
+    expect(compatApiMode('chat')).toBe('chat');
+    expect(compatApiMode('auto')).toBe('auto');
+    expect(compatApiMode(undefined)).toBe('auto');
+    expect(compatApiMode('bogus')).toBe('auto');
+  });
+
+  test('compatGenerationPath posts auto/responses to Responses and chat to chat completions', () => {
+    expect(compatGenerationPath('auto')).toBe('responses');
+    expect(compatGenerationPath('responses')).toBe('responses');
+    expect(compatGenerationPath('chat')).toBe('chat/completions');
   });
 });

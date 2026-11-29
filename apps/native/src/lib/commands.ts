@@ -106,10 +106,14 @@ export interface AppPrefs {
   main_language: string;
 }
 
+/** `compat.api_mode` — the wire API a compatible endpoint uses. */
+export type CompatApiMode = 'auto' | 'responses' | 'chat';
+
 /** `[compat]` section — the OpenAI-compatible endpoint (DESIGN.md §6). */
 export interface CompatPrefs {
   name: string;
   base_url: string;
+  api_mode: CompatApiMode;
 }
 
 /** `[vision]` section — the fallback image describer. Images go straight
@@ -880,7 +884,8 @@ export const configGet = () => invoke<Config>('config_get');
  * `app.appearance` (`'auto'|'light'|'dark'`), `app.accent` (`'#rrggbb'`,
  * `''` resets), `app.main_language` (`'en'|'zh'|'ja'|'ko'|'fr'|'es'`),
  * `compat.name`, `compat.base_url` (http(s) URL, `''`
- * clears), `vision.provider` (`''` or a vision-capable provider id),
+ * clears), `compat.api_mode` (`'auto'|'responses'|'chat'`),
+ * `vision.provider` (`''` or a vision-capable provider id),
  * `vision.models.<id>` (string; `''` removes),
  * `recording.auto_screenshots` (bool), `recording.fps` (`8|4|2`),
  * `recording.summary_prompt` (string),

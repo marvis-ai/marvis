@@ -14,10 +14,11 @@
  * DOM. Save is validate-then-store: `model_validate_key` probes without
  * persisting; only `keystore_set_key` writes `keys.json`.
  *
- * The compatible provider differs in three ways: a name + base URL pair
- * in `config.toml` (`compat.*`), an optional key (open local endpoints),
- * and a free-text model field with its live `/models` listing attached
- * as a datalist — no static catalog exists for an arbitrary endpoint.
+ * The compatible provider differs in four ways: a name + base URL pair
+ * in `config.toml` (`compat.*`), a wire API mode (`compat.api_mode`), an
+ * optional key (open local endpoints), and a free-text model field with
+ * its live `/models` listing attached as a datalist — no static catalog
+ * exists for an arbitrary endpoint.
  *
  * Cli providers (local coding-agent CLIs) have no key field at all:
  * the row's state comes from `agents_status` — the collapsed head shows
@@ -37,6 +38,7 @@ import type { DragEvent, KeyboardEvent } from 'react';
 import { ChevronDownIcon, ChevronRightIcon, GripVerticalIcon, Input } from '@marvis/ui';
 import {
   configSet,
+  type CompatApiMode,
   keystoreRemoveKey,
   keystoreSetKey,
   logJs,
@@ -47,7 +49,13 @@ import {
   providerSetEffort,
   windowShowSettings,
 } from '@/lib/commands';
-import { CLI_BINS, providerLabel, type ProviderDef } from '@/lib/providers';
+import {
+  CLI_BINS,
+  compatApiMode,
+  compatGenerationPath,
+  providerLabel,
+  type ProviderDef,
+} from '@/lib/providers';
 import {
   BTN_LG,
   BTN_LINK,
@@ -66,7 +74,7 @@ import {
 } from '@/lib/classes';
 import { ModelPopover } from '@/components/ModelPopover';
 import { ProviderIcon } from '@/components/ProviderIcon';
-import { Switch } from './bits';
+import { Seg, Switch } from './bits';
 import type { PrefsData } from './types';
 
 const URL_RE = /^https?:\/\//i;
@@ -129,6 +137,7 @@ export const ProviderCard = ({
 
   const masked = status?.keys.find(([p]) => p === def.id)?.[1] ?? null;
   const compatConfigured = !!config?.compat.base_url;
+  const apiMode = compatApiMode(config?.compat.api_mode);
   /** The `agents_status` row for cli defs — detection, never stored keys. */
   const agent = def.cli ? data.agents.find((a) => a.id === def.id) : undefined;
   const isSet =
@@ -333,6 +342,12 @@ export const ProviderCard = ({
     }
   };
 
+  const setApiMode = (mode: CompatApiMode) => {
+    void configSet('compat.api_mode', mode)
+      .then(data.setConfig)
+      .catch(() => setError('Could not save API mode'));
+  };
+
   const chooseModel = (model: string) => {
     if (!model) {
       return;
@@ -519,6 +534,19 @@ export const ProviderCard = ({
                 aria-label='Compatible base URL'
               />
             </div>
+            <div className='mb-2 flex items-center gap-2'>
+              <span className={LBL}>API</span>
+              <Seg
+                options={[
+                  { id: 'auto', label: 'Auto' },
+                  { id: 'responses', label: 'Responses' },
+                  { id: 'chat', label: 'Chat' },
+                ]}
+                value={apiMode}
+                onChange={setApiMode}
+                ariaLabel='Compatible endpoint API mode'
+              />
+            </div>
           </>
         )}
 
@@ -621,8 +649,11 @@ export const ProviderCard = ({
           <p className={PROV_NOTE}>
             Posts to{' '}
             <span className={NUM}>
-              {config!.compat.base_url}/chat/completions
+              {config!.compat.base_url}/{compatGenerationPath(apiMode)}
             </span>
+            {apiMode === 'auto'
+              ? ' · falls back to chat/completions when unsupported'
+              : ''}
             {masked ? ` · key ${masked}` : ' · no key — open endpoint'}.{' '}
             <button
               type='button'

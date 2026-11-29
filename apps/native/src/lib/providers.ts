@@ -4,6 +4,8 @@
  * Shared by the prefs Providers tab and the onboarding BYOK step so the
  * two surfaces can never drift.
  */
+import type { CompatApiMode } from './commands';
+
 export interface ProviderDef {
   /** `ProviderKind::as_str` — the id every command expects. */
   id: string;
@@ -171,6 +173,14 @@ export const VISION_DEFAULT_MODEL: Record<string, string> = {
   gemini: 'gemini-2.5-flash',
   openrouter: 'google/gemini-2.0-flash-001',
 };
+
+export const compatApiMode = (raw: string | undefined): CompatApiMode =>
+  raw === 'responses' || raw === 'chat' ? raw : 'auto';
+
+export const compatGenerationPath = (
+  mode: CompatApiMode,
+): 'responses' | 'chat/completions' =>
+  mode === 'chat' ? 'chat/completions' : 'responses';
 
 /**
  * The catalog in the user's failover order (`config.providers.order`).

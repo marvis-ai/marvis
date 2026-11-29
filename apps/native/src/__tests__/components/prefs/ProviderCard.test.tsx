@@ -37,6 +37,10 @@ mock.module('@tauri-apps/api/core', () => ({
       });
     }
     if (command === 'model_get_selected') return Promise.resolve(null);
+    if (command === 'config_set') {
+      calls.push(['config_set', args!.key as string, args!.value as string]);
+      return Promise.resolve(config());
+    }
     if (command === 'provider_set_enabled') return Promise.resolve(config);
     if (command === 'provider_set_effort') {
       calls.push([
@@ -497,4 +501,24 @@ test('the model trigger reads CLI default when nothing is remembered', async () 
     'button[aria-label="Devin model picker"]',
   ) as HTMLButtonElement;
   expect(trigger.textContent).toContain('CLI default');
+});
+
+test('compatible provider writes api mode and shows the mode-aware endpoint', async () => {
+  const c = {
+    ...config(),
+    compat: {
+      name: 'Groq',
+      base_url: 'https://api.groq.com/openai/v1',
+      api_mode: 'auto',
+    },
+  } as unknown as Config;
+  await render([], c, false, 'compatible');
+  await act(async () => expander().click());
+
+  expect(host.textContent).toContain('https://api.groq.com/openai/v1/responses');
+  const responses = [...host.querySelectorAll('button')].find(
+    (b) => b.textContent === 'Responses',
+  ) as HTMLButtonElement;
+  await act(async () => responses.click());
+  expect(calls).toContainEqual(['config_set', 'compat.api_mode', 'responses']);
 });

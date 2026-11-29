@@ -526,8 +526,9 @@ pub(crate) fn spawn_model_list_refresh(app: &AppHandle, provider: &str) {
 }
 
 /// The live fetch behind `model_list_available` — uncached. Flat
-/// listings wrap as one unlabeled group; devin comes back
-/// family-grouped.
+/// listings wrap as one unlabeled group; devin and pi come back
+/// grouped (families / providers), claude-code always emits its
+/// aliases-then-models groups.
 async fn fetch_model_list(
     app: &AppHandle,
     provider: &str,

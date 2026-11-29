@@ -35,8 +35,9 @@ export interface ProviderDef {
    * (same hand-maintained contract as `effortOptions`). */
   badges?: string[];
   /** The model list is fetched live from the CLI itself — mirrors
-   * `fetch_model_list`'s devin/opencode arms. Backs the Model row's
-   * "synced from CLI" label hint in the expanded card. */
+   * `fetch_model_list`'s devin/opencode/codex/pi/gemini-cli arms.
+   * Backs the Model row's "synced from CLI" label hint in the
+   * expanded card. */
   liveModels?: boolean;
 }
 

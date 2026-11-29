@@ -1388,8 +1388,8 @@ where
 }
 
 /// One `/v1/models` page, split by what pagination may do next. `Broken`
-/// is reserved for a schema contradiction (`has_more` without a usable
-/// cursor) — unlike a missing terminal `has_more`, it must fail the fetch.
+/// is any schema contradiction — missing or non-boolean `has_more`, or
+/// continuation without a usable cursor — and must fail the whole fetch.
 #[derive(Debug, PartialEq, Eq)]
 enum AnthropicPage {
     Terminal(Vec<String>),

@@ -116,6 +116,13 @@ impl Config {
                 .or_insert_with(|| self.models.llm_model.clone());
         }
 
+        // Hand-edited compatible API modes normalize rather than failing
+        // the whole config load; explicit `config_set` writes stay strict.
+        self.compat.api_mode = self.compat.api_mode.trim().to_string();
+        if !valid_compat_api_mode(&self.compat.api_mode) {
+            self.compat.api_mode = default_compat_api_mode();
+        }
+
         // The vision pick is stricter than the chain's: an id outside
         // `is_vision` (or junk) turns the fallback describer off rather
         // than letting a hand-edited file name a provider the UI can't represent.

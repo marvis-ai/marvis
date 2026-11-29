@@ -416,8 +416,9 @@ impl Provider for CliStub {
 /// construction; a missing or bad `api_key` surfaces as `LlmError::Auth`
 /// when the provider is actually called.
 ///
-/// `base_url` is read only by [`ProviderKind::Compatible`] (the hosted
-/// providers have fixed endpoints); `None`/empty there yields
+/// `base_url` and `compat_api_mode` are read only by
+/// [`ProviderKind::Compatible`] (the hosted providers have fixed endpoints,
+/// and OpenRouter pins Responses); `None`/empty `base_url` there yields
 /// [`LlmError::NoEndpoint`] on the first call. Cli kinds dispatch to a
 /// [`CliStub`] — their real adapters come from `llm::agents`.
 pub fn make_provider(
@@ -425,16 +426,23 @@ pub fn make_provider(
     api_key: Option<String>,
     model: String,
     base_url: Option<String>,
+    compat_api_mode: compat::CompatApiMode,
 ) -> Box<dyn Provider> {
     match kind {
         ProviderKind::OpenAi => Box::new(openai::OpenAiProvider::new(api_key, model)),
         ProviderKind::Anthropic => Box::new(anthropic::AnthropicProvider::new(api_key, model)),
         ProviderKind::Gemini => Box::new(gemini::GeminiProvider::new(api_key, model)),
-        // OpenRouter is a CompatProvider with its endpoint pinned —
-        // `base_url` is ignored; the key is required by the adapter.
+        // OpenRouter is a CompatProvider with its endpoint and Responses
+        // mode pinned — `base_url`/`compat_api_mode` are ignored; the key
+        // is required by the adapter.
         ProviderKind::OpenRouter => Box::new(compat::CompatProvider::openrouter(api_key, model)),
         ProviderKind::Ollama => Box::new(ollama::OllamaProvider::new(api_key, model)),
-        ProviderKind::Compatible => Box::new(compat::CompatProvider::new(api_key, model, base_url)),
+        ProviderKind::Compatible => Box::new(compat::CompatProvider::new(
+            api_key,
+            model,
+            base_url,
+            compat_api_mode,
+        )),
         ProviderKind::ClaudeCode
         | ProviderKind::Codex
         | ProviderKind::Opencode
@@ -511,7 +519,20 @@ pub(crate) async fn stream_sse(
     parse: LineParser,
     on_token: &mut (dyn FnMut(&str) + Send),
 ) -> Result<StreamReply, LlmError> {
-    stream_lines(req, drain_sse_lines, parse, on_token).await
+    let resp = check_status(req.send().await?).await?;
+    stream_sse_response(resp, parse, on_token).await
+}
+
+/// Drain an already-accepted SSE response. Splitting this at the response
+/// boundary lets callers inspect the initial HTTP status before committing
+/// to a wire protocol — once streaming starts here, errors propagate with
+/// no request-level retry.
+pub(crate) async fn stream_sse_response(
+    resp: reqwest::Response,
+    parse: LineParser,
+    on_token: &mut (dyn FnMut(&str) + Send),
+) -> Result<StreamReply, LlmError> {
+    stream_lines_response(resp, drain_sse_lines, parse, on_token).await
 }
 
 /// Same as [`stream_sse`] but for NDJSON (Ollama): `\n`-delimited objects.
@@ -523,7 +544,7 @@ pub(crate) async fn stream_ndjson(
     stream_lines(req, drain_ndjson_lines, parse, on_token).await
 }
 
-/// Shared streaming core behind [`stream_sse`] / [`stream_ndjson`].
+/// Request-level streaming core behind [`stream_ndjson`].
 async fn stream_lines(
     req: reqwest::RequestBuilder,
     drain: fn(&mut Vec<u8>) -> Vec<String>,
@@ -531,6 +552,17 @@ async fn stream_lines(
     on_token: &mut (dyn FnMut(&str) + Send),
 ) -> Result<StreamReply, LlmError> {
     let resp = check_status(req.send().await?).await?;
+    stream_lines_response(resp, drain, parse, on_token).await
+}
+
+/// Shared response-draining core behind [`stream_sse_response`] and
+/// [`stream_lines`].
+async fn stream_lines_response(
+    resp: reqwest::Response,
+    drain: fn(&mut Vec<u8>) -> Vec<String>,
+    parse: LineParser,
+    on_token: &mut (dyn FnMut(&str) + Send),
+) -> Result<StreamReply, LlmError> {
     let mut stream = resp.bytes_stream();
     let mut buf: Vec<u8> = Vec::new();
     let mut full = String::new();
@@ -874,7 +906,13 @@ mod tests {
             ProviderKind::Gemini,
             ProviderKind::OpenRouter,
         ] {
-            let provider: Box<dyn Provider> = make_provider(kind, None, "some-model".into(), None);
+            let provider: Box<dyn Provider> = make_provider(
+                kind,
+                None,
+                "some-model".into(),
+                None,
+                compat::CompatApiMode::Auto,
+            );
             let mut on_token = |tok: &str| panic!("emitted token {tok:?} without a key");
             let err = provider
                 .stream_chat(&[ChatMessage::text(Role::User, "hi")], &mut on_token)
@@ -890,6 +928,7 @@ mod tests {
             None,
             "definitely-not-a-real-model-xyz".into(),
             None,
+            compat::CompatApiMode::Auto,
         );
         let mut on_token = |_: &str| {};
         assert!(provider
@@ -903,8 +942,13 @@ mod tests {
         // Compatible without a base URL is a config error, not an auth or
         // network one — and unlike the hosted providers, a MISSING key is
         // legal (open endpoints), so `Auth` must not be what surfaces.
-        let provider: Box<dyn Provider> =
-            make_provider(ProviderKind::Compatible, None, "m".into(), None);
+        let provider: Box<dyn Provider> = make_provider(
+            ProviderKind::Compatible,
+            None,
+            "m".into(),
+            None,
+            compat::CompatApiMode::Auto,
+        );
         let err = provider.validate().await.unwrap_err();
         assert!(matches!(err, LlmError::NoEndpoint), "{err:?}");
     }
@@ -920,7 +964,13 @@ mod tests {
         ])
         .await;
         let base = url.trim_end_matches('/').to_string();
-        let provider = make_provider(ProviderKind::Compatible, None, "m".into(), Some(base));
+        let provider = make_provider(
+            ProviderKind::Compatible,
+            None,
+            "m".into(),
+            Some(base),
+            compat::CompatApiMode::Auto,
+        );
         assert!(provider.validate().await.is_ok());
     }
 
@@ -938,6 +988,7 @@ mod tests {
             Some("sk-bad".into()),
             "m".into(),
             Some(base),
+            compat::CompatApiMode::Auto,
         );
         let err = provider.validate().await.unwrap_err();
         assert!(matches!(err, LlmError::Auth), "{err:?}");
@@ -945,8 +996,8 @@ mod tests {
 
     #[tokio::test]
     async fn compat_streams_openai_shaped_sse() {
-        // End-to-end through `Box<dyn Provider>`: the compat adapter reuses
-        // OpenAI's body + parser, so a standard delta stream must decode.
+        // End-to-end through `Box<dyn Provider>`: Chat mode reuses the
+        // legacy OpenAI body + parser, so a standard delta stream must decode.
         let body = concat!(
             "data: {\"choices\":[{\"delta\":{\"content\":\"He\"}}]}\n\n",
             "data: {\"choices\":[{\"delta\":{\"content\":\"y\"}}]}\n\n",
@@ -959,6 +1010,7 @@ mod tests {
             None,
             "local-model".into(),
             Some(base),
+            compat::CompatApiMode::Chat,
         );
         let mut tokens: Vec<String> = Vec::new();
         let mut on_token = |t: &str| tokens.push(t.to_string());

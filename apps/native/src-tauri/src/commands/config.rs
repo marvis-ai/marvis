@@ -12,6 +12,7 @@ pub(crate) fn config_get(state: State<'_, AppState>) -> Config {
 /// (`en|zh|ja|ko|fr|es` — chat/summary output; STT auto-detects),
 /// `compat.name`,
 /// `compat.base_url` (validated http(s) URL; `""` clears),
+/// `compat.api_mode` (`auto|responses|chat`),
 /// `models.stt_provider` (`deepgram|whisper|sherpa`), and `models.stt_model`
 /// (a trimmed non-empty identifier), `recording.auto_screenshots` (bool),
 /// `recording.fps` (`8|4|2` — a write during a live capture restarts it
@@ -112,6 +113,16 @@ pub(crate) fn config_set(
                     return Err("compat.base_url must be an http(s):// URL".to_string());
                 }
                 cfg.compat.base_url = v.to_string();
+            }
+            "compat.api_mode" => {
+                let v = value
+                    .as_str()
+                    .ok_or("compat.api_mode must be a string")?
+                    .trim();
+                if !config::valid_compat_api_mode(v) {
+                    return Err(format!("unknown compatible API mode {v:?}"));
+                }
+                cfg.compat.api_mode = v.to_string();
             }
             key if config::apply_stt_config(&mut cfg.models, key, &value)? => {
                 stt_changed = true;

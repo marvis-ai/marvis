@@ -15,6 +15,22 @@ fn tempfile_dir() -> PathBuf {
 }
 
 #[test]
+fn compat_api_mode_defaults_and_normalizes_invalid_values() {
+    let cfg = Config::default();
+    assert_eq!(cfg.compat.api_mode, "auto");
+
+    let dir = tempfile_dir();
+    let path = dir.join("config.toml");
+    std::fs::write(&path, "[compat]\napi_mode = \"bogus\"\n").unwrap();
+    let cfg = Config::load_from(&path).unwrap();
+    assert_eq!(cfg.compat.api_mode, "auto");
+
+    std::fs::write(&path, "[compat]\napi_mode = \"responses\"\n").unwrap();
+    let cfg = Config::load_from(&path).unwrap();
+    assert_eq!(cfg.compat.api_mode, "responses");
+}
+
+#[test]
 fn stt_command_keys_apply_and_validate_values() {
     let mut models = ModelPrefs::default();
     assert!(apply_stt_config(

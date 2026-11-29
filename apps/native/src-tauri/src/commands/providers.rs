@@ -72,17 +72,22 @@ pub(crate) fn emit_keystore_changed(app: &AppHandle, keystore: &Keystore) {
     let _ = app.emit("keystore:changed", keystore_status_payload(keystore));
 }
 
-/// `(model, base_url)` args for building a provider. `model` is the
+/// `(model, base_url, api_mode)` args for building a provider. `model` is the
 /// provider's remembered pick (`providers.models.<id>`), else its first
 /// static model (`""` for Ollama — its `validate` hits `/api/tags` and
 /// never names a model — and for a compatible endpoint, whose validation
 /// hits `/models`). `base_url` is the configured `compat.base_url`
-/// (only `Compatible` reads it; `None` when unset).
-pub(crate) fn provider_args(state: &AppState, kind: ProviderKind) -> (String, Option<String>) {
+/// (only `Compatible` reads it; `None` when unset); `api_mode` is the
+/// normalized compatible wire mode (only `Compatible` reads it).
+pub(crate) fn provider_args(
+    state: &AppState,
+    kind: ProviderKind,
+) -> (String, Option<String>, llm::compat::CompatApiMode) {
     let cfg = state.config.lock();
     let model = cfg.providers.model_for(kind.as_str());
     let base_url = Some(cfg.compat.base_url.clone()).filter(|u| !u.is_empty());
-    (model, base_url)
+    let api_mode = llm::compat::CompatApiMode::from_config(&cfg.compat.api_mode);
+    (model, base_url, api_mode)
 }
 
 /// One usable entry in the failover chain — the ask pipeline tries
@@ -144,9 +149,16 @@ pub(crate) fn provider_candidates(cfg: &Config, ks: &Keystore) -> Vec<ProviderCa
             if kind == ProviderKind::Compatible && base_url.is_none() {
                 return None; // endpoint never configured
             }
+            let api_mode = llm::compat::CompatApiMode::from_config(&cfg.compat.api_mode);
             Some(ProviderCandidate {
                 id: id.clone(),
-                provider: Arc::from(make_provider(kind, api_key, model.clone(), base_url)),
+                provider: Arc::from(make_provider(
+                    kind,
+                    api_key,
+                    model.clone(),
+                    base_url,
+                    api_mode,
+                )),
                 model,
             })
         })
@@ -175,9 +187,16 @@ pub(crate) fn vision_candidate(cfg: &Config, ks: &Keystore) -> Option<ProviderCa
     if model.is_empty() {
         return None; // compatible with no model id typed yet
     }
+    let api_mode = llm::compat::CompatApiMode::from_config(&cfg.compat.api_mode);
     Some(ProviderCandidate {
         id: kind.as_str().to_string(),
-        provider: Arc::from(make_provider(kind, api_key, model.clone(), base_url)),
+        provider: Arc::from(make_provider(
+            kind,
+            api_key,
+            model.clone(),
+            base_url,
+            api_mode,
+        )),
         model,
     })
 }
@@ -245,11 +264,11 @@ pub(crate) async fn keystore_set_key(
         normalize_deepgram_key(&key)?
     } else {
         let kind = ProviderKind::from_str(&provider).expect("validated provider id");
-        let (model, base_url) = {
+        let (model, base_url, api_mode) = {
             let state = app.state::<AppState>();
             provider_args(&state, kind)
         };
-        make_provider(kind, Some(key.clone()), model, base_url)
+        make_provider(kind, Some(key.clone()), model, base_url, api_mode)
             .validate()
             .await
             .map_err(|e| e.to_string())?;
@@ -307,14 +326,14 @@ pub(crate) async fn model_validate_key(app: AppHandle, provider: String, key: St
     if kind.is_cli() {
         return json!({ "ok": false, "error": "agent providers sign in through their own CLI — no key needed" });
     }
-    let (model, base_url) = {
+    let (model, base_url, api_mode) = {
         let state = app.state::<AppState>();
         provider_args(&state, kind)
     };
     // `Some(key)` is also right for a keyless compatible endpoint: the
     // adapter treats an empty key as "no auth header", and the frontend
     // passes "" when the endpoint is open.
-    match make_provider(kind, Some(key), model, base_url)
+    match make_provider(kind, Some(key), model, base_url, api_mode)
         .validate()
         .await
     {

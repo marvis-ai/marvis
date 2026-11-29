@@ -198,13 +198,36 @@ impl Default for RecordingPrefs {
 /// plus the `https://…/v1` base the `compatible` adapter posts to. The
 /// key, if the endpoint needs one, lives in `keys.json` under
 /// `"compatible"` — never in this file.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CompatPrefs {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub base_url: String,
+    /// `auto` | `responses` | `chat` — the wire API the compatible
+    /// provider uses. Hand-edited invalid values normalize to `auto` on
+    /// load; writes through `config_set` are rejected instead.
+    #[serde(default = "default_compat_api_mode")]
+    pub api_mode: String,
+}
+
+pub fn default_compat_api_mode() -> String {
+    "auto".into()
+}
+
+impl Default for CompatPrefs {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            base_url: String::new(),
+            api_mode: default_compat_api_mode(),
+        }
+    }
+}
+
+pub(crate) fn valid_compat_api_mode(value: &str) -> bool {
+    matches!(value.trim(), "auto" | "responses" | "chat")
 }
 
 /// The fallback image describer (`[vision]`): when `provider` names one

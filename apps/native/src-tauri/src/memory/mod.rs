@@ -332,6 +332,7 @@ pub(crate) fn prepare_hook(
     if model.is_empty() {
         return None; // no model picked
     }
-    let provider = make_provider(kind, api_key, model.to_string(), base_url);
+    let api_mode = crate::llm::compat::CompatApiMode::from_config(&config.compat.api_mode);
+    let provider = make_provider(kind, api_key, model.to_string(), base_url, api_mode);
     Some(MemoryHook::new(service, db, provider, changed, consent))
 }

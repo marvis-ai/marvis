@@ -34,26 +34,53 @@ import { ConfirmButton } from '@/components/shared/ConfirmButton';
 import { relTime, type ListenViewing } from '@/components/listen/model';
 import { EmptyState } from '@/components/shared/EmptyState';
 
+/** The last-fetched list, kept across mounts. The card's opening height
+ *  is reported within milliseconds of the section mounting — a list that
+ *  only exists after the async `sessionList` roundtrip measures as
+ *  header-only first, so the window grows to the band floor and then
+ *  grows AGAIN when the rows land (the pill→history rubber-band).
+ *  Seeding from the cache makes the first measurement carry the real
+ *  content height; the refresh corrects any staleness a frame later. */
+let cache: Session[] | null = null;
+
+/** Warms the module cache — the bar calls this once at startup so even
+ *  the first history open of a session paints complete rows. */
+export const warmSessionCache = () => {
+  void sessionList()
+    .then((list) => {
+      cache = list;
+    })
+    .catch(() => {});
+};
+
 /** List chats and meetings, refreshing on session activity and title changes.
  *  Chat rows resume before navigation — resuming a session whose run is
  *  still live re-attaches its stream via `ask_runs` (the run keeps
  *  writing to it; ending a session never kills the stream).
  *  Failed list, resume, or delete requests leave the current view in place. */
 export const HistorySection = ({
+  enterMotion = true,
   onOpenChat,
   onOpenListen,
   onBack,
 }: {
+  /** Section-switch enter fade — false when this mount rides the card's
+   *  opening morph. Captured at mount (see ChatSection). */
+  enterMotion?: boolean;
   onOpenChat: () => void;
   /** `null` = the live session (still-open listen row) → live view. */
   onOpenListen: (v: ListenViewing | null) => void;
   /** Leaves the section — collapses the card back to the capsule. */
   onBack: () => void;
 }) => {
-  const [sessions, setSessions] = useState<Session[] | null>(null);
+  const [enter] = useState(enterMotion);
+  const [sessions, setSessions] = useState<Session[] | null>(cache);
   const refresh = () => {
     void sessionList()
-      .then(setSessions)
+      .then((list) => {
+        cache = list;
+        setSessions(list);
+      })
       .catch(() => {});
   };
   useEffect(refresh, []);
@@ -91,7 +118,11 @@ export const HistorySection = ({
   const removeRow = (s: Session) => {
     void sessionDelete(s.id)
       .then(() =>
-        setSessions((prev) => prev?.filter((x) => x.id !== s.id) ?? prev),
+        setSessions((prev) => {
+          const next = prev?.filter((x) => x.id !== s.id) ?? prev;
+          cache = next;
+          return next;
+        }),
       )
       .catch(() => {});
   };
@@ -99,7 +130,11 @@ export const HistorySection = ({
   return (
     // Remounts per section switch — the enter fade replays (see
     // ChatSection).
-    <div className='flex min-h-0 flex-1 flex-col animate-fade-in'>
+    <div
+      className={cn(
+        'flex min-h-0 flex-1 flex-col',
+        enter && 'animate-fade-in',
+      )}>
       {/* Back on the left — the header doubles as the card's drag
           region. This section drops the shared input row: it's a
           picker, not a chat surface. */}

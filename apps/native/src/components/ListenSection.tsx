@@ -54,17 +54,22 @@ import { ErrorBanner } from '@/components/shared/ErrorBanner';
  *  `transcripts_for`/`summary_latest` while live events stay walled
  *  off behind `viewingRef`. */
 export const ListenSection = ({
+  enterMotion = true,
   viewing,
   onSessionEnded,
   onBack,
   onFollowUp,
 }: {
+  /** Section-switch enter fade — false when this mount rides the card's
+   *  opening morph. Captured at mount (see ChatSection). */
+  enterMotion?: boolean;
   viewing: ListenViewing | null;
   onSessionEnded: (v: ListenViewing) => void;
   onBack: () => void;
   /** A summary follow-up chip — sends itself to this doc's chat. */
   onFollowUp: (question: string) => void;
 }) => {
+  const [enter] = useState(enterMotion);
   const live = viewing === null;
   /** Live mirror of `viewing` for Tauri event handlers — an event that
    *  lands while a finished doc is on screen must never mutate it. */
@@ -455,7 +460,11 @@ export const ListenSection = ({
   return (
     // Remounts per section switch — the enter fade replays (see
     // ChatSection).
-    <div className='flex min-h-0 flex-1 flex-col animate-fade-in'>
+    <div
+      className={cn(
+        'flex min-h-0 flex-1 flex-col',
+        enter && 'animate-fade-in',
+      )}>
       <ListenHeader
         onBack={onBack}
         title={title}

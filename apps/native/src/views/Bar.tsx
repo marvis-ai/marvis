@@ -106,7 +106,7 @@ import { IrisButton } from '@/components/bar/IrisButton';
 import { ModelChip } from '@/components/bar/ModelChip';
 import { PermissionRow } from '@/components/bar/PermissionRow';
 import { ChatSection } from '@/components/ChatSection';
-import { HistorySection } from '@/components/HistorySection';
+import { HistorySection, warmSessionCache } from '@/components/HistorySection';
 import { ListenSection } from '@/components/ListenSection';
 import type { ListenViewing } from '@/components/listen/model';
 import { PANEL } from '@/lib/classes';
@@ -393,6 +393,10 @@ const Bar = () => {
     void modelGetSelected()
       .then(setSel)
       .catch(() => {});
+    // Warm the history list cache while the capsule idles — the first
+    // open then paints complete rows, so the card's opening height
+    // report carries the real content height instead of growing twice.
+    warmSessionCache();
   }, []);
   useTauriEvent<Config>(EV_CONFIG_CHANGED, (cfg) => {
     setBarLocked(cfg.window.bar_locked ?? false);
@@ -402,6 +406,19 @@ const Bar = () => {
       .then(setSel)
       .catch(() => {});
   });
+
+  /** Whether the card was already open before the current commit —
+   *  sections read it as their enter-motion flag. A section mounting in
+   *  the same commit as the open flip rides the window's morph: its
+   *  enter fade must NOT play there (the morph IS the motion — a
+   *  simultaneous fade just leaves an empty stretching shell). Later
+   *  mounts are switches inside a settled card, where the fade is the
+   *  only motion. Capture-only — the value at the flip render is what
+   *  matters, so effects commit it after that render. */
+  const wasOpenRef = useRef(false);
+  useEffect(() => {
+    wasOpenRef.current = cardOpen;
+  }, [cardOpen]);
 
   // Every card open starts unpinned with no viewed session.
   useEffect(() => {
@@ -1333,12 +1350,14 @@ const Bar = () => {
         )}
         {section === 'chat' && (
           <ChatSection
+            enterMotion={wasOpenRef.current}
             onBack={() => void windowSetChatOpen(false).catch(() => {})}
             onSessionChange={setVisibleSession}
           />
         )}
         {section === 'listen' && (
           <ListenSection
+            enterMotion={wasOpenRef.current}
             viewing={listenViewing}
             onFollowUp={(q) => {
               // A summary chip asks the doc's own chat — `sendAsk`
@@ -1366,6 +1385,7 @@ const Bar = () => {
         )}
         {section === 'history' && (
           <HistorySection
+            enterMotion={wasOpenRef.current}
             onOpenChat={() => setPinned('chat')}
             onOpenListen={(v) => {
               setListenViewing(v);

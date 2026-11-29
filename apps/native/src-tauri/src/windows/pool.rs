@@ -53,7 +53,14 @@ pub struct WindowPool {
     chat_height: f64,
     /// Which way the card grows — computed at expand time from free
     /// space (`Up` toward the top edge, `Down` toward the bottom).
+    /// Only consulted in ANCHORED mode.
     expand_dir: Dir,
+    /// The expansion style chosen at expand time: `true` blooms the
+    /// card symmetrically from the pill's center (the default when both
+    /// sides have room), `false` grows one-directional off the anchored
+    /// edge (edge-docked pills). Fixed per expand session — a mid-stream
+    /// style flip would read as the card jumping.
+    expand_centered: bool,
     /// Last known pill rect (logical). Refreshed from the live window
     /// (deriving the pill when expanded) so user drags aren't lost.
     bar_rect: Rect,
@@ -90,6 +97,7 @@ impl WindowPool {
             chat_open: false,
             chat_height: CHAT_DEFAULT_H,
             expand_dir: Dir::Down,
+            expand_centered: false,
             bar_rect: DEFAULT_WORK,
         };
         let bar = build_window(
@@ -234,6 +242,7 @@ impl WindowPool {
             chat_open: false,
             chat_height: CHAT_DEFAULT_H,
             expand_dir: Dir::Down,
+            expand_centered: false,
             bar_rect: DEFAULT_WORK,
         }
     }
@@ -650,6 +659,7 @@ impl WindowPool {
             expanded_rect(
                 self.bar_rect,
                 self.expand_dir,
+                self.expand_centered,
                 self.chat_height,
                 self.bar_work_area(),
             )
@@ -688,6 +698,7 @@ impl WindowPool {
         if open {
             let work = self.bar_work_area();
             self.expand_dir = expand_dir_for(self.bar_rect, work);
+            self.expand_centered = layout::expand_centered_ok(self.bar_rect, work);
             // Every open starts at the card band's floor — 30% of the
             // work area — regardless of the last session's height; the
             // webview's first `window_adjust_height` report then grows
@@ -830,10 +841,20 @@ impl WindowPool {
         let target = expanded_rect(
             self.bar_rect,
             self.expand_dir,
+            self.expand_centered,
             px - BAR_H,
             self.bar_work_area(),
         );
+        // Skip the re-animation when the destination height is unchanged:
+        // `animate` restarts the 180 ms ease-out from wherever the window
+        // is mid-flight, so a no-op report (the first measurement echoing
+        // the expand floor, a same-height re-report) would read as a
+        // velocity lurch — decelerating motion suddenly re-accelerating.
+        let unchanged = (target.h - BAR_H - self.chat_height).abs() < 1.0;
         self.chat_height = target.h - BAR_H;
+        if unchanged {
+            return;
+        }
         if let Some(bar) = &self.bar {
             movement::animate(bar, target, ANIM_DUR);
         }
@@ -963,7 +984,10 @@ impl WindowPool {
         }
         let (w, min_h, max_h) = if self.chat_open {
             let work = self.bar_work_area();
-            let free = if self.expand_dir == Dir::Up {
+            let free = if self.expand_centered {
+                let cy = self.bar_rect.center_y();
+                2.0 * (cy - work.y).min(work.bottom() - cy)
+            } else if self.expand_dir == Dir::Up {
                 self.bar_rect.bottom() - work.y
             } else {
                 work.bottom() - self.bar_rect.y
@@ -1007,10 +1031,13 @@ impl WindowPool {
                 return;
             }
             let target = self.target_rect();
-            // Re-pin the anchored edge: grow-down keeps the pill's top,
-            // grow-up keeps its bottom — otherwise a corner drag leaves
-            // the card detached until the next `window_adjust_height`.
-            let y = if self.expand_dir == Dir::Up {
+            // Re-pin the expansion's fixed point: centered keeps the
+            // pill's center-y, grow-down keeps the pill's top, grow-up
+            // keeps its bottom — otherwise a corner drag leaves the
+            // card detached until the next `window_adjust_height`.
+            let y = if self.expand_centered {
+                target.center_y() - live.h / 2.0
+            } else if self.expand_dir == Dir::Up {
                 target.bottom() - live.h
             } else {
                 target.y
@@ -1049,7 +1076,7 @@ impl WindowPool {
         }
         let Some(r) = window_rect(bar) else { return };
         self.bar_rect = if self.chat_open {
-            derive_pill_rect(r, self.bar_rect.w, BAR_H, self.expand_dir)
+            derive_pill_rect(r, self.bar_rect.w, BAR_H, self.expand_dir, self.expand_centered)
         } else {
             r
         };

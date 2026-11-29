@@ -625,6 +625,30 @@ async fn fetch_model_list(
                 llm::agents::CODEX_MODELS_FALLBACK,
             ))
         }
+        Some(ProviderKind::Pi) => {
+            let state = app.state::<AppState>();
+            let (bin, workdir) = {
+                let cfg = state.config.lock();
+                let entry = cfg.agents.entry_for("pi");
+                (
+                    llm::agents::spec_for(ProviderKind::Pi)
+                        .and_then(|s| llm::agents::resolve_binary(&entry, s)),
+                    cfg.agents.workdir_for("pi"),
+                )
+            };
+            let live = match bin {
+                Some(bin) => llm::agents::pi_models(&bin, &workdir).await,
+                None => Vec::new(),
+            };
+            if live.is_empty() {
+                flat(llm::agents::PI_MODELS_FALLBACK
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect())
+            } else {
+                live
+            }
+        }
         Some(kind) => flat(
             llm::static_models(kind)
                 .iter()

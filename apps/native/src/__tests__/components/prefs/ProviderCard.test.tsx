@@ -398,12 +398,13 @@ test('codex row head carries OpenAI, effort, and live models pills', async () =>
   expect(expander().textContent).toContain('live models');
 });
 
-test('pi row head carries open-source + effort pills, never Inflection', async () => {
+test('pi row head carries open-source, effort, and live models pills, never Inflection', async () => {
   // Pi is the open-source `@earendil-works/pi-coding-agent` CLI — the
   // vendor pill must not claim Inflection's Pi assistant.
   await render([piInstalled], config(), false, 'pi');
   expect(expander().textContent).toContain('open-source');
   expect(expander().textContent).toContain('effort');
+  expect(expander().textContent).toContain('live models');
   expect(expander().textContent).not.toContain('Inflection');
 });
 

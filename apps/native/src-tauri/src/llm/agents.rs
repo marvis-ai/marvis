@@ -1206,6 +1206,62 @@ fn parse_codex_models(v: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Curated last-resort rows for `pi --list-models` failures, in the
+/// `provider/id` emission form the parser produces. pi is
+/// provider-agnostic; one flagship per major provider keeps the picker
+/// usable offline without pretending to know pi's full catalog.
+pub(crate) const PI_MODELS_FALLBACK: &[&str] = &[
+    "anthropic/claude-sonnet-4-5",
+    "openai/gpt-5.2",
+    "google/gemini-3-pro",
+];
+
+/// `pi --list-models` → a whitespace-aligned table with a header row
+/// (`provider model context max-out thinking images`). Emitted values are
+/// `<provider>/<model>` — the form pi's own `--model` flag resolves
+/// (verified 2026-11-28: pi's pattern matching treats the combined form
+/// as canonical). The `~` alias/latest display marker is stripped — the
+/// unmarked form is what `--model` expects. Any failure → empty.
+pub async fn pi_models(bin: &Path, workdir: &str) -> Vec<ModelGroup> {
+    let fut = tokio::process::Command::new(bin)
+        .args(["--list-models"])
+        .current_dir(workdir)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let Ok(Ok(o)) = tokio::time::timeout(VALIDATE_TIMEOUT, fut).await else {
+        return Vec::new();
+    };
+    if !o.status.success() {
+        return Vec::new();
+    }
+    parse_pi_models(&String::from_utf8_lossy(&o.stdout))
+}
+
+/// Table text → provider groups in first-seen order. Rows must split into
+/// exactly six tokens (ids and limits are all single-token); anything else
+/// — header, blanks, noise — is skipped.
+fn parse_pi_models(out: &str) -> Vec<ModelGroup> {
+    let mut groups: Vec<ModelGroup> = Vec::new();
+    for line in out.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() != 6 || cols[0] == "provider" {
+            continue;
+        }
+        let (provider, model) = (cols[0], cols[1].trim_start_matches('~'));
+        let value = format!("{provider}/{model}");
+        match groups.iter_mut().find(|g| g.label == provider) {
+            Some(g) => g.models.push(value),
+            None => groups.push(ModelGroup {
+                label: provider.to_string(),
+                models: vec![value],
+            }),
+        }
+    }
+    groups
+}
+
 /// Plain-text passthrough: `devin -p` writes the reply to stdout.
 /// Each line re-emits with its newline so formatting survives.
 pub(crate) struct DevinParser;
@@ -2257,6 +2313,50 @@ You are Marvis, a live-meeting copilot developed by Marvis. You help the user un
         assert_eq!(parse_codex_models(&v), vec!["gpt-6-luna".to_string()]);
         assert!(parse_codex_models(&serde_json::json!({"models": null})).is_empty());
         assert!(parse_codex_models(&serde_json::json!([])).is_empty());
+    }
+
+    #[test]
+    fn parse_pi_models_groups_by_provider_and_strips_tilde() {
+        let out = "\
+provider    model                                               context  max-out  thinking  images
+openrouter  ~anthropic/claude-fable-latest                      1M       128K     yes       yes
+openrouter  openai/gpt-4.1                                      1.0M     32.8K    no        yes
+minimax     MiniMax-M3.1-Flash                                  200K     128K     yes       no
+";
+        let groups = parse_pi_models(out);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].label, "openrouter");
+        assert_eq!(
+            groups[0].models,
+            vec![
+                "openrouter/anthropic/claude-fable-latest".to_string(),
+                "openrouter/openai/gpt-4.1".to_string()
+            ]
+        );
+        assert_eq!(groups[1].label, "minimax");
+        assert_eq!(
+            groups[1].models,
+            vec!["minimax/MiniMax-M3.1-Flash".to_string()]
+        );
+    }
+
+    #[test]
+    fn parse_pi_models_skips_malformed_and_blank_lines() {
+        let out = "\
+provider    model     context  max-out  thinking  images
+
+openrouter  short
+openrouter  openai/gpt-4.1  1.0M  32.8K  no  yes
+garbage line with no structure at all
+";
+        let groups = parse_pi_models(out);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(
+            groups[0].models,
+            vec!["openrouter/openai/gpt-4.1".to_string()]
+        );
+        assert!(parse_pi_models("").is_empty());
+        assert!(parse_pi_models("provider  model  context  max-out  thinking  images\n").is_empty());
     }
 
     #[test]

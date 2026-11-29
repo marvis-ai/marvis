@@ -148,7 +148,8 @@ pub(crate) fn parse_responses_event(line: &str) -> Result<ParsedLine, LlmError> 
     let v: Value = serde_json::from_str(data).map_err(|e| super::malformed_stream("openai", e))?;
 
     if v["type"].as_str() == Some("error") {
-        return Err(responses_stream_error(&v));
+        let err = v.get("error").filter(|e| e.is_object()).unwrap_or(&v);
+        return Err(responses_stream_error(err));
     }
     if v["type"].as_str() == Some("response.failed") {
         let err = &v["response"]["error"];
@@ -169,7 +170,11 @@ pub(crate) fn parse_responses_event(line: &str) -> Result<ParsedLine, LlmError> 
             input: u["input_tokens"].as_u64(),
             output: u["output_tokens"].as_u64(),
         });
-    let token = (v["type"].as_str() == Some("response.output_text.delta"))
+    let is_text_delta = matches!(
+        v["type"].as_str(),
+        Some("response.output_text.delta") | Some("response.content_part.delta")
+    );
+    let token = is_text_delta
         .then(|| v["delta"].as_str())
         .flatten()
         .filter(|s| !s.is_empty())
@@ -304,6 +309,18 @@ mod tests {
     }
 
     #[test]
+    fn openai_parses_documented_alternative_content_part_delta() {
+        // OpenRouter documents this as the alternative dialect of
+        // `response.output_text.delta` — either/or, not duplicate events.
+        let parsed = OpenAiProvider::parse_event(
+            r#"data: {"type":"response.content_part.delta","delta":"Hel"}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.token.as_deref(), Some("Hel"));
+        assert!(parsed.usage.is_none());
+    }
+
+    #[test]
     fn openai_skips_non_token_events() {
         assert_eq!(
             OpenAiProvider::parse_stream_line(
@@ -334,6 +351,37 @@ mod tests {
     }
 
     #[test]
+    fn openai_nested_error_event_preserves_message_and_code() {
+        let err = OpenAiProvider::parse_event(
+            r#"data: {"type":"error","error":{"message":"upstream boom","code":503}}"#,
+        )
+        .unwrap_err();
+        match err {
+            LlmError::Http { status, message } => {
+                assert_eq!(status, 503);
+                assert_eq!(message, "upstream boom");
+            }
+            other => panic!("expected nested error details, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn openai_error_event_recognizes_responses_multimodal_rejections() {
+        for message in [
+            "No endpoints found that support image input",
+            "input_image is not supported for this model",
+        ] {
+            let line =
+                format!(r#"data: {{"type":"error","message":"{message}","code":"server_error"}}"#);
+            let err = OpenAiProvider::parse_event(&line).unwrap_err();
+            assert!(
+                matches!(err, LlmError::MultimodalUnsupported),
+                "{message:?}: {err:?}"
+            );
+        }
+    }
+
+    #[test]
     fn openai_malformed_data_json_aborts_via_parse_event() {
         assert!(OpenAiProvider::parse_event("data: {not json").is_err());
     }
@@ -351,6 +399,9 @@ mod tests {
         assert_eq!(body["max_output_tokens"], 2048);
         assert!(body.get("max_tokens").is_none());
         assert!(body.get("messages").is_none());
+        assert!(body.get("store").is_none());
+        assert!(body.get("previous_response_id").is_none());
+        assert!(body.get("tools").is_none());
         assert_eq!(body["input"][0]["role"], "system");
         assert_eq!(body["input"][0]["content"], "be brief");
         assert_eq!(body["input"][2]["role"], "assistant");

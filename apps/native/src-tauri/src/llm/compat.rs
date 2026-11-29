@@ -360,6 +360,7 @@ mod tests {
     enum ResponsesFixture {
         NotFound,
         StreamError,
+        Success,
     }
 
     /// Read one HTTP request head and fixed-length body before the server
@@ -404,6 +405,17 @@ mod tests {
                 let body = concat!(
                     "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hi\"}\n\n",
                     "data: {\"type\":\"error\",\"message\":\"boom\",\"code\":\"server_error\"}\n\n"
+                );
+                http_response("200 OK", "text/event-stream", body)
+            }
+            ("/responses", ResponsesFixture::Success) => {
+                // `response.content_part.delta` is OpenRouter's documented
+                // alternative dialect of the canonical output-text event.
+                let body = concat!(
+                    "data: {\"type\":\"response.content_part.delta\",\"delta\":\"He\"}\n\n",
+                    "data: {\"type\":\"response.content_part.delta\",\"delta\":\"y\"}\n\n",
+                    "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":11,\"output_tokens\":2}}}\n\n",
+                    "data: [DONE]\n\n"
                 );
                 http_response("200 OK", "text/event-stream", body)
             }
@@ -477,6 +489,9 @@ mod tests {
         let json: serde_json::Value = serde_json::from_str(body).unwrap();
         assert!(json.get("input").is_some());
         assert!(json.get("messages").is_none());
+        assert!(json.get("store").is_none());
+        assert!(json.get("previous_response_id").is_none());
+        assert!(json.get("tools").is_none());
     }
 
     fn assert_chat_body(body: &str) {
@@ -541,6 +556,28 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, LlmError::Http { status: 404, .. }), "{err:?}");
+
+        let first = recv_request(&mut rx).await;
+        assert_eq!(first.path, "/responses");
+        assert_responses_body(&first.body);
+        assert_no_more_requests(&mut rx).await;
+    }
+
+    #[tokio::test]
+    async fn responses_mode_streams_tokens_and_usage_end_to_end() {
+        let (base, mut rx) = serve_mode_aware_endpoints(ResponsesFixture::Success).await;
+        let p = CompatProvider::new(None, "m".into(), Some(base), CompatApiMode::Responses);
+        let mut tokens: Vec<String> = Vec::new();
+        let mut on_token = |t: &str| tokens.push(t.to_string());
+        let reply = p
+            .stream_chat(&[ChatMessage::text(Role::User, "hi")], &mut on_token)
+            .await
+            .unwrap();
+        assert_eq!(reply.full, "Hey");
+        assert_eq!(tokens, vec!["He", "y"]);
+        let usage = reply.usage.expect("fixture carries terminal usage");
+        assert_eq!(usage.input, Some(11));
+        assert_eq!(usage.output, Some(2));
 
         let first = recv_request(&mut rx).await;
         assert_eq!(first.path, "/responses");

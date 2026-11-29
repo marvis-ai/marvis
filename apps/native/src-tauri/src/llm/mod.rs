@@ -336,7 +336,9 @@ pub enum LlmError {
 /// without images instead of hard-failing.
 const MULTIMODAL_ERROR_PATTERNS: &[&str] = &[
     "image_url",
+    "input_image",
     "does not support image",
+    "no endpoints found that support image",
     "vision",
     "invalid image",
     "unexpected image",
@@ -859,6 +861,8 @@ mod tests {
             "gpt-4o-mini-text is not a vision model",
             "Invalid image data",
             "unexpected image part in request",
+            "No endpoints found that support image input",
+            "input_image is not supported for this model",
         ] {
             let err = LlmError::Http {
                 status: 400,

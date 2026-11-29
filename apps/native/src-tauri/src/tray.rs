@@ -1,7 +1,7 @@
 //! `tray.rs` — the menu-bar extra (macOS) / notification-area icon (Windows).
 //!
 //! Assets differ per platform: macOS renders a monochrome *template*
-//! (`icon_as_template` — AppKit auto-inverts it for the menu bar's
+//! (`icon_templated` — AppKit auto-inverts it for the menu bar's
 //! light/dark state, so the mark must be an alpha knockout inside the
 //! dark tile) while Windows/Linux render real colour, so they get the
 //! same badge painted light-on-dark — a multi-size `.ico` / `.png`.
@@ -32,8 +32,7 @@ const ICON_BYTES: &[u8] = include_bytes!("../icons/tray-linux.png");
 pub fn init(app: &AppHandle) -> tauri::Result<()> {
     let menu = menus::build(app)?;
     TrayIconBuilder::with_id("main")
-        .icon(Image::from_bytes(ICON_BYTES)?)
-        .icon_as_template(cfg!(target_os = "macos"))
+        .icon_templated(Image::from_bytes(ICON_BYTES)?)
         .tooltip("Marvis")
         .menu(&menu)
         .show_menu_on_left_click(true)

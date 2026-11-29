@@ -103,9 +103,6 @@ pub struct AppState {
     /// Owns the voice-enrollment recording lifecycle (mic capture +
     /// voiceprint persistence). Self-contained — no cross-field locking.
     pub(crate) voice_enroll: voiceprint::VoiceEnroll,
-    /// Last `agents_status` probe — prefs answers from the cache and a
-    /// background re-probe keeps it fresh (each spawn can take seconds).
-    pub(crate) agents_status: Mutex<AgentsStatusCache>,
     /// `model_list_available` results per provider — the cli listings
     /// spawn binaries and return hundreds of rows, so the picker reads
     /// the cache and a deduped refresh keeps it fresh.
@@ -202,7 +199,6 @@ impl AppState {
                 root.join("models").join("sherpa").join("models"),
             ),
             voice_enroll: voiceprint::VoiceEnroll::new(),
-            agents_status: Mutex::new(Default::default()),
             model_lists: Mutex::new(Default::default()),
         }
     }

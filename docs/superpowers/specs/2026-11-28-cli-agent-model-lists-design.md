@@ -61,6 +61,10 @@ non-empty lists cached) is untouched.
   explicitly OUT of scope (YAGNI: levels are uniform across the visible
   catalog in practice; a mismatch errors at ask time with the normal surface).
   Effort-level descriptions in the picker UI are likewise out of scope.
+  Amended 2026-11-29 (user-approved): `ultra` is added to the static surface —
+  the live catalog carries it on `gpt-5.6-terra` only, so the union is the
+  pickable list and a non-terra pick errors at ask time with the normal
+  surface, exactly the mismatch tradeoff this section already accepts.
 
 ### pi — `pi --list-models` (live)
 

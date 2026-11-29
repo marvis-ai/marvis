@@ -271,7 +271,7 @@ test('a press outside an open picker still closes it', async () => {
   ).toBeNull();
 });
 
-test('cli head hides the path; the open body shows path · version only', async () => {
+test('cli head hides the path; the open body shows path · version + workdir note', async () => {
   await render([installed]);
   // Collapsed: the head row carries no detection detail at all (the
   // body stays in the DOM under `hidden`, so assert on the head
@@ -281,10 +281,10 @@ test('cli head hides the path; the open body shows path · version only', async 
   await act(async () => expander().click());
   expect(host.textContent).toContain('/opt/devin/bin/devin');
   expect(host.textContent).toContain('devin 0.4.2');
-  // The workdir and the tools explainer are gone — the path line is
-  // the body's only detection note.
-  expect(host.textContent).not.toContain('/Users/test/work');
-  expect(host.textContent).not.toContain('Runs its own tools');
+  // The spec's read-only workdir line: the CLI runs its own tools in
+  // the resolved spawn cwd while the chat shows text only.
+  expect(host.textContent).toContain('/Users/test/work');
+  expect(host.textContent).toContain('the CLI runs its own tools there');
 });
 
 test('cli row shows install hint when the binary is missing', async () => {

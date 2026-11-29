@@ -15,78 +15,46 @@ pub(crate) struct AgentStatus {
     workdir: String,
 }
 
-/// The last full probe, kept on `AppState`. Each `--version` spawn takes
-/// real time (a hung or cold binary burns its whole timeout), so
-/// `agents_status` answers from this cache instantly and a background
-/// re-probe — `probed` marks a completed round, `in_flight` dedupes it —
-/// refreshes the rows and broadcasts `agents:status` to open views.
-#[derive(Default)]
-pub(crate) struct AgentsStatusCache {
-    pub(crate) rows: Vec<AgentStatus>,
-    pub(crate) probed: bool,
-    pub(crate) in_flight: bool,
-}
-
 /// Probe every cli agent's binary — installed?, where, which version.
 /// Read-only and safe at any gate; each probe is a `--version`-style
 /// spawn bounded by a short timeout so a hung binary can't stall prefs.
 /// Probes run in parallel — the round costs the slowest binary, not
-/// their sum.
+/// their sum. No caching: every call re-probes all binaries (the Rescan
+/// button's contract), so the rows returned here are always live.
 #[tauri::command]
 pub(crate) async fn agents_status(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Vec<AgentStatus>, String> {
-    let cached = {
-        let c = state.agents_status.lock();
-        c.probed.then(|| c.rows.clone())
-    };
-    if let Some(rows) = cached {
-        spawn_agents_refresh(&app);
-        return Ok(rows);
-    }
-    // First probe this run — no cache to answer from, so wait for it.
     let cfg = state.config.lock().clone();
     let rows = probe_all(&cfg).await;
-    let mut c = state.agents_status.lock();
-    c.rows = rows.clone();
-    c.probed = true;
+    refresh_model_lists(&app, &rows);
     Ok(rows)
 }
 
-/// Kick a background re-probe: refreshes the cache, then broadcasts
-/// `agents:status` so an open prefs view swaps in fresh rows. Called at
-/// startup (the cache is warm before prefs ever opens) and after every
-/// cached `agents_status` answer. No-op while a probe is running.
-/// Fire-and-forget — a dead webview must never stall it.
-pub(crate) fn spawn_agents_refresh(app: &AppHandle) {
-    {
-        let st = app.state::<AppState>();
-        let mut c = st.agents_status.lock();
-        if c.in_flight {
-            return;
+/// A fresh probe round re-lists the cli model pickers too (devin's list
+/// is ~750 rows) — fire-and-forget into the spec-approved model-list
+/// cache, a dead webview must never stall it.
+fn refresh_model_lists(app: &AppHandle, rows: &[AgentStatus]) {
+    for row in rows {
+        if row.installed {
+            spawn_model_list_refresh(app, &row.id);
         }
-        c.in_flight = true;
     }
+}
+
+/// Startup warm-up: probe in the background so the first prefs open can
+/// paint quickly, broadcast `agents:status` to any open view, and warm
+/// the cli model-list cache. Fire-and-forget — a dead webview must never
+/// stall it. The command itself never reads this round: every
+/// `agents_status` call probes live.
+pub(crate) fn spawn_agents_refresh(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let cfg = app.state::<AppState>().config.lock().clone();
         let rows = probe_all(&cfg).await;
-        {
-            let st = app.state::<AppState>();
-            let mut c = st.agents_status.lock();
-            c.rows = rows.clone();
-            c.probed = true;
-            c.in_flight = false;
-        }
         let _ = app.emit("agents:status", &rows);
-        // Same round refreshes the cached model lists — a rescan should
-        // re-list the cli pickers too (devin's list is ~750 rows).
-        for row in &rows {
-            if row.installed {
-                spawn_model_list_refresh(&app, &row.id);
-            }
-        }
+        refresh_model_lists(&app, &rows);
     });
 }
 

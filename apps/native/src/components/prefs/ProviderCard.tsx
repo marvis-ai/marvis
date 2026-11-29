@@ -552,15 +552,24 @@ export const ProviderCard = ({
 
         {def.cli &&
           (agent?.installed ? (
-            <p className={cn(PROV_NOTE, 'mt-0 mb-2.5')}>
-              <span className={NUM}>{agent.resolved_path}</span>
-              {agent.version && (
-                <>
-                  {' '}
-                  · <span className={NUM}>{agent.version}</span>
-                </>
-              )}
-            </p>
+            <>
+              <p className={cn(PROV_NOTE, 'mt-0 mb-2.5')}>
+                <span className={NUM}>{agent.resolved_path}</span>
+                {agent.version && (
+                  <>
+                    {' '}
+                    · <span className={NUM}>{agent.version}</span>
+                  </>
+                )}
+              </p>
+              {/* The resolved spawn cwd (`agents.workdir` → per-agent
+                  override → $HOME) — read-only: the CLI runs its own
+                  tools there while only the text reply reaches the chat. */}
+              <p className={cn(PROV_NOTE, 'mt-0 mb-2.5')}>
+                workdir · <span className={NUM}>{agent.workdir}</span> — the
+                CLI runs its own tools there; chat shows text only
+              </p>
+            </>
           ) : (
             <p className={cn(PROV_NOTE, 'mt-0 mb-2.5')}>
               {CLI_BINS[def.id] ?? def.id} not found on PATH — install it and

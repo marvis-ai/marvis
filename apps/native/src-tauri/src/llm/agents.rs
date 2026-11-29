@@ -1207,21 +1207,25 @@ fn parse_codex_models(v: &Value) -> Vec<String> {
 }
 
 /// Curated last-resort rows for `pi --list-models` failures, in the
-/// `provider/id` emission form the parser produces. pi is
-/// provider-agnostic; one flagship per major provider keeps the picker
-/// usable offline without pretending to know pi's full catalog.
+/// `provider/id` emission form the parser produces. pi's catalog is
+/// auth-dependent, so no row is universal — these are exact catalog ids
+/// verified against pi 1.6.1's openrouter catalog (dated rows, not
+/// rolling `~` aliases) so they resolve exactly wherever openrouter is
+/// authed rather than fuzzy-binding a near row.
 pub(crate) const PI_MODELS_FALLBACK: &[&str] = &[
-    "anthropic/claude-sonnet-4-5",
-    "openai/gpt-5.2",
-    "google/gemini-3-pro",
+    "openrouter/anthropic/claude-sonnet-5.5",
+    "openrouter/openai/gpt-5.1",
+    "openrouter/google/gemini-3.1-pro-preview",
 ];
 
 /// `pi --list-models` → a whitespace-aligned table with a header row
 /// (`provider model context max-out thinking images`). Emitted values are
-/// `<provider>/<model>` — the form pi's own `--model` flag resolves
-/// (verified 2026-11-28: pi's pattern matching treats the combined form
-/// as canonical). The `~` alias/latest display marker is stripped — the
-/// unmarked form is what `--model` expects. Any failure → empty.
+/// `<provider>/<model>` with the model column VERBATIM — a leading `~`
+/// is part of pi's canonical id (its rolling-alias marker), not display
+/// decoration: pi 1.6.1's `resolveModelReference` exact-matches the id
+/// after the provider prefix, so stripping the tilde degrades resolution
+/// to a fuzzy substring match that can bind the wrong row once dated and
+/// alias rows overlap. Any failure → empty.
 pub async fn pi_models(bin: &Path, workdir: &str) -> Vec<ModelGroup> {
     let fut = tokio::process::Command::new(bin)
         .args(["--list-models"])
@@ -1249,7 +1253,7 @@ fn parse_pi_models(out: &str) -> Vec<ModelGroup> {
         if cols.len() != 6 || cols[0] == "provider" {
             continue;
         }
-        let (provider, model) = (cols[0], cols[1].trim_start_matches('~'));
+        let (provider, model) = (cols[0], cols[1]);
         let value = format!("{provider}/{model}");
         match groups.iter_mut().find(|g| g.label == provider) {
             Some(g) => g.models.push(value),
@@ -2473,7 +2477,7 @@ You are Marvis, a live-meeting copilot developed by Marvis. You help the user un
     }
 
     #[test]
-    fn parse_pi_models_groups_by_provider_and_strips_tilde() {
+    fn parse_pi_models_groups_by_provider_and_keeps_ids_verbatim() {
         let out = "\
 provider    model                                               context  max-out  thinking  images
 openrouter  ~anthropic/claude-fable-latest                      1M       128K     yes       yes
@@ -2486,7 +2490,7 @@ minimax     MiniMax-M3.1-Flash                                  200K     128K   
         assert_eq!(
             groups[0].models,
             vec![
-                "openrouter/anthropic/claude-fable-latest".to_string(),
+                "openrouter/~anthropic/claude-fable-latest".to_string(),
                 "openrouter/openai/gpt-4.1".to_string()
             ]
         );

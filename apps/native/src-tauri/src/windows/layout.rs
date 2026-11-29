@@ -30,23 +30,47 @@ pub fn expand_dir_for(bar: Rect, work: Rect) -> Dir {
     }
 }
 
+/// Whether the pill can bloom from its center — the user's preferred
+/// expansion when space allows. Centered growth needs half the opening
+/// card (the 30% floor) free on BOTH sides of the pill's center; a pill
+/// near an edge fails and falls back to one-directional anchored growth.
+pub fn expand_centered_ok(bar: Rect, work: Rect) -> bool {
+    let cy = bar.center_y();
+    let need = work.h * CARD_MIN_FRACTION / 2.0;
+    cy - work.y >= need && work.bottom() - cy >= need
+}
+
 /// The live window rect while expanded: `EXPANDED_W` wide, recentred on
 /// the pill's center-x and clamped inside `work`; total height
-/// `bar.h + chat_h` clamped to `[bar.h + MIN_CHAT_H, min(free space in
-/// `dir`, CARD_MAX_FRACTION · work.h)]` — the card band's 60% cap keeps
-/// the window from swallowing the screen; the section body scrolls
-/// instead. The anchored edge is fixed — grow-down keeps `bar.y`,
-/// grow-up keeps `bar.bottom()`.
-pub fn expanded_rect(bar: Rect, dir: Dir, chat_h: f64, work: Rect) -> Rect {
+/// `bar.h + chat_h` clamped to `[bar.h + MIN_CHAT_H, cap]` — the card
+/// band's 60% cap keeps the window from swallowing the screen; the
+/// section body scrolls instead. Two vertical styles:
+///
+/// - CENTERED (`centered`): the pill's center-y is fixed — the card
+///   blooms symmetrically up AND down. The cap is `2 × the smaller
+///   side-free distance from the pill center` (inside the band cap), so
+///   the centered card never overflows `work` and never shift-clamps —
+///   keeping `derive_pill_rect` an exact inverse.
+/// - ANCHORED: one-directional growth — grow-down keeps `bar.y`,
+///   grow-up keeps `bar.bottom()`; cap is the free space in `dir`.
+pub fn expanded_rect(bar: Rect, dir: Dir, centered: bool, chat_h: f64, work: Rect) -> Rect {
     let min = bar.h + MIN_CHAT_H;
-    let free = if dir == Dir::Up {
-        bar.bottom() - work.y
+    let cy = bar.center_y();
+    let max = if centered {
+        let side = (cy - work.y).min(work.bottom() - cy);
+        (2.0 * side).min(work.h * CARD_MAX_FRACTION).max(min)
     } else {
-        work.bottom() - bar.y
+        let free = if dir == Dir::Up {
+            bar.bottom() - work.y
+        } else {
+            work.bottom() - bar.y
+        };
+        free.min(work.h * CARD_MAX_FRACTION).max(min)
     };
-    let max = free.min(work.h * CARD_MAX_FRACTION).max(min);
     let h = (bar.h + chat_h).clamp(min, max);
-    let y = if dir == Dir::Up {
+    let y = if centered {
+        cy - h / 2.0
+    } else if dir == Dir::Up {
         bar.bottom() - h
     } else {
         bar.y
@@ -69,13 +93,16 @@ pub fn expanded_rect(bar: Rect, dir: Dir, chat_h: f64, work: Rect) -> Rect {
 
 /// The pill rect implied by the live expanded window — the inverse of
 /// [`expanded_rect`]: `pill_w`×`pill_h`, centred on the card's center-x,
-/// pinned to the anchored edge (`dir`). Lets `refresh_bar_rect` recover
-/// the canonical pill while a card is up so persistence/edge math never
-/// see card geometry.
-pub fn derive_pill_rect(card: Rect, pill_w: f64, pill_h: f64, dir: Dir) -> Rect {
+/// and vertically at the card's center (CENTERED — the bloom keeps the
+/// pill center fixed) or pinned to the anchored edge (`dir`). Lets
+/// `refresh_bar_rect` recover the canonical pill while a card is up so
+/// persistence/edge math never see card geometry.
+pub fn derive_pill_rect(card: Rect, pill_w: f64, pill_h: f64, dir: Dir, centered: bool) -> Rect {
     Rect {
         x: card.center_x() - pill_w / 2.0,
-        y: if dir == Dir::Up {
+        y: if centered {
+            card.center_y() - pill_h / 2.0
+        } else if dir == Dir::Up {
             card.bottom() - pill_h
         } else {
             card.y
@@ -294,7 +321,7 @@ mod tests {
 
     #[test]
     fn expanded_rect_grow_down_anchors_top_and_recenters() {
-        let r = expanded_rect(PILL, Dir::Down, 200.0, WORK);
+        let r = expanded_rect(PILL, Dir::Down, false, 200.0, WORK);
         assert_eq!(r.y, PILL.y);
         assert_eq!(r.w, 600.0);
         assert_eq!(r.center_x(), PILL.center_x());
@@ -303,7 +330,7 @@ mod tests {
 
     #[test]
     fn expanded_rect_grow_up_anchors_bottom() {
-        let r = expanded_rect(PILL, Dir::Up, 200.0, WORK);
+        let r = expanded_rect(PILL, Dir::Up, false, 200.0, WORK);
         assert_eq!(r.bottom(), PILL.bottom());
         // Only 72 px free above the anchored bottom → the 104 px floor
         // wins and the card overflows the work-area top rather than
@@ -322,30 +349,30 @@ mod tests {
             w: 1440.0,
             h: 1200.0,
         };
-        let r = expanded_rect(PILL, Dir::Down, 5000.0, tall);
+        let r = expanded_rect(PILL, Dir::Down, false, 5000.0, tall);
         assert_eq!(r.h, tall.h * CARD_MAX_FRACTION);
         // In WORK the cap is min(867 free, 525) → 525.
-        let r = expanded_rect(PILL, Dir::Down, 5000.0, WORK);
+        let r = expanded_rect(PILL, Dir::Down, false, 5000.0, WORK);
         assert_eq!(r.h, WORK.h * CARD_MAX_FRACTION);
         // Bar near the work bottom growing down: 300 px free.
         let low = Rect {
             y: WORK.bottom() - 300.0,
             ..PILL
         };
-        let r = expanded_rect(low, Dir::Down, 5000.0, WORK);
+        let r = expanded_rect(low, Dir::Down, false, 5000.0, WORK);
         assert_eq!(r.h, 300.0);
         // …but never below the 104 floor even when free space is smaller.
         let floor = Rect {
             y: WORK.bottom() - 80.0,
             ..PILL
         };
-        let r = expanded_rect(floor, Dir::Down, 5000.0, WORK);
+        let r = expanded_rect(floor, Dir::Down, false, 5000.0, WORK);
         assert_eq!(r.h, PILL.h + MIN_CHAT_H);
     }
 
     #[test]
     fn expanded_rect_enforces_min_content_height() {
-        let r = expanded_rect(PILL, Dir::Down, 0.0, WORK);
+        let r = expanded_rect(PILL, Dir::Down, false, 0.0, WORK);
         assert_eq!(r.h, PILL.h + MIN_CHAT_H); // 64 + 40 = 104
     }
 
@@ -356,7 +383,7 @@ mod tests {
             x: WORK.right() - PILL.w - 12.0,
             ..PILL
         };
-        let r = expanded_rect(right, Dir::Down, 200.0, WORK);
+        let r = expanded_rect(right, Dir::Down, false, 200.0, WORK);
         assert_eq!(r.right(), WORK.right());
         assert_eq!(r.w, 600.0);
     }
@@ -364,9 +391,21 @@ mod tests {
     #[test]
     fn derive_pill_rect_inverts_expanded_rect() {
         for dir in [Dir::Down, Dir::Up] {
-            let card = expanded_rect(PILL, dir, 200.0, WORK);
-            let pill = derive_pill_rect(card, PILL.w, PILL.h, dir);
+            let card = expanded_rect(PILL, dir, false, 200.0, WORK);
+            let pill = derive_pill_rect(card, PILL.w, PILL.h, dir, false);
             assert_eq!(pill, PILL, "dir {dir:?}");
+        }
+        // Centered: the round-trip is exact for any height (the bloom
+        // never shift-clamps — the cap IS the fit).
+        let mid = Rect {
+            y: WORK.y + (WORK.h - PILL.h) / 2.0,
+            ..PILL
+        };
+        assert!(expand_centered_ok(mid, WORK));
+        for chat_h in [0.0, 200.0, 5000.0] {
+            let card = expanded_rect(mid, Dir::Down, true, chat_h, WORK);
+            let pill = derive_pill_rect(card, mid.w, mid.h, Dir::Down, true);
+            assert_eq!(pill, mid, "centered chat_h {chat_h}");
         }
         // A dragged card derives a dragged pill (same center-x + anchor).
         let dragged = Rect {
@@ -375,8 +414,81 @@ mod tests {
             w: 600.0,
             h: 264.0,
         };
-        let pill = derive_pill_rect(dragged, 140.0, 64.0, Dir::Up);
+        let pill = derive_pill_rect(dragged, 140.0, 64.0, Dir::Up, false);
         assert_eq!(pill.x, dragged.center_x() - 70.0);
         assert_eq!(pill.bottom(), dragged.bottom());
+        // …and a dragged centered pill sits at the card's center.
+        let pill = derive_pill_rect(dragged, 140.0, 64.0, Dir::Up, true);
+        assert_eq!(pill.center_y(), dragged.center_y());
+    }
+
+    #[test]
+    fn expand_centered_ok_needs_the_floor_free_on_both_sides() {
+        // Dead-center pill: hundreds of px free each side → centered.
+        let mid = Rect {
+            y: WORK.y + (WORK.h - PILL.h) / 2.0,
+            ..PILL
+        };
+        assert!(expand_centered_ok(mid, WORK));
+        // Edge-docked pill (12 px margin): nothing free above → anchored.
+        let top = Rect {
+            y: WORK.y + 12.0,
+            ..PILL
+        };
+        assert!(!expand_centered_ok(top, WORK));
+        let bottom = Rect {
+            y: WORK.bottom() - PILL.h - 12.0,
+            ..PILL
+        };
+        assert!(!expand_centered_ok(bottom, WORK));
+        // The boundary: pill center exactly half the floor away from the
+        // work top passes; one px closer fails.
+        let need = WORK.h * CARD_MIN_FRACTION / 2.0;
+        let boundary = Rect {
+            y: WORK.y + need - PILL.h / 2.0,
+            ..PILL
+        };
+        assert!(expand_centered_ok(boundary, WORK));
+        let inside = Rect {
+            y: boundary.y - 1.0,
+            ..PILL
+        };
+        assert!(!expand_centered_ok(inside, WORK));
+    }
+
+    #[test]
+    fn expanded_rect_centered_blooms_symmetrically() {
+        let mid = Rect {
+            y: WORK.y + (WORK.h - PILL.h) / 2.0,
+            ..PILL
+        };
+        let r = expanded_rect(mid, Dir::Down, true, 200.0, WORK);
+        // The pill's center-y is the card's center-y — both edges moved.
+        assert_eq!(r.center_y(), mid.center_y());
+        assert_eq!(r.h, mid.h + 200.0);
+        assert_eq!(r.w, 600.0);
+        assert_eq!(r.center_x(), mid.center_x());
+        // Symmetric edge travel: top moved up exactly as far as the
+        // bottom moved down.
+        assert_eq!(mid.y - r.y, r.bottom() - mid.bottom());
+    }
+
+    #[test]
+    fn expanded_rect_centered_caps_at_twice_the_smaller_side() {
+        // Pill a quarter down the work area: side-free above the center
+        // is the binding constraint — cap 2×side, below the 60% band.
+        let high = Rect {
+            y: WORK.y + WORK.h * 0.25 - PILL.h / 2.0,
+            ..PILL
+        };
+        assert!(expand_centered_ok(high, WORK));
+        let cy = high.center_y();
+        let side = (cy - WORK.y).min(WORK.bottom() - cy);
+        let r = expanded_rect(high, Dir::Down, true, 5000.0, WORK);
+        assert_eq!(r.h, 2.0 * side);
+        assert!(r.h < WORK.h * CARD_MAX_FRACTION);
+        // …and the centered card never overflows the work area, even at
+        // the cap.
+        assert!(r.y >= WORK.y && r.bottom() <= WORK.bottom());
     }
 }

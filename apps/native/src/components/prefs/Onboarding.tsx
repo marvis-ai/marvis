@@ -443,7 +443,9 @@ const ByokStep = ({
       // The promoted provider is almost certainly the chain head now —
       // resolve it so `data.selected` agrees before the Done step.
       data.setSelected(await modelGetSelected());
-      const list = await modelListAvailable(prov).catch(() => [] as string[]);
+      const list = await modelListAvailable(prov)
+        .then((gs) => gs.flatMap((g) => g.models))
+        .catch(() => [] as string[]);
       setModelList(list);
       setModel((m) => m || list[0] || '');
       setPhase('saved');
@@ -492,7 +494,9 @@ const ByokStep = ({
       </p>
 
       <div className='mt-3.5 mb-3 flex flex-wrap gap-1.5'>
-        {PROVIDERS.map((p) => (
+        {/* Cli agent defs are detection-only rows — the BYOK step only
+            offers providers the wizard can actually configure. */}
+        {PROVIDERS.filter((d) => !d.cli).map((p) => (
           <button
             key={p.id}
             type='button'

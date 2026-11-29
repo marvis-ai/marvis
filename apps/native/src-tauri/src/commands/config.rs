@@ -12,12 +12,11 @@ pub(crate) fn config_get(state: State<'_, AppState>) -> Config {
 /// (`en|zh|ja|ko|fr|es` — chat/summary output; STT auto-detects),
 /// `compat.name`,
 /// `compat.base_url` (validated http(s) URL; `""` clears),
+/// `compat.api_mode` (`auto|responses|chat`),
 /// `models.stt_provider` (`deepgram|whisper|sherpa`), and `models.stt_model`
 /// (a trimmed non-empty identifier), `recording.auto_screenshots` (bool),
 /// `recording.fps` (`8|4|2` — a write during a live capture restarts it
-/// so the new rate applies now), `recording.read_interval_secs` (u64
-/// ≥1 — minimum seconds between ambient screen reads; applies on the
-/// next capture start), `recording.summary_prompt` (string), and
+/// so the new rate applies now), `recording.summary_prompt` (string), and
 /// `prompts.custom` (array of `{id, name, text}` presets —
 /// replaces the whole custom list; rejected rows fail the write), and
 /// `memory.provider`/`memory.model`/`memory.enabled` (the dedicated
@@ -97,6 +96,7 @@ pub(crate) fn config_set(
             key if config::apply_recording_config(&mut cfg.recording, key, &value)? => {}
             key if config::apply_prompts_config(&mut cfg.prompts, key, &value)? => {}
             key if config::apply_memory_config(&mut cfg.memory, key, &value)? => {}
+            key if config::apply_agents_config(&mut cfg.agents, key, &value)? => {}
             "compat.name" => {
                 cfg.compat.name = value
                     .as_str()
@@ -113,6 +113,16 @@ pub(crate) fn config_set(
                     return Err("compat.base_url must be an http(s):// URL".to_string());
                 }
                 cfg.compat.base_url = v.to_string();
+            }
+            "compat.api_mode" => {
+                let v = value
+                    .as_str()
+                    .ok_or("compat.api_mode must be a string")?
+                    .trim();
+                if !config::valid_compat_api_mode(v) {
+                    return Err(format!("unknown compatible API mode {v:?}"));
+                }
+                cfg.compat.api_mode = v.to_string();
             }
             key if config::apply_stt_config(&mut cfg.models, key, &value)? => {
                 stt_changed = true;
@@ -243,4 +253,13 @@ pub(crate) fn config_set(
     // labels/checks — rebuild unconditionally (writes are user-driven).
     refresh_tray_menu(&app);
     Ok(updated)
+}
+
+/// Webview diagnostics — `console.log` stays inside the webview's
+/// devtools, so components that need runtime visibility (the
+/// model-picker chain) forward lines here and they land in the app's
+/// own log. Free-form text; never carries secrets.
+#[tauri::command]
+pub(crate) fn log_js(msg: String) {
+    log::info!("[webview] {msg}");
 }

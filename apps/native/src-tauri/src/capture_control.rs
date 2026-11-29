@@ -1,7 +1,7 @@
 //! The capture start/stop/toggle boundaries shared by the gate's
 //! `enter_main`/`leave_main`, the `capture_*` commands, the picker's
 //! `Picked` callback, and app teardown — every caller funnels through
-//! these so the ring/reader/restart bookkeeping and the `capture:state`
+//! these so the ring/restart bookkeeping and the `capture:state`
 //! broadcast stay consistent.
 
 use crate::*;
@@ -59,10 +59,9 @@ pub(crate) struct CaptureRestart {
 /// `None` on the auto-display path). Idempotent: a live capture
 /// returns the current status untouched. Otherwise a fresh
 /// [`PlatformCapture`] is built and started with a callback that feeds
-/// the screen reader ahead of the ring, then stored only when
-/// `is_running()` — a silently-failed start must not block a later
-/// retry. Every step warns and continues; `capture:state` carries the
-/// result.
+/// the ring, then stored only when `is_running()` — a silently-failed
+/// start must not block a later retry. Every step warns and continues;
+/// `capture:state` carries the result.
 pub(crate) fn start_capture(
     app: &AppHandle,
     source: CaptureSource,
@@ -83,10 +82,7 @@ pub(crate) fn start_capture_with_resolver(
 ) -> CaptureStatus {
     let state = app.state::<AppState>();
     // Config reads precede the capture lock (existing rule).
-    let (fps, read_interval_secs) = {
-        let cfg = state.config.lock();
-        (cfg.recording.fps, cfg.recording.read_interval_secs)
-    };
+    let fps = state.config.lock().recording.fps;
     {
         let mut slot = state.capture.lock();
         // A stored capture counts as running only while `is_running`
@@ -107,9 +103,7 @@ pub(crate) fn start_capture_with_resolver(
             match PlatformCapture::new(source, width, height, fps) {
                 Ok(capture) => {
                     let ring = Arc::clone(&state.ring);
-                    let reader = Arc::clone(&state.screen_reader);
                     capture.start(Box::new(move |frame| {
-                        reader.note_frame(frame.clone());
                         ring.lock().push(frame);
                     }));
                     // Store only on success (`is_running` is false when
@@ -127,42 +121,6 @@ pub(crate) fn start_capture_with_resolver(
                 Err(e) => log::warn!("gate: capture init failed: {e}"),
             }
         }
-    }
-    // Background reader: resolve [vision] per read so provider changes
-    // take effect live; a missing vision config just skips reads.
-    if state
-        .capture
-        .lock()
-        .as_ref()
-        .is_some_and(PlatformCapture::is_running)
-    {
-        let app2 = app.clone();
-        let describe: screen_read::Describer = Arc::new(move |frame| {
-            let app = app2.clone();
-            Box::pin(async move {
-                let state = app.state::<AppState>();
-                let vision = {
-                    let cfg = state.config.lock();
-                    let ks = state.keystore.lock();
-                    crate::vision_candidate(&cfg, &ks)
-                };
-                match vision {
-                    Some(v) => crate::screen_read::describe_screen(
-                        &*v.provider,
-                        &frame,
-                        &tokio_util::sync::CancellationToken::new(),
-                    )
-                    .await
-                    .map(|o| o.map(|r| r.full)),
-                    // No [vision] provider — skip the read quietly
-                    // (`Ok(None)` keeps the cache and never warns).
-                    None => Ok(None),
-                }
-            })
-        });
-        state
-            .screen_reader
-            .start(describe, Duration::from_secs(read_interval_secs.max(1)));
     }
     let status = capture_snapshot(&state);
     emit_capture_state(app, &status);
@@ -197,7 +155,6 @@ pub(crate) fn stop_capture(app: &AppHandle) -> CaptureStatus {
     if let Some(capture) = capture {
         capture.stop();
     }
-    state.screen_reader.stop();
     *state.capture_target.lock() = None;
     *state.capture_restart.lock() = None;
     let status = capture_snapshot(&state);

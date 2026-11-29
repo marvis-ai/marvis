@@ -19,16 +19,19 @@
 import { useCallback, useEffect, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
+  agentsStatus,
   configGet,
   keystoreStatus,
   modelGetSelected,
   openDevTools,
   prefsMode,
+  type AgentStatus,
   type Config,
   type KeystoreStatus,
   type ModelSelection,
 } from '../lib/commands';
 import {
+  EV_AGENTS_STATUS,
   EV_CONFIG_CHANGED,
   EV_KEYSTORE_CHANGED,
   EV_PREFS_MODE,
@@ -47,23 +50,28 @@ const TITLES: Record<Mode, string> = {
 
 const Prefs = () => {
   const [mode, setMode] = useState<Mode | null>(null);
+  const [section, setSection] = useState('');
   const [status, setStatus] = useState<KeystoreStatus | null>(null);
   const [config, setConfig] = useState<Config | null>(null);
   const [selected, setSelected] = useState<ModelSelection | null>(null);
+  const [agents, setAgents] = useState<AgentStatus[]>([]);
   const [bootError, setBootError] = useState(false);
 
   const bootstrap = useCallback(async () => {
     try {
-      const [m, ks, cfg, sel] = await Promise.all([
+      const [pm, ks, cfg, sel, ag] = await Promise.all([
         prefsMode(),
         keystoreStatus(),
         configGet(),
         modelGetSelected(),
+        agentsStatus(),
       ]);
-      setMode(m === 'onboarding' ? 'onboarding' : 'settings');
+      setMode(pm.mode === 'onboarding' ? 'onboarding' : 'settings');
+      setSection(pm.section);
       setStatus(ks);
       setConfig(cfg);
       setSelected(sel);
+      setAgents(ag);
       setBootError(false);
     } catch {
       setBootError(true);
@@ -74,11 +82,14 @@ const Prefs = () => {
     void bootstrap();
   }, [bootstrap]);
 
-  useTauriEvent<{ mode: string }>(EV_PREFS_MODE, (p) =>
-    setMode(p.mode === 'onboarding' ? 'onboarding' : 'settings'),
-  );
+  useTauriEvent<{ mode: string; section: string }>(EV_PREFS_MODE, (p) => {
+    setMode(p.mode === 'onboarding' ? 'onboarding' : 'settings');
+    setSection(p.section);
+  });
   useTauriEvent<KeystoreStatus>(EV_KEYSTORE_CHANGED, setStatus);
   useTauriEvent<Config>(EV_CONFIG_CHANGED, setConfig);
+  // The background re-probe lands after the cached rows — swap them in.
+  useTauriEvent<AgentStatus[]>(EV_AGENTS_STATUS, setAgents);
 
   // The backend sets the title on show_prefs; this keeps it right for
   // in-window switches (sidebar "Re-run setup", wizard "Open settings").
@@ -94,9 +105,12 @@ const Prefs = () => {
     status,
     config,
     selected,
+    section,
+    agents,
     setStatus,
     setConfig,
     setSelected,
+    setAgents,
   };
 
   return (

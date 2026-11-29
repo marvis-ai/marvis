@@ -335,14 +335,13 @@ use crate::storage::Message;
             let cancel = cancel.clone();
             tokio::spawn(async move {
                 let (_, emit) = recorder();
-                let reader = screen_read::ScreenReader::new();
                 let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
                 send_chain(
                     vec![candidate("mock", provider)],
                     None,
                     db.as_ref(),
                     &emit,
-                    &input(&reader, &ring),
+                    &input(&ring),
                     &cancel,
                     ChainOpts {
                         text: "question",
@@ -420,9 +419,8 @@ use crate::storage::Message;
         let provider = MockProvider::new(vec![Behavior::Tokens(vec!["stale answer".into()])]);
         let calls = provider.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let result = send_chain(
             vec![candidate("mock", provider)],
             None,
@@ -537,9 +535,8 @@ use crate::storage::Message;
         let release = provider.release();
         let calls = provider.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
         let send = send_chain(
             vec![candidate("mock", provider)],
@@ -609,9 +606,8 @@ use crate::storage::Message;
         let provider = MockProvider::new(vec![Behavior::Tokens(vec!["stale answer".into()])]);
         let calls = provider.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let result = send_chain(
             vec![candidate("mock", provider)],
             None,
@@ -781,9 +777,8 @@ use crate::storage::Message;
         let provider = MockProvider::new(vec![Behavior::Tokens(vec!["stale answer".into()])]);
         let calls = provider.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let mut input = input(&reader, &ring);
+        let mut input = input(&ring);
         input.needs_screen = true;
         input.shot = stale_send_shot;
         *STALE_SEND_DB.get_or_init(|| Mutex::new(None)).lock() = Some(Arc::clone(&db));
@@ -828,9 +823,8 @@ use crate::storage::Message;
         let release = provider.release();
         let calls = provider.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
         let send = send_chain(
             vec![candidate("mock", provider)],
@@ -1281,9 +1275,8 @@ use crate::storage::Message;
         ]);
         let calls = provider.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let hook = CompactHook::new(Arc::clone(&db), CompactService::new());
 
         send_chain(
@@ -1344,9 +1337,8 @@ use crate::storage::Message;
         let failed_calls = failed.calls();
         let answering_calls = answering.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let hook = CompactHook::new(Arc::clone(&db), CompactService::new());
 
         send_chain(
@@ -1396,9 +1388,8 @@ use crate::storage::Message;
         ]);
         let calls = provider.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let hook = CompactHook::new(Arc::clone(&db), CompactService::new());
 
         send_chain(
@@ -1536,7 +1527,6 @@ use crate::storage::Message;
             &[],
             None,
             None,
-            None,
             "en",
             None,
             None,
@@ -1570,7 +1560,6 @@ use crate::storage::Message;
             &images,
             Some(&test_frame()),
             None,
-            None,
             "en",
             None,
             None,
@@ -1589,7 +1578,7 @@ use crate::storage::Message;
     #[test]
     fn build_messages_without_images_keeps_single_text_part() {
         let messages =
-            build_messages(&[], "", "q", &[], None, None, None, "en", None, None, None);
+            build_messages(&[], "", "q", &[], None, None, "en", None, None, None);
         assert_eq!(messages[1].content.len(), 1);
         assert_request_text(&messages[1], "q");
     }
@@ -1603,7 +1592,6 @@ use crate::storage::Message;
             "",
             "What should I do?",
             &[],
-            None,
             None,
             None,
             "en",
@@ -1626,7 +1614,6 @@ use crate::storage::Message;
             "",
             "What should I do?",
             &[],
-            None,
             None,
             None,
             "en",
@@ -1655,17 +1642,12 @@ use crate::storage::Message;
     /// A `ScreenInput` with every seam stubbed benign: no recording, no
     /// intent, shot succeeds, permission granted. Tests flip the knobs
     /// they exercise.
-    fn input<'a>(
-        reader: &'a screen_read::ScreenReader,
-        ring: &'a Mutex<RingBuffer>,
-    ) -> ScreenInput<'a> {
+    fn input(ring: &Mutex<RingBuffer>) -> ScreenInput<'_> {
         ScreenInput {
-            reader,
             ring,
             capture_running: false,
             needs_screen: false,
             explicit: false,
-            read_interval_secs: 3,
             screen_permission: || true,
             shot: || Ok(Some(test_frame())),
         }
@@ -1675,11 +1657,8 @@ use crate::storage::Message;
     /// and the stubbed `shot` succeeds — the send_chain tests' "a frame
     /// is available" wiring. `explicit` mirrors `kick`'s computation
     /// (needs_screen without a running capture is always an intent ask).
-    fn input_with_frame<'a>(
-        reader: &'a screen_read::ScreenReader,
-        ring: &'a Mutex<RingBuffer>,
-    ) -> ScreenInput<'a> {
-        let mut i = input(reader, ring);
+    fn input_with_frame(ring: &Mutex<RingBuffer>) -> ScreenInput<'_> {
+        let mut i = input(ring);
         i.needs_screen = true;
         i.explicit = true;
         i
@@ -1756,9 +1735,8 @@ use crate::storage::Message;
         ])]);
         let calls = provider.calls();
         let (events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input_with_frame(&reader, &ring);
+        let input = input_with_frame(&ring);
         let cancel = CancellationToken::new();
 
         let full = send_chain(
@@ -1833,9 +1811,8 @@ use crate::storage::Message;
         let provider = MockProvider::new(vec![Behavior::Tokens(vec!["ok".into()])]);
         let calls = provider.calls();
         let (events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         send_chain(
@@ -1892,9 +1869,8 @@ use crate::storage::Message;
         let first_calls = first.calls();
         let second_calls = second.calls();
         let (events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         let full = send_chain(
@@ -1959,9 +1935,8 @@ use crate::storage::Message;
             message: "boom".into(),
         })]);
         let (events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         let err = send_chain(
@@ -2010,9 +1985,8 @@ use crate::storage::Message;
         let second = MockProvider::new(vec![Behavior::Tokens(vec!["nope".into()])]);
         let second_calls = second.calls();
         let (events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         let c2 = cancel.clone();
@@ -2042,28 +2016,30 @@ use crate::storage::Message;
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// An AMBIENT ring frame (no explicit screen ask) isn't a user
-    /// attachment — a rejecting provider gets the drop-frame retry.
+    /// An AMBIENT ring frame (no explicit screen ask) joins the lazy
+    /// describe — a rejecting provider retries text-only over the frame's
+    /// description rather than dropping it.
     #[tokio::test]
     async fn send_chain_multimodal_error_retries_text_only_once() {
         let dir = tmp_dir();
         let db = Db::at(dir.join("marvis.db")).unwrap();
+        let vision = MockProvider::new(vec![Behavior::Tokens(vec!["the screen".into()])]);
         let provider = MockProvider::new(vec![
             Behavior::Fail(LlmError::MultimodalUnsupported),
             Behavior::Tokens(vec!["answer".into()]),
         ]);
+        let vision_calls = vision.calls();
         let calls = provider.calls();
         let (events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
         ring.lock().push(test_frame());
-        let mut input = input(&reader, &ring);
+        let mut input = input(&ring);
         input.capture_running = true;
         let cancel = CancellationToken::new();
 
         let full = send_chain(
             vec![candidate("openai", provider)],
-            None,
+            Some(candidate("gemini", vision)),
             &db,
             &emit,
             &input,
@@ -2077,13 +2053,17 @@ use crate::storage::Message;
         .await
         .unwrap();
         assert_eq!(full, "answer");
+        assert_eq!(vision_calls.lock().len(), 1);
 
         // Call 1 carried the image; the retry must be text-only.
         let calls = calls.lock();
         assert_eq!(calls.len(), 2);
         assert!(has_image(&calls[0][1]));
         assert!(!has_image(&calls[1][1]));
-        assert_request_text(&calls[1][1], "q");
+        match &calls[1][1].content[0] {
+            ContentPart::Text(t) => assert!(t.contains("<attached_images>\nthe screen")),
+            _ => panic!("retry must start with text"),
+        }
 
         // Successful retry: no ask:error; done still emitted.
         assert!(events.lock().iter().all(|(n, _)| n != EV_ERROR));
@@ -2102,22 +2082,23 @@ use crate::storage::Message;
         // Retry fails multimodal too → one retry only, then ask:error.
         let dir = tmp_dir();
         let db = Db::at(dir.join("marvis.db")).unwrap();
+        let vision = MockProvider::new(vec![Behavior::Tokens(vec!["the screen".into()])]);
         let provider = MockProvider::new(vec![
             Behavior::Fail(LlmError::MultimodalUnsupported),
             Behavior::Fail(LlmError::MultimodalUnsupported),
         ]);
+        let vision_calls = vision.calls();
         let calls = provider.calls();
         let (events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
         ring.lock().push(test_frame());
-        let mut input = input(&reader, &ring);
+        let mut input = input(&ring);
         input.capture_running = true;
         let cancel = CancellationToken::new();
 
         let err = send_chain(
             vec![candidate("openai", provider)],
-            None,
+            Some(candidate("gemini", vision)),
             &db,
             &emit,
             &input,
@@ -2131,6 +2112,7 @@ use crate::storage::Message;
         .await
         .unwrap_err();
         assert!(matches!(err, LlmError::MultimodalUnsupported));
+        assert_eq!(vision_calls.lock().len(), 1);
         assert_eq!(calls.lock().len(), 2);
 
         let got = events.lock().clone();
@@ -2160,9 +2142,8 @@ use crate::storage::Message;
         let att_root = dir.join("attachments");
         let provider = MockProvider::new(vec![Behavior::Hang]);
         let (events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input_with_frame(&reader, &ring);
+        let input = input_with_frame(&ring);
         let cancel = CancellationToken::new();
 
         // Cancel while the (never-resolving) stream is in-flight — the
@@ -2225,9 +2206,8 @@ use crate::storage::Message;
         let provider = MockProvider::new(vec![Behavior::Tokens(vec!["ok".into()])]);
         let calls = provider.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         send_chain(
@@ -2260,9 +2240,8 @@ use crate::storage::Message;
         let provider = MockProvider::new(vec![Behavior::Fail(LlmError::Auth)]);
         let calls = provider.calls();
         let (events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input_with_frame(&reader, &ring);
+        let input = input_with_frame(&ring);
         let cancel = CancellationToken::new();
 
         let err = send_chain(
@@ -2320,9 +2299,8 @@ use crate::storage::Message;
         let provider = MockProvider::new(vec![Behavior::Tokens(vec!["ok".into()])]);
         let calls = provider.calls();
         let (events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         send_chain(
@@ -2397,9 +2375,8 @@ use crate::storage::Message;
         let provider = MockProvider::new(vec![Behavior::Tokens(vec!["ok".into()])]);
         let calls = provider.calls();
         let (events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         for bad in ["not-base64!!!".to_string(), {
@@ -2455,9 +2432,8 @@ use crate::storage::Message;
         let first_calls = first.calls();
         let second_calls = second.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         let full = send_chain(
@@ -2501,9 +2477,8 @@ use crate::storage::Message;
         let first = MockProvider::new(vec![Behavior::Fail(LlmError::MultimodalUnsupported)]);
         let second = MockProvider::new(vec![Behavior::Fail(LlmError::MultimodalUnsupported)]);
         let (events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         let err = send_chain(
@@ -2540,7 +2515,7 @@ use crate::storage::Message;
     }
 
     /// The multimodal fallback: a candidate that rejects image input
-    /// triggers ONE vision read over the user's attachments, then the
+    /// triggers ONE vision read over the turn's images, then the
     /// SAME provider retries text-only with the `<attached_images>`
     /// block — the images are described, never silently dropped.
     #[tokio::test]
@@ -2558,9 +2533,8 @@ use crate::storage::Message;
         let vision_calls = vision.calls();
         let chat_calls = chat.calls();
         let (events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         let full = send_chain(
@@ -2625,6 +2599,160 @@ use crate::storage::Message;
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The ambient frame joins the lazy describe: a text-only rejection
+    /// with recording on sends BOTH the attachments and the frame to the
+    /// vision reader in one call — the retry answers over the description
+    /// instead of dropping the screen.
+    #[tokio::test]
+    async fn multimodal_rejection_describes_frame_and_attachments_together() {
+        let dir = tmp_dir();
+        let db = Db::at(dir.join("marvis.db")).unwrap();
+        let att_root = dir.join("attachments");
+        let vision = MockProvider::new(vec![Behavior::Tokens(vec!["a terminal".into()])]);
+        let chat = MockProvider::new(vec![
+            Behavior::Fail(LlmError::MultimodalUnsupported),
+            Behavior::Tokens(vec!["answer".into()]),
+        ]);
+        let vision_calls = vision.calls();
+        let chat_calls = chat.calls();
+        let (_events, emit) = recorder();
+        let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
+        ring.lock().push(test_frame());
+        let mut input = input(&ring);
+        input.capture_running = true;
+        let cancel = CancellationToken::new();
+
+        let full = send_chain(
+            vec![candidate("openai", chat)],
+            Some(candidate("gemini", vision)),
+            &db,
+            &emit,
+            &input,
+            &cancel,
+            ChainOpts {
+                text: "what broke?",
+                language: "en",
+                attachments: vec![AskAttachmentInput {
+                    name: "shot.png".into(),
+                    jpeg_base64: jpeg_b64(),
+                }],
+                attachments_root: Some(&att_root),
+                ..ChainOpts::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(full, "answer");
+
+        // One vision read; images in order — attachment(s) first, frame last.
+        let vcalls = vision_calls.lock();
+        assert_eq!(vcalls.len(), 1);
+        let vimages: Vec<&Vec<u8>> = vcalls[0][0]
+            .content
+            .iter()
+            .filter_map(|p| match p {
+                ContentPart::ImageJpeg(b) => Some(b),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(vimages.len(), 2);
+        assert_eq!(vimages[1], &vec![1u8, 2, 3]); // test_frame's jpeg
+        drop(vcalls);
+
+        // The retry carries no image bytes and includes the description.
+        let ccalls = chat_calls.lock();
+        assert_eq!(ccalls.len(), 2);
+        let retry = &ccalls[1][1];
+        assert!(!has_image(retry));
+        let text = match &retry.content[0] {
+            ContentPart::Text(t) => t.clone(),
+            _ => panic!("retry must start with text"),
+        };
+        assert!(text.contains("<attached_images>"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The direct-first contract: a candidate that ACCEPTS the images
+    /// answers without the vision reader ever firing — zero describe
+    /// calls for the whole run.
+    #[tokio::test]
+    async fn successful_direct_image_answer_never_calls_vision() {
+        let dir = tmp_dir();
+        let db = Db::at(dir.join("marvis.db")).unwrap();
+        let att_root = dir.join("attachments");
+        let vision = MockProvider::new(vec![Behavior::Tokens(vec!["unused".into()])]);
+        let chat = MockProvider::new(vec![Behavior::Tokens(vec!["read it myself".into()])]);
+        let vision_calls = vision.calls();
+        let chat_calls = chat.calls();
+        let (_events, emit) = recorder();
+        let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
+        let input = input(&ring);
+        let cancel = CancellationToken::new();
+
+        let full = send_chain(
+            vec![candidate("openai", chat)],
+            Some(candidate("gemini", vision)),
+            &db,
+            &emit,
+            &input,
+            &cancel,
+            ChainOpts {
+                text: "what is this?",
+                language: "en",
+                attachments: vec![AskAttachmentInput {
+                    name: "shot.png".into(),
+                    jpeg_base64: jpeg_b64(),
+                }],
+                attachments_root: Some(&att_root),
+                ..ChainOpts::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(full, "read it myself");
+        assert_eq!(vision_calls.lock().len(), 0, "no lazy describe on success");
+        // The answering provider got the real image bytes on the first try.
+        let ccalls = chat_calls.lock();
+        assert_eq!(ccalls.len(), 1);
+        assert!(has_image(&ccalls[0][1]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A frame-only rejection (no composer attachments) still describes —
+    /// the pre-change behavior dropped the frame silently.
+    #[tokio::test]
+    async fn multimodal_rejection_with_frame_only_describes_the_frame() {
+        let dir = tmp_dir();
+        let db = Db::at(dir.join("marvis.db")).unwrap();
+        let vision = MockProvider::new(vec![Behavior::Tokens(vec!["the screen".into()])]);
+        let chat = MockProvider::new(vec![
+            Behavior::Fail(LlmError::MultimodalUnsupported),
+            Behavior::Tokens(vec!["ok".into()]),
+        ]);
+        let vision_calls = vision.calls();
+        let (_events, emit) = recorder();
+        let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
+        ring.lock().push(test_frame());
+        let mut input = input(&ring);
+        input.capture_running = true;
+        let cancel = CancellationToken::new();
+
+        let full = send_chain(
+            vec![candidate("openai", chat)],
+            Some(candidate("gemini", vision)),
+            &db,
+            &emit,
+            &input,
+            &cancel,
+            ChainOpts { text: "q", language: "en", ..ChainOpts::default() },
+        )
+        .await
+        .unwrap();
+        assert_eq!(full, "ok");
+        assert_eq!(vision_calls.lock().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// One vision read per RUN: when the first candidate's text-only
     /// retry also fails and the next candidate rejects images too, the
     /// memoized description is reused — the reader is not re-billed.
@@ -2648,9 +2776,8 @@ use crate::storage::Message;
         let vision_calls = vision.calls();
         let second_calls = second.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         let full = send_chain(
@@ -2705,9 +2832,8 @@ use crate::storage::Message;
         let vision_calls = vision.calls();
         let second_calls = second.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         let full = send_chain(
@@ -2756,9 +2882,8 @@ use crate::storage::Message;
         ]);
         let chat_calls = chat.calls();
         let (events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         let c2 = cancel.clone();
@@ -2815,9 +2940,8 @@ use crate::storage::Message;
         let vision_calls = vision.calls();
         let chat_calls = chat.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         let img1 = {
@@ -2894,9 +3018,8 @@ use crate::storage::Message;
         let dir = tmp_dir();
         let db = Db::at(dir.join("marvis.db")).unwrap();
         let att_root = dir.join("attachments");
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         // Turn 1: an image-capable provider answers the image send.
@@ -2970,6 +3093,91 @@ use crate::storage::Message;
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// No current-turn bytes means there is nothing to describe: a
+    /// rejection caused only by persisted history images retries with
+    /// markers alone and must never spend a vision call.
+    #[tokio::test]
+    async fn send_chain_history_only_rejection_retries_with_markers_without_vision() {
+        let dir = tmp_dir();
+        let db = Db::at(dir.join("marvis.db")).unwrap();
+        let att_root = dir.join("attachments");
+        let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
+        let input = input(&ring);
+        let cancel = CancellationToken::new();
+
+        // Seed history through the real pipeline: turn 1 persists an
+        // image-bearing user row and its assistant answer.
+        send_chain(
+            vec![candidate("openai", MockProvider::new(vec![
+                Behavior::Tokens(vec!["first".into()]),
+            ]))],
+            None,
+            &db,
+            &recorder().1,
+            &input,
+            &cancel,
+            ChainOpts {
+                text: "first question",
+                language: "en",
+                attachments: vec![AskAttachmentInput {
+                    name: "p.jpg".into(),
+                    jpeg_base64: jpeg_b64(),
+                }],
+                attachments_root: Some(&att_root),
+                ..ChainOpts::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        // Turn 2 carries no attachment and no frame. The provider still
+        // rejects because the history tail contains image bytes; the
+        // markers-only retry must not invoke the vision reader.
+        let vision = MockProvider::new(vec![Behavior::Tokens(vec!["unused".into()])]);
+        let chat = MockProvider::new(vec![
+            Behavior::Fail(LlmError::MultimodalUnsupported),
+            Behavior::Tokens(vec!["second".into()]),
+        ]);
+        let vision_calls = vision.calls();
+        let chat_calls = chat.calls();
+        let full = send_chain(
+            vec![candidate("openai", chat)],
+            Some(candidate("gemini", vision)),
+            &db,
+            &recorder().1,
+            &input,
+            &cancel,
+            ChainOpts {
+                text: "second question",
+                language: "en",
+                attachments_root: Some(&att_root),
+                ..ChainOpts::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(full, "second");
+        assert!(vision_calls.lock().is_empty(), "history-only retry must not describe");
+
+        let ccalls = chat_calls.lock();
+        assert_eq!(ccalls.len(), 2, "the rejection must retry once");
+        assert!(has_image(&ccalls[0][1]), "the seeded history image caused the rejection");
+        let retry_msgs = &ccalls[1];
+        assert!(retry_msgs.iter().all(|m| !has_image(m)));
+        assert!(retry_msgs[..retry_msgs.len() - 1].iter().any(|m| {
+            m.content.iter().any(|p| matches!(
+                p,
+                ContentPart::Text(t) if t == "[image attachment]"
+            ))
+        }));
+        let current = &retry_msgs[retry_msgs.len() - 1];
+        match &current.content[0] {
+            ContentPart::Text(t) => assert!(!t.contains("<attached_images>")),
+            _ => panic!("retry must be text-only"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The describe's spend folds into `ask:done` usage — same as the
     /// screen read's — so a vision-assisted turn reports its full cost.
     #[tokio::test]
@@ -2995,9 +3203,8 @@ use crate::storage::Message;
             ),
         ]);
         let (events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         send_chain(
@@ -3041,9 +3248,8 @@ use crate::storage::Message;
         let second = MockProvider::new(vec![Behavior::Tokens(vec!["ok".into()])]);
         let second_calls = second.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         let full = send_chain(
@@ -3080,9 +3286,8 @@ use crate::storage::Message;
         let dir = tmp_dir();
         let db = Db::at(dir.join("marvis.db")).unwrap();
         let att_root = dir.join("attachments");
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         // Turn 1: the attachment-bearing send.
@@ -3144,9 +3349,8 @@ use crate::storage::Message;
         let dir = tmp_dir();
         let db = Db::at(dir.join("marvis.db")).unwrap();
         let att_root = dir.join("attachments");
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         send_chain(
@@ -3212,9 +3416,8 @@ use crate::storage::Message;
         let dir = tmp_dir();
         let db = Db::at(dir.join("marvis.db")).unwrap();
         let att_root = dir.join("attachments");
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input_with_frame(&reader, &ring);
+        let input = input_with_frame(&ring);
         let cancel = CancellationToken::new();
 
         // Turn 1: an explicit screen ask — the shot attaches.
@@ -3276,9 +3479,8 @@ use crate::storage::Message;
         let dir = tmp_dir();
         let db = Db::at(dir.join("marvis.db")).unwrap();
         let att_root = dir.join("attachments");
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         send_chain(
@@ -3358,9 +3560,8 @@ use crate::storage::Message;
         let provider = MockProvider::new(vec![Behavior::Tokens(vec!["ok".into()])]);
         let calls = provider.calls();
         let (events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
         let attachments = (0..5)
             .map(|i| AskAttachmentInput {
@@ -3409,9 +3610,8 @@ use crate::storage::Message;
         let vision_calls = vision.calls();
         let chat_calls = chat.calls();
         let (events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input_with_frame(&reader, &ring);
+        let input = input_with_frame(&ring);
         let cancel = CancellationToken::new();
 
         let full = send_chain(
@@ -3474,9 +3674,8 @@ use crate::storage::Message;
         let vision_calls = vision.calls();
         let chat_calls = chat.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input_with_frame(&reader, &ring);
+        let input = input_with_frame(&ring);
         let cancel = CancellationToken::new();
 
         let full = send_chain(
@@ -3523,9 +3722,8 @@ use crate::storage::Message;
         let vision_calls = vision.calls();
         let chat_calls = chat.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         send_chain(
@@ -3561,9 +3759,8 @@ use crate::storage::Message;
         let provider = MockProvider::new(vec![Behavior::Tokens(vec!["ok".into()])]);
         let calls = provider.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input_with_frame(&reader, &ring);
+        let input = input_with_frame(&ring);
         let cancel = CancellationToken::new();
 
         send_chain(
@@ -3613,9 +3810,8 @@ use crate::storage::Message;
         let provider = MockProvider::new(vec![Behavior::Tokens(vec!["ok".into()])]);
         let calls = provider.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         send_chain(
@@ -3659,9 +3855,8 @@ use crate::storage::Message;
         let provider = MockProvider::new(vec![Behavior::Tokens(vec!["ok".into()])]);
         let calls = provider.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         send_chain(
@@ -3711,9 +3906,8 @@ use crate::storage::Message;
         )]);
         let calls = provider.calls();
         let (events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         let full = send_chain(
@@ -3777,9 +3971,8 @@ use crate::storage::Message;
         let db = Db::at(dir.join("marvis.db")).unwrap();
         let provider = MockProvider::new(vec![Behavior::Tokens(vec!["ok".into()])]);
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         send_chain(
@@ -3833,9 +4026,8 @@ use crate::storage::Message;
         let provider = MockProvider::new(vec![Behavior::Tokens(vec!["ok".into()])]);
         let calls = provider.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         send_chain(
@@ -3922,9 +4114,8 @@ use crate::storage::Message;
         let provider = MockProvider::new(vec![Behavior::Tokens(vec!["ok".into()])]);
         let calls = provider.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         send_chain(
@@ -3972,9 +4163,8 @@ use crate::storage::Message;
         let provider = MockProvider::new(vec![Behavior::Tokens(vec!["ok".into()])]);
         let calls = provider.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
 
         send_chain(
@@ -4019,9 +4209,8 @@ use crate::storage::Message;
         ]);
         let calls = provider.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
         let titled_ids = Arc::new(Mutex::new(Vec::<i64>::new()));
         let titled: Arc<dyn Fn(i64) + Send + Sync> = {
@@ -4081,9 +4270,8 @@ use crate::storage::Message;
         let provider = MockProvider::new(vec![Behavior::Tokens(vec!["ok".into()])]);
         let calls = provider.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
         let titled = Arc::new(AtomicBool::new(false));
         let titled_cb: Arc<dyn Fn(i64) + Send + Sync> = {
@@ -4130,9 +4318,8 @@ use crate::storage::Message;
         ]);
         let calls = provider.calls();
         let (_events, emit) = recorder();
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
+        let input = input(&ring);
         let cancel = CancellationToken::new();
         let titled = Arc::new(AtomicBool::new(false));
         let titled_cb: Arc<dyn Fn(i64) + Send + Sync> = {
@@ -4271,230 +4458,84 @@ use crate::storage::Message;
     // ------------------------------------------------------------------
 
     #[tokio::test]
-    async fn recording_on_with_vision_uses_cached_context() {
-        let reader = screen_read::ScreenReader::new();
-        reader.seed_context("ide with errors");
+    async fn recording_on_ambient_attaches_ring_frame() {
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let mut input = input(&reader, &ring);
-        input.capture_running = true;
-        let (_ev, emit) = recorder();
-        let vis = candidate("vis", MockProvider::new(vec![]));
-        let mat = resolve_screen(&input, Some(&vis), &emit)
-            .await
-            .unwrap();
-        let Some(ScreenMaterial::Text(t)) = mat else {
-            panic!("expected cached text");
-        };
-        assert!(t.contains("ide with errors"));
+        ring.lock().push(test_frame());
+        let mut i = input(&ring);
+        i.capture_running = true;
+        let (events, emit) = recorder();
+        let r = resolve_screen(&i, &emit).await.unwrap();
+        assert!(matches!(r, Some(f) if f.jpeg == vec![1, 2, 3]));
+        assert!(events.lock().is_empty());
     }
 
     #[tokio::test]
-    async fn recording_on_without_vision_attaches_ring_frame() {
-        let reader = screen_read::ScreenReader::new();
+    async fn recording_on_explicit_empty_ring_errors() {
+        let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
+        let mut i = input(&ring);
+        i.capture_running = true;
+        i.explicit = true;
+        let (_events, emit) = recorder();
+        let err = resolve_screen(&i, &emit).await.unwrap_err();
+        assert!(err.contains("No screen material"));
+    }
+
+    #[tokio::test]
+    async fn recording_on_ambient_empty_ring_is_none() {
+        let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
+        let mut i = input(&ring);
+        i.capture_running = true;
+        let (_events, emit) = recorder();
+        assert!(resolve_screen(&i, &emit).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn recording_on_revoked_permission_drops_frame_and_warns() {
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
         ring.lock().push(test_frame());
-        let mut input = input(&reader, &ring);
-        input.capture_running = true;
-        let (_ev, emit) = recorder();
-        let mat = resolve_screen(&input, None, &emit)
-            .await
-            .unwrap();
-        assert!(matches!(mat, Some(ScreenMaterial::Frame(_))));
+        let mut i = input(&ring);
+        i.capture_running = true;
+        i.screen_permission = || false;
+        let (events, emit) = recorder();
+        assert!(resolve_screen(&i, &emit).await.unwrap().is_none());
+        assert!(events.lock().iter().any(|(n, _)| n == "capture:permission-needed"));
     }
 
     #[tokio::test]
     async fn recording_off_no_intent_is_text_only() {
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let input = input(&reader, &ring);
-        let (_ev, emit) = recorder();
-        let mat = resolve_screen(&input, None, &emit)
-            .await
-            .unwrap();
-        assert!(mat.is_none(), "no intent + no recording → nothing attached");
+        let i = input(&ring);
+        let (_events, emit) = recorder();
+        assert!(resolve_screen(&i, &emit).await.unwrap().is_none());
     }
 
     #[tokio::test]
     async fn recording_off_intent_shot_returns_the_frame() {
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let mut input = input(&reader, &ring);
-        input.needs_screen = true;
-        let (_ev, emit) = recorder();
-        // The shot becomes a user attachment — resolve returns the raw
-        // frame, never an inline describe (the attachment fallback owns
-        // vision reads for providers that can't take pixels).
-        let vision = MockProvider::new(vec![Behavior::Tokens(vec!["screen text".into()])]);
-        let vision_calls = vision.calls();
-        let vis = candidate("vis", vision);
-        let mat = resolve_screen(&input, Some(&vis), &emit)
-            .await
-            .unwrap();
-        let Some(ScreenMaterial::Frame(f)) = mat else {
-            panic!("expected the one-shot frame");
-        };
-        assert_eq!(f.jpeg, vec![1, 2, 3]);
-        assert_eq!(vision_calls.lock().len(), 0);
+        let i = input_with_frame(&ring);
+        let (_events, emit) = recorder();
+        let r = resolve_screen(&i, &emit).await.unwrap();
+        assert!(r.is_some());
     }
 
-    #[tokio::test]
-    async fn recording_off_required_shot_failure_errors() {
-        let reader = screen_read::ScreenReader::new();
-        let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let mut input = input(&reader, &ring);
-        input.needs_screen = true;
-        input.explicit = true;
-        input.shot = || Err(anyhow::anyhow!("denied"));
-        let (_ev, emit) = recorder();
-        let result = resolve_screen(&input, None, &emit).await;
-        assert!(result.is_err());
-    }
-
-    /// Recording on + no vision + permission revoked mid-session: the
-    /// stale ring frame is dropped and the UI gets the toast broadcast.
-    #[tokio::test]
-    async fn recording_on_revoked_permission_drops_frame_and_warns() {
-        let reader = screen_read::ScreenReader::new();
-        let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        ring.lock().push(test_frame());
-        let mut input = input(&reader, &ring);
-        input.capture_running = true;
-        input.screen_permission = || false;
-        let (events, emit) = recorder();
-        let mat = resolve_screen(&input, None, &emit)
-            .await
-            .unwrap();
-        assert!(mat.is_none(), "revoked permission drops the stale frame");
-        assert!(events
-            .lock()
-            .iter()
-            .any(|(n, _)| n == "capture:permission-needed"));
-    }
-
-    /// OFF + intent, shot fails → ask:error. An explicit screen ask
-    /// never degrades to a blind text-only answer.
     #[tokio::test]
     async fn recording_off_shot_failure_errors() {
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let mut input = input(&reader, &ring);
-        input.needs_screen = true;
-        input.shot = || Err(anyhow::anyhow!("x"));
-        let (_ev, emit) = recorder();
-        let result = resolve_screen(&input, None, &emit).await;
-        assert!(result.is_err(), "failed intent shot must error");
+        let mut i = input_with_frame(&ring);
+        i.shot = || Ok(None);
+        let (_events, emit) = recorder();
+        assert!(resolve_screen(&i, &emit).await.is_err());
     }
 
-    /// Recording on + vision configured but no cached read yet → no
-    /// material, no error (the reader just hasn't produced one).
-    #[tokio::test]
-    async fn recording_on_with_vision_empty_cache_is_none() {
-        let reader = screen_read::ScreenReader::new();
-        let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let mut input = input(&reader, &ring);
-        input.capture_running = true;
-        let (_ev, emit) = recorder();
-        let vis = candidate("vis", MockProvider::new(vec![]));
-        let mat = resolve_screen(&input, Some(&vis), &emit)
-            .await
-            .unwrap();
-        assert!(mat.is_none());
-    }
-
-    /// Recording on + intent (keyword or Cmd+Enter) attaches the newest
-    /// ring frame — "read my screen" means NOW, not whenever the
-    /// background reader last settled. The frame rides the user-image
-    /// pipeline (pixels, or the vision describe on a text-only retry);
-    /// the stale cache is NOT the answer.
-    #[tokio::test]
-    async fn recording_on_intent_attaches_newest_ring_frame() {
-        let reader = screen_read::ScreenReader::new();
-        reader.seed_context("stale cached read");
-        let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        ring.lock().push(test_frame());
-        let mut input = input(&reader, &ring);
-        input.capture_running = true;
-        input.explicit = true;
-        let (_ev, emit) = recorder();
-        let vis = candidate("vis", MockProvider::new(vec![]));
-        let mat = resolve_screen(&input, Some(&vis), &emit)
-            .await
-            .unwrap();
-        match mat {
-            Some(ScreenMaterial::Frame(f)) => assert_eq!(f.jpeg, vec![1, 2, 3]),
-            _ => panic!("intent ask must attach the fresh ring frame"),
-        }
-    }
-
-    /// Intent + empty ring falls back to the cached context — stale
-    /// beats nothing, the same degrade the failed-read path used.
-    #[tokio::test]
-    async fn recording_on_intent_empty_ring_falls_back_to_cache() {
-        let reader = screen_read::ScreenReader::new();
-        reader.seed_context("cached read");
-        let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let mut input = input(&reader, &ring);
-        input.capture_running = true;
-        input.explicit = true;
-        let (_ev, emit) = recorder();
-        let vis = candidate("vis", MockProvider::new(vec![]));
-        let mat = resolve_screen(&input, Some(&vis), &emit)
-            .await
-            .unwrap();
-        match mat {
-            Some(ScreenMaterial::Text(t)) => assert_eq!(t, "cached read"),
-            _ => panic!("empty ring must fall back to cache"),
-        }
-    }
-
-    /// Intent + neither a ring frame nor a cache → error, not a blind
-    /// text-only answer (same rule as the OFF path's failed shot).
-    #[tokio::test]
-    async fn recording_on_intent_nothing_to_read_errors() {
-        let reader = screen_read::ScreenReader::new();
-        let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let mut input = input(&reader, &ring);
-        input.capture_running = true;
-        input.explicit = true;
-        let (_ev, emit) = recorder();
-        let vis = candidate("vis", MockProvider::new(vec![]));
-        let result = resolve_screen(&input, Some(&vis), &emit).await;
-        assert!(result.is_err(), "intent ask with no material must error");
-    }
-
-    /// Recording on + required + nothing to attach → the run errors
-    /// (send_chain's error arm emits ask:error) — required means the
-    /// screen material is the whole question.
-    #[tokio::test]
-    async fn recording_on_required_empty_ring_errors() {
-        let reader = screen_read::ScreenReader::new();
-        let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let mut input = input(&reader, &ring);
-        input.capture_running = true;
-        input.explicit = true;
-        let (_ev, emit) = recorder();
-        let result = resolve_screen(&input, None, &emit).await;
-        assert!(result.is_err(), "required + empty ON material must error");
-    }
-
-    /// OFF + intent, shot fails AND permission is revoked → the UI
-    /// still gets the permission-needed broadcast (restores the
-    /// pre-redesign pre-flight signal).
     #[tokio::test]
     async fn recording_off_shot_failure_without_permission_warns_ui() {
-        let reader = screen_read::ScreenReader::new();
         let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-        let mut input = input(&reader, &ring);
-        input.needs_screen = true;
-        input.shot = || Err(anyhow::anyhow!("x"));
-        input.screen_permission = || false;
+        let mut i = input_with_frame(&ring);
+        i.shot = || Ok(None);
+        i.screen_permission = || false;
         let (events, emit) = recorder();
-        let result = resolve_screen(&input, None, &emit).await;
-        assert!(result.is_err());
-        assert!(events
-            .lock()
-            .iter()
-            .any(|(n, _)| n == "capture:permission-needed"));
+        assert!(resolve_screen(&i, &emit).await.is_err());
+        assert!(events.lock().iter().any(|(n, _)| n == "capture:permission-needed"));
     }
 
 #[tokio::test]
@@ -4512,9 +4553,8 @@ async fn retry_fresh_screenshot_replaces_old_shot_and_keeps_other_images() {
     // Even a missing obsolete shot cannot prevent replacing it.
     let old = db.attachments_for(mid).unwrap()[0].path.clone();
     std::fs::remove_file(old).unwrap();
-    let reader = screen_read::ScreenReader::new();
     let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
-    let input = input_with_frame(&reader, &ring);
+    let input = input_with_frame(&ring);
     let chat = MockProvider::new(vec![Behavior::Tokens(vec!["answer".into()])]);
     let calls = chat.calls();
     send_chain(vec![candidate("openai", chat)], None, &db, &recorder().1, &input,
@@ -4539,9 +4579,8 @@ async fn retry_fresh_screenshot_replaces_old_shot_and_keeps_other_images() {
 async fn successful_send_schedules_memory_without_changing_ask_result() {
     let dir = tmp_dir();
     let db = Arc::new(Db::at(dir.join("marvis.db")).unwrap());
-    let reader = screen_read::ScreenReader::new();
     let ring = Mutex::new(RingBuffer::new(8, 1024));
-    let input = input(&reader, &ring);
+    let input = input(&ring);
     let (_events, emit) = recorder();
     let changed = Arc::new(AtomicBool::new(false));
     let memory_provider = MockProvider::new(vec![Behavior::Tokens(vec![
@@ -4596,9 +4635,8 @@ async fn successful_send_schedules_memory_without_changing_ask_result() {
 async fn failed_send_never_schedules_memory_extraction() {
     let dir = tmp_dir();
     let db = Arc::new(Db::at(dir.join("marvis.db")).unwrap());
-    let reader = screen_read::ScreenReader::new();
     let ring = Mutex::new(RingBuffer::new(8, 1024));
-    let input = input(&reader, &ring);
+    let input = input(&ring);
     let (_events, emit) = recorder();
     let changed = Arc::new(AtomicBool::new(false));
     let memory_provider = MockProvider::new(vec![Behavior::Tokens(vec![r#"{"facts":[]}"#.into()])]);
@@ -4655,9 +4693,8 @@ async fn failed_send_never_schedules_memory_extraction() {
 async fn memory_disabled_after_hook_creation_drops_the_extraction() {
     let dir = tmp_dir();
     let db = Arc::new(Db::at(dir.join("marvis.db")).unwrap());
-    let reader = screen_read::ScreenReader::new();
     let ring = Mutex::new(RingBuffer::new(8, 1024));
-    let input = input(&reader, &ring);
+    let input = input(&ring);
     let (_events, emit) = recorder();
     let changed = Arc::new(AtomicBool::new(false));
     let consent = Arc::new(AtomicBool::new(true));

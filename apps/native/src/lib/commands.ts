@@ -70,6 +70,10 @@ export interface ProviderPrefs {
   disabled: string[];
   /** `providers.models.<id>` — each provider's remembered model. */
   models: Record<string, string>;
+  /** `providers.efforts.<id>` — agent CLI effort/thinking level.
+   * `skip_serializing_if` omits the whole table when empty, so the key
+   * is absent on every config that predates the field. */
+  efforts?: Record<string, string>;
 }
 
 /** `[models]` section of `config.toml` — STT only on the wire; the
@@ -102,16 +106,21 @@ export interface AppPrefs {
   main_language: string;
 }
 
+/** `compat.api_mode` — the wire API a compatible endpoint uses. */
+export type CompatApiMode = 'auto' | 'responses' | 'chat';
+
 /** `[compat]` section — the OpenAI-compatible endpoint (DESIGN.md §6). */
 export interface CompatPrefs {
   name: string;
   base_url: string;
+  api_mode: CompatApiMode;
 }
 
-/** `[vision]` section — the dedicated screen reader. `provider` is a
- * vision-capable provider id or `''` (off — frames attach to the
- * answering chat provider); `models.<id>` is its per-provider model
- * memory, same shape as `providers.models`. Keys and the compat
+/** `[vision]` section — the fallback image describer. Images go straight
+ * to the answering provider or agent; `provider` is a vision-capable id
+ * invoked once after a multimodal rejection, or `''` (off — the rejection
+ * fails over to the next chain provider). `models.<id>` is its per-provider
+ * model memory, same shape as `providers.models`. Keys and the compat
  * endpoint are shared with the provider rows above. */
 export interface VisionPrefs {
   provider: string;
@@ -168,6 +177,34 @@ export interface Memory {
   updated_at: number;
 }
 
+/** `[agents.<id>]` entry — binary path override, per-agent spawn cwd,
+ *  and raw extra argv appended to every invocation. */
+export interface AgentEntry {
+  command: string;
+  workdir: string;
+  extra_args: string[];
+}
+
+/** `[agents]` section — local coding-agent CLIs. Serde `flatten`s the
+ *  per-cli-agent entries onto this object, so the wire shape is
+ *  `{workdir: string, "<agent-id>": AgentEntry}` — there is no
+ *  `agents`/`entries` key. The shared `workdir` is the spawn cwd for
+ *  agents without a per-entry override. */
+export interface AgentPrefs {
+  workdir: string;
+  [agentId: string]: AgentEntry | string;
+}
+
+/** `agents_status` row — detection for Settings → Providers cli rows. */
+export interface AgentStatus {
+  id: string;
+  installed: boolean;
+  resolved_path: string;
+  version: string;
+  auth_hint: string;
+  workdir: string;
+}
+
 /** `config_get` / `config_set` return / `config:changed` payload. */
 export interface Config {
   app: AppPrefs;
@@ -180,6 +217,7 @@ export interface Config {
   vision: VisionPrefs;
   prompts: PromptPrefs;
   memory: MemoryPrefs;
+  agents: AgentPrefs;
 }
 
 /** `session_list` row (storage.rs `Session`; `kind` is the `type` column). */
@@ -288,9 +326,18 @@ export const modelGetSelected = () =>
 export const modelSetSelected = (provider: string, model: string) =>
   invoke<ModelSelection | null>('model_set_selected', { provider, model });
 
-/** Static per-provider list; Ollama resolves its daemon's `/api/tags`. */
+/** One section of `model_list_available` — devin's `families` group
+ *  their variants under a `family_label`; flat listings report a single
+ *  `label: ""` group. */
+export interface ModelGroup {
+  label: string;
+  models: string[];
+}
+
+/** Static per-provider list; Ollama resolves its daemon's `/api/tags`,
+ *  agent CLIs their own listings (devin's family groups). */
 export const modelListAvailable = (provider: string) =>
-  invoke<string[]>('model_list_available', { provider });
+  invoke<ModelGroup[]>('model_list_available', { provider });
 
 /** Persist the drag order — must be a permutation of the catalog ids. */
 export const providersReorder = (order: string[]) =>
@@ -299,6 +346,19 @@ export const providersReorder = (order: string[]) =>
 /** Flip one provider's enabled switch (`providers.disabled`). */
 export const providerSetEnabled = (provider: string, enabled: boolean) =>
   invoke<Config>('provider_set_enabled', { provider, enabled });
+
+/** Writes `providers.efforts.<id>` — the agent's effort level; `''`
+ * clears to provider default. Returns the full Config. */
+export const providerSetEffort = (provider: string, effort: string) =>
+  invoke<Config>('provider_set_effort', { provider, effort });
+
+// ---------------------------------------------------------------------------
+// agents — local coding-agent CLIs
+// ---------------------------------------------------------------------------
+
+/** Probe every cli agent's binary — installed?, where, which version.
+ *  Read-only; missing binaries resolve as data, not errors. */
+export const agentsStatus = () => invoke<AgentStatus[]>('agents_status');
 
 // ---------------------------------------------------------------------------
 // ask
@@ -617,8 +677,11 @@ export const alertCurrent = () => invoke<AlertPayload | null>('alert_current');
 export const alertDismiss = () => invoke<void>('alert_dismiss');
 
 /** Same entry point as `Cmd`/`Ctrl+,` and the tray's Settings item —
- * opens the decorated `prefs` window in settings mode (any gate state). */
-export const windowShowSettings = () => invoke<void>('window_show_settings');
+ * opens the decorated `prefs` window in settings mode (any gate state).
+ * `section` deep-links a prefs surface (`'providers.agents'` …); no
+ * arg opens the window at its default surface. */
+export const windowShowSettings = (section?: string) =>
+  invoke<void>('window_show_settings', { section });
 
 /** The prefs window in onboarding mode — the sidebar's "Re-run setup". */
 export const windowShowOnboarding = () =>
@@ -626,9 +689,11 @@ export const windowShowOnboarding = () =>
 
 export const windowHidePrefs = () => invoke<void>('window_hide_prefs');
 
-/** The mode `prefs` was last shown in — read on mount so a `prefs:mode`
- * emit that raced the loading webview still lands. */
-export const prefsMode = () => invoke<string>('prefs_mode');
+/** The mode + deep-link section `prefs` was last shown in — read on
+ * mount so a `prefs:mode` emit that raced the loading webview still
+ * lands. `section` is `''` when the show carried none. */
+export const prefsMode = () =>
+  invoke<{ mode: string; section: string }>('prefs_mode');
 
 /** Bar edge picker — `'top'|'bottom'|'left'|'right'`; snaps the bar and
  * the resulting position persists via the Moved→debounce write. */
@@ -662,9 +727,12 @@ export const windowAdjustHeight = (height: number) =>
 export const windowSetChatOpen = (open: boolean) =>
   invoke<void>('window_set_chat_open', { open });
 
-/** Focus the bar window — the `toggle_input` hotkey's show path calls
- * it so a global-hotkey reveal lands typing in the field. */
+/** Bring the bar window to the front and focus it. Used by the global
+ * bring-to-front hotkey and by explicit menu-driven conversation reveals. */
 export const windowFocusBar = () => invoke<void>('window_focus_bar');
+
+/** Bar-local hotkey for the persisted bar-position lock. */
+export const windowToggleLock = () => invoke<void>('window_toggle_lock');
 
 /** The pill⇄input morph resizes the window itself (the capsule IS the
  * window under liquid glass) — report `expanded` so Rust can animate
@@ -698,6 +766,10 @@ export const permissionsOpenPrefs = (section: string) =>
 export const captureStart = () => invoke<CaptureStatus>('capture_start');
 export const captureStop = () => invoke<CaptureStatus>('capture_stop');
 export const captureStatus = () => invoke<CaptureStatus>('capture_status');
+
+/** Bar-local recorder hotkey — the menu action's primary-display
+ *  toggle, distinct from the record button's picker flow. */
+export const captureToggle = () => invoke<void>('capture_toggle');
 
 /** The record button's start path — the native content-sharing picker
  *  (window / display / application). The Rust command returns `()`, so
@@ -807,16 +879,16 @@ export const memoryHistory = (id: number) =>
 export const configGet = () => invoke<Config>('config_get');
 
 /**
- * Writable keys only: `hotkeys.toggle_input`, `window.bar_x`, `window.bar_y`
+ * Writable keys only: `hotkeys.<action>`, `window.bar_x`, `window.bar_y`
  * (number sets, null clears), `app.onboarding_done` (bool),
  * `app.appearance` (`'auto'|'light'|'dark'`), `app.accent` (`'#rrggbb'`,
  * `''` resets), `app.main_language` (`'en'|'zh'|'ja'|'ko'|'fr'|'es'`),
  * `compat.name`, `compat.base_url` (http(s) URL, `''`
- * clears), `vision.provider` (`''` or a vision-capable provider id),
+ * clears), `compat.api_mode` (`'auto'|'responses'|'chat'`),
+ * `vision.provider` (`''` or a vision-capable provider id),
  * `vision.models.<id>` (string; `''` removes),
  * `recording.auto_screenshots` (bool), `recording.fps` (`8|4|2`),
- * `recording.read_interval_secs` (number ≥1 — applies on next
- * capture start), `recording.summary_prompt` (string),
+ * `recording.summary_prompt` (string),
  * `prompts.custom` (array of `{id, name, text}` presets —
  * replaces the whole list). Provider
  * order/switches/models go through `providersReorder`/
@@ -827,3 +899,15 @@ export const configSet = (key: string, value: unknown) =>
   invoke<Config>('config_set', { key, value });
 
 export const quitApplication = () => invoke<void>('quit_application');
+
+/** Webview diagnostics → the app's own log (`[webview]` prefix) —
+ *  runtime visibility for component paths `console.log` can't reach
+ *  without devtools. Fire-and-forget; a dead bridge must never throw
+ *  inside a component. */
+export const logJs = (msg: string) => {
+  try {
+    void invoke<void>('log_js', { msg }).catch(() => {});
+  } catch {
+    /* diagnostics must never throw inside a component */
+  }
+};

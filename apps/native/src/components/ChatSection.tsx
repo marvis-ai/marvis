@@ -246,12 +246,18 @@ const rowsToMsgs = (rows: Message[]): ChatMsg[] =>
  *  reports the session this view is bound to so the composer can busy
  *  only when THIS conversation's run is live. */
 export const ChatSection = ({
+  enterMotion = true,
   onBack,
   onSessionChange,
 }: {
+  /** Section-switch enter fade — false when this mount rides the card's
+   *  opening morph (the morph is the motion there). Captured at mount:
+   *  a later prop change must never start the fade late. */
+  enterMotion?: boolean;
   onBack: () => void;
   onSessionChange?: (session: number | null) => void;
 }) => {
+  const [enter] = useState(enterMotion);
   const [msgs, setMsgs] = useState<ChatMsg[]>([]);
   const [phase, setPhase] = useState<AskPhase>('idle');
   const [error, setError] = useState<{
@@ -623,7 +629,10 @@ export const ChatSection = ({
   );
 
   return (
-    <div className='flex min-h-0 flex-1 flex-col'>
+    // Sections remount on every chat⇄listen⇄history switch, so the
+    // enter fade replays — the window height already animates, this
+    // keeps the content swap from being a hard cut.
+    <div className={cn('flex min-h-0 flex-1 flex-col', enter && 'animate-fade-in')}>
       <CardHeader
         title='Chat'
         onBack={onBack}>

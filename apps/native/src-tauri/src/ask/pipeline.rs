@@ -407,7 +407,7 @@ pub(crate) async fn send_chain(
     // lands in the payload's attachment list (the only pre-chain wait
     // left is the one-shot capture). A failed REQUIRED read ends the
     // run as ask:error.
-    let resolved = match resolve_screen(screen_input, vision.as_ref(), emit).await {
+    let resolved = match resolve_screen(screen_input, emit).await {
         Ok(r) => r,
         Err(msg) => {
             // The persisted row never painted — `loading` first so the
@@ -421,11 +421,10 @@ pub(crate) async fn send_chain(
             });
         }
     };
-    let (frame, screen, shot) = match resolved {
-        Some(ScreenMaterial::Text(t)) => (None, Some(t), None),
-        Some(ScreenMaterial::Frame(f)) if screen_input.explicit => (None, None, Some(f)),
-        Some(ScreenMaterial::Frame(f)) => (Some(f), None, None),
-        None => (None, None, None),
+    let (frame, shot) = match resolved {
+        Some(f) if screen_input.explicit => (None, Some(f)),
+        Some(f) => (Some(f), None),
+        None => (None, None),
     };
     if re_asked {
         if shot.is_some() {
@@ -501,8 +500,9 @@ pub(crate) async fn send_chain(
     // unknowable — errors carry none).
     let mut usage = TokenUsage::default();
     // The multimodal fallback: when a chat candidate rejects image
-    // input, the vision reader describes the user's attachments ONCE —
-    // every later candidate's text-only retry reuses the block.
+    // input, the vision reader describes the turn's images — attachments
+    // plus any ambient frame — ONCE; every later candidate's
+    // text-only retry reuses the block.
     let mut image_fallback = ImageFallback {
         vision: vision.as_ref(),
         described: None,
@@ -523,6 +523,7 @@ pub(crate) async fn send_chain(
         if !session_token_matches(db, session_id, pre_history_token.as_deref()) {
             return Err(incarnation_error(emit));
         }
+        log::info!("send_chain attempt {i}: provider={} model={:?}", cand.id, cand.model);
         match stream_candidate(
             &*cand.provider,
             emit,
@@ -531,7 +532,6 @@ pub(crate) async fn send_chain(
             text,
             &user_images,
             frame.as_ref(),
-            screen.as_deref(),
             &mut image_fallback,
             &mut usage,
             cancel,

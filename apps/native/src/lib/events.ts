@@ -120,17 +120,17 @@ export interface DictationErrorPayload {
 /** Emitted to the `alert` window only — the toast payload (lib.rs
  * `show_alert`); `{ message }`. */
 export const EV_ALERT_SHOW = 'alert:show';
-/** Emitted to the `bar` window only — the `toggle_input` global hotkey
- * (lib.rs `hotkey_dispatch`). The webview morphs capsule ⇄ input pill;
- * an open card counts as "shown" and collapses. */
+/** Emitted to the `bar` window only — the shared menu's Start Conversation
+ * item. The webview morphs capsule ⇄ input pill; an open card counts as
+ * "shown" and collapses. */
 export const EV_BAR_TOGGLE_INPUT = 'bar:toggle-input';
 /** Emitted to the `bar` window only — the `start_listen` hotkey and the
  * shared menu's Start Listening item. The webview starts a Listen
  * session (a no-op while one is live). */
 export const EV_BAR_START_LISTEN = 'bar:start-listen';
-/** Emitted to the `bar` window only — the `show_history` hotkey and the
- * shared menu's History item. The webview pins the history section and
- * opens the card. */
+/** Emitted to the `bar` window only — the shared menu's History item.
+ * The bar-local `show_history` hotkey opens the same surface directly.
+ * The webview pins the history section and opens the card. */
 export const EV_BAR_SHOW_HISTORY = 'bar:show-history';
 /** Emitted to the `bar` window only — a preset palette pick
  * (lib.rs `presets_palette_select`); payload is the full `Preset`. */
@@ -187,9 +187,14 @@ export interface PickerThumbPayload {
 export const EV_CONFIG_CHANGED = 'config:changed';
 /** Refresh hint after a memory insert, manual edit, or delete. */
 export const EV_MEMORY_CHANGED = 'memory:changed';
-/** Emitted to the `prefs` window only — `{"mode": "settings"|"onboarding"}`.
- * `prefs_mode` is the mount-time read for shows that raced the load. */
+/** Emitted to the `prefs` window only — `{mode: "settings"|"onboarding",
+ * section: string}`; `section` deep-links a settings surface
+ * (`'providers.agents'`, `''` when none). `prefs_mode` is the mount-time
+ * read for shows that raced the load. */
 export const EV_PREFS_MODE = 'prefs:mode';
+/** Broadcast after a background `agents_status` re-probe lands — payload
+ * is the fresh `AgentStatus[]`; prefs swaps it in without re-invoking. */
+export const EV_AGENTS_STATUS = 'agents:status';
 
 /**
  * `listen<T>(name)` with cleanup. Subscribes once per `name`; the callback

@@ -46,6 +46,14 @@ pub(crate) fn capture_stop(app: AppHandle) -> serde_json::Value {
     stop_capture(&app)
 }
 
+/// Bar-local hotkey boundary for the recorder toggle — deliberately the
+/// menu action's primary-display start/stop path, not the picker flow
+/// owned by the bar button.
+#[tauri::command]
+pub(crate) fn capture_toggle(app: AppHandle) {
+    toggle_capture(&app);
+}
+
 /// Idle-state record button: the native macOS content-sharing picker
 /// (window / display / application) — same UI Zoom shows. Marvis's own
 /// bundle id is excluded so it can never offer itself. Cancel is a

@@ -74,7 +74,6 @@ mod voiceprint;
 mod windows;
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -204,7 +203,6 @@ pub fn run() {
                 lifecycle: SessionLifecycle::new(),
                 ring: Arc::new(Mutex::new(RingBuffer::new(RING_MAX_FRAMES, RING_MAX_BYTES))),
                 capture: Mutex::new(None),
-                screen_reader: Arc::new(screen_read::ScreenReader::new()),
                 capture_target: Mutex::new(None),
                 capture_restart: Mutex::new(None),
                 ask: Arc::new(AskService::new()),
@@ -222,7 +220,12 @@ pub fn run() {
                 voice_models,
                 sherpa_models,
                 voice_enroll: voiceprint::VoiceEnroll::new(),
+                model_lists: Mutex::new(Default::default()),
             });
+            // Warm the cli model-list cache — the picker listings spawn
+            // binaries and return hundreds of rows, so the first prefs
+            // open shouldn't pay that cost cold.
+            commands::spawn_agents_refresh(app.handle());
             deeplink::init(handle, deeplink_dispatch(handle))?;
             // Warn-and-continue like hotkeys: a missing tray must never
             // wedge startup.
@@ -276,7 +279,7 @@ pub fn run() {
                     .state::<AppState>()
                     .pool
                     .lock()
-                    .show_prefs(handle, "onboarding");
+                    .show_prefs(handle, "onboarding", None);
             }
             Ok(())
         })
@@ -290,6 +293,8 @@ pub fn run() {
             model_list_available,
             providers_reorder,
             provider_set_enabled,
+            provider_set_effort,
+            agents_status,
             ask_send,
             ask_retry,
             ask_close,
@@ -324,6 +329,7 @@ pub fn run() {
             window_toggle_all,
             window_set_chat_open,
             window_focus_bar,
+            window_toggle_lock,
             window_show_settings,
             window_show_onboarding,
             window_hide_prefs,
@@ -347,6 +353,7 @@ pub fn run() {
             permissions_request_mic,
             permissions_open_prefs,
             capture_start,
+            capture_toggle,
             capture_pick_and_start,
             capture_pick_begin,
             capture_pick_list,
@@ -369,6 +376,7 @@ pub fn run() {
             save_text_file,
             config_get,
             config_set,
+            log_js,
             surface_material,
             quit_application,
         ])

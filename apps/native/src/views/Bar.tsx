@@ -1,5 +1,5 @@
 /**
- * The always-on-top bar (`?view=bar`) — the UNIFIED window. Two shapes:
+ * The floating bar (`?view=bar`) — the UNIFIED window. Two shapes:
  *
  *  - Pill modes (mini | input | permission): the 172⇄600×64 capsule⇄
  *    input morph — the capsule IS the window under liquid glass, so
@@ -58,9 +58,11 @@ import {
   barContextMenu,
   capturePickBegin,
   captureStop,
+  captureToggle,
   configGet,
   listenStart,
   listenStatus,
+  modelGetSelected,
   presetsPaletteClose,
   presetsPaletteKey,
   presetsPaletteOpen,
@@ -70,7 +72,9 @@ import {
   windowSetBarExpanded,
   windowSetChatOpen,
   windowShowSettings,
+  windowToggleLock,
   type Config,
+  type ModelSelection,
   type Preset,
 } from '@/lib/commands';
 import {
@@ -91,6 +95,7 @@ import { useBarActivity } from '@/hooks/useBarActivity';
 import { useCardGeometry } from '@/hooks/useCardGeometry';
 import { useDictation } from '@/hooks/useDictation';
 import { useGate } from '@/hooks/useGate';
+import { useInAppHotkeys } from '@/hooks/useInAppHotkeys';
 import { usePresets } from '@/hooks/usePresets';
 import { AskAttachments } from '@/components/bar/AskAttachments';
 import { AskInput } from '@/components/bar/AskInput';
@@ -98,9 +103,10 @@ import { BarButton } from '@/components/bar/BarButton';
 import { BootErrorRow } from '@/components/bar/BootErrorRow';
 import { DictationWaveform } from '@/components/bar/DictationWaveform';
 import { IrisButton } from '@/components/bar/IrisButton';
+import { ModelChip } from '@/components/bar/ModelChip';
 import { PermissionRow } from '@/components/bar/PermissionRow';
 import { ChatSection } from '@/components/ChatSection';
-import { HistorySection } from '@/components/HistorySection';
+import { HistorySection, warmSessionCache } from '@/components/HistorySection';
 import { ListenSection } from '@/components/ListenSection';
 import type { ListenViewing } from '@/components/listen/model';
 import { PANEL } from '@/lib/classes';
@@ -323,7 +329,7 @@ const Bar = () => {
     }
   }, [showIntro]);
 
-  // The `toggle_input` global hotkey (lib.rs `hotkey_dispatch` emits
+  // The shared menu's Start Conversation item (lib.rs emits
   // `bar:toggle-input`): morph capsule ⇄ input pill only — it never
   // opens the card; an open card counts as "shown" and collapses.
   useTauriEvent(EV_BAR_TOGGLE_INPUT, () => {
@@ -339,8 +345,8 @@ const Bar = () => {
       return;
     }
     setOpen(true);
-    // A global-hotkey show must focus the window too, or the user's
-    // typing lands in whatever app was frontmost.
+    // A menu-driven show must focus the window too, or the user's typing
+    // lands in whatever app was frontmost.
     void windowFocusBar().catch(() => {});
   });
 
@@ -354,33 +360,65 @@ const Bar = () => {
     startListenSession();
   });
 
-  // The `show_history` hotkey and the shared menu's History item —
-  // the same surface as the capsule's History button.
-  useTauriEvent(EV_BAR_SHOW_HISTORY, () => {
+  // The bar-local `show_history` hotkey and the shared menu's History
+  // item — the same surface as the capsule's History button.
+  const showHistoryCard = () => {
     if (gate !== 'main') {
       return;
     }
     setPinned('history');
     void windowSetChatOpen(true).catch(() => {});
-  });
+  };
+  useTauriEvent(EV_BAR_SHOW_HISTORY, showHistoryCard);
 
   // `window.bar_locked` — the persisted position lock. The Lock menu
   // item and the `toggle_lock` hotkey write it through
   // `set_bar_locked`, which broadcasts `config:changed`; read once on
-  // mount for emits that raced the webview's load.
+  // mount for emits that raced the webview's load. The full config is
+  // kept too — the model chip reads the compat name and the
+  // per-provider model/effort memory off it, and the selection re-
+  // resolves on every config change (a reorder/model write can move
+  // the chain head).
   const [barLocked, setBarLocked] = useState(false);
+  const [sel, setSel] = useState<ModelSelection | null>(null);
+  const [cfg, setCfg] = useState<Config | null>(null);
   useEffect(() => {
     void configGet()
       .then((cfg) => {
         setBarLocked(cfg.window.bar_locked ?? false);
         setMainLang(cfg.app.main_language);
+        setCfg(cfg);
       })
       .catch(() => {});
+    void modelGetSelected()
+      .then(setSel)
+      .catch(() => {});
+    // Warm the history list cache while the capsule idles — the first
+    // open then paints complete rows, so the card's opening height
+    // report carries the real content height instead of growing twice.
+    warmSessionCache();
   }, []);
   useTauriEvent<Config>(EV_CONFIG_CHANGED, (cfg) => {
     setBarLocked(cfg.window.bar_locked ?? false);
     setMainLang(cfg.app.main_language);
+    setCfg(cfg);
+    void modelGetSelected()
+      .then(setSel)
+      .catch(() => {});
   });
+
+  /** Whether the card was already open before the current commit —
+   *  sections read it as their enter-motion flag. A section mounting in
+   *  the same commit as the open flip rides the window's morph: its
+   *  enter fade must NOT play there (the morph IS the motion — a
+   *  simultaneous fade just leaves an empty stretching shell). Later
+   *  mounts are switches inside a settled card, where the fade is the
+   *  only motion. Capture-only — the value at the flip render is what
+   *  matters, so effects commit it after that render. */
+  const wasOpenRef = useRef(false);
+  useEffect(() => {
+    wasOpenRef.current = cardOpen;
+  }, [cardOpen]);
 
   // Every card open starts unpinned with no viewed session.
   useEffect(() => {
@@ -478,6 +516,17 @@ const Bar = () => {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [gate, open, cardOpen]);
+
+  // Configurable bar-local chords. This listener exists only in the bar
+  // webview, so the scope is exactly "while the bar itself is focused";
+  // capture and lock reuse the narrow Rust boundaries the menu actions use.
+  // The hook itself gives the fixed Cmd/Ctrl+, settings chord priority
+  // if a user duplicates that binding.
+  useInAppHotkeys(cfg?.hotkeys, {
+    toggle_capture: () => void captureToggle().catch(() => {}),
+    show_history: showHistoryCard,
+    toggle_lock: () => void windowToggleLock().catch(() => {}),
+  });
 
   const collapse = () => {
     setOpen(false);
@@ -1081,6 +1130,15 @@ const Bar = () => {
             }}
             dropActive={gate === 'main' && dropActive}
           />
+          {/* The provider·model readout — chain head at a glance.
+            Display-only in the bar: the mark rests, the model name
+            slides out on hover; switching stays in Settings. */}
+          {showInputRow && !composerBusy && (
+            <ModelChip
+              selection={sel}
+              config={cfg}
+            />
+          )}
           {/* A live run ON THIS conversation swaps the composer's
             right-side affordances (attach / presets / dictation) for
             the stop — `ask_stop` cancels that session's stream without
@@ -1292,12 +1350,14 @@ const Bar = () => {
         )}
         {section === 'chat' && (
           <ChatSection
+            enterMotion={wasOpenRef.current}
             onBack={() => void windowSetChatOpen(false).catch(() => {})}
             onSessionChange={setVisibleSession}
           />
         )}
         {section === 'listen' && (
           <ListenSection
+            enterMotion={wasOpenRef.current}
             viewing={listenViewing}
             onFollowUp={(q) => {
               // A summary chip asks the doc's own chat — `sendAsk`
@@ -1325,6 +1385,7 @@ const Bar = () => {
         )}
         {section === 'history' && (
           <HistorySection
+            enterMotion={wasOpenRef.current}
             onOpenChat={() => setPinned('chat')}
             onOpenListen={(v) => {
               setListenViewing(v);
@@ -1336,12 +1397,21 @@ const Bar = () => {
             }}
           />
         )}
-        {/* Capsule shimmer — accent duotone follows light/dark via the
-            tokens; masked to the border ring, pointer-events-none. */}
-        <ShineBorder
-          shineColor={['#A07CFE', '#FE8FB5', '#FFBE7B', 'var(--accent)']}
-          borderWidth={1.8}
-        />
+        {/* Capsule edge — always the same 1.8 px inner ring: a quiet
+            solid accent border at rest, the ShineBorder shimmer layered
+            over it while a run is live. The shine's gradient is mostly
+            transparent, so the solid ring fills its gaps — the border
+            never appears or vanishes, activation reads as the ring
+            coming alive. Gating the shimmer on active work keeps the
+            perpetual background-position repaint bounded to live runs
+            (motion is state; an always-on shimmer is idle decoration). */}
+        <div className='pointer-events-none absolute inset-0 rounded-[inherit] border-[1.8px] border-accent/40' />
+        {activeWork && (
+          <ShineBorder
+            shineColor={['#A07CFE', '#FE8FB5', '#FFBE7B', 'var(--accent)']}
+            borderWidth={1.8}
+          />
+        )}
       </div>
     </div>
   );

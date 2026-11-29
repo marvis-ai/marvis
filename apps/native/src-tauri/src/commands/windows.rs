@@ -19,26 +19,41 @@ pub(crate) fn window_set_chat_open(app: AppHandle, open: bool) {
         .set_chat_open(&app, open);
 }
 
-/// Focus the bar window — the `bar:toggle-input` show path needs it so
-/// a global-hotkey reveal lands the user's typing in the field.
+/// Bring the bar window to the front and focus it. Hidden windows are
+/// left hidden; callers use this both for the global bring-to-front
+/// hotkey and for explicit menu-driven conversation reveals.
 #[tauri::command]
 pub(crate) fn window_focus_bar(app: AppHandle) {
     let state = app.state::<AppState>();
     // Clone the handle out so the pool guard drops before `set_focus`.
     let bar = state.pool.lock().bar().cloned();
     if let Some(bar) = bar {
-        let _ = bar.set_focus();
+        // The summon hotkey must never expose an intentionally hidden bar
+        // (onboarding). Make the visibility gate explicit rather than
+        // relying on platform-specific focus behavior for hidden windows.
+        if bar.is_visible().unwrap_or(false) {
+            let _ = bar.set_focus();
+        }
     }
 }
 
-/// Same entry point as the bar's `Cmd+,` and the tray's Settings item.
-/// Main-thread command: `show_prefs` is window work end to end — its
-/// getters (`is_visible` in `set_bar_shown`) park the caller on the
-/// main queue, which deadlocks if a worker arrives holding `pool`
-/// while main waits on it. Never mark `(async)`.
+/// Bar-local hotkey boundary for the position lock — same config write
+/// and menu refresh as the Lock menu item.
 #[tauri::command]
-pub(crate) fn window_show_settings(app: AppHandle) {
-    show_settings(&app);
+pub(crate) fn window_toggle_lock(app: AppHandle) {
+    let locked = app.state::<AppState>().config.lock().window.bar_locked;
+    set_bar_locked(&app, !locked);
+}
+
+/// Same entry point as the bar's `Cmd+,` and the tray's Settings item —
+/// `section` deep-links a prefs surface ("providers.agents" …); the
+/// tray/shortcut pass none. Main-thread for the `show_prefs` reason.
+#[tauri::command]
+pub(crate) fn window_show_settings(app: AppHandle, section: Option<String>) {
+    app.state::<AppState>()
+        .pool
+        .lock()
+        .show_prefs(&app, "settings", section.as_deref());
 }
 
 /// Onboarding mode of the same prefs window — the startup first-run
@@ -49,7 +64,7 @@ pub(crate) fn window_show_onboarding(app: AppHandle) {
     app.state::<AppState>()
         .pool
         .lock()
-        .show_prefs(&app, "onboarding");
+        .show_prefs(&app, "onboarding", None);
 }
 
 /// Hide the prefs window, then reconcile the bar: if the hidden mode
@@ -60,12 +75,15 @@ pub(crate) fn window_hide_prefs(state: State<'_, AppState>) {
     state.sync_bar_visibility();
 }
 
-/// The mode the prefs window was last shown in (`"settings"` |
-/// `"onboarding"`, `""` before first use) — read on mount so a
-/// `prefs:mode` emit that raced the loading webview still lands.
+/// `{mode, section}` — read on mount so a `prefs:mode` emit that raced
+/// the loading webview still lands. `section` is "" when unset.
 #[tauri::command]
-pub(crate) fn prefs_mode(state: State<'_, AppState>) -> String {
-    state.pool.lock().prefs_mode().to_string()
+pub(crate) fn prefs_mode(state: State<'_, AppState>) -> serde_json::Value {
+    let pool = state.pool.lock();
+    serde_json::json!({
+        "mode": pool.prefs_mode(),
+        "section": pool.prefs_section(),
+    })
 }
 
 // ---------------------------------------------------------------------------

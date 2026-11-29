@@ -654,6 +654,16 @@ fn provider_chain_falls_back_past_unusable_providers() {
     {
         let mut cfg = state.config.lock();
         // openai first but no key; gemini disabled; anthropic wins.
+        // Pin order to the API ids — whether agent CLIs are installed
+        // is environment-dependent, not what this test exercises.
+        cfg.providers.order = vec![
+            "openai".into(),
+            "gemini".into(),
+            "anthropic".into(),
+            "openrouter".into(),
+            "ollama".into(),
+            "compatible".into(),
+        ];
         cfg.providers.disabled = vec!["gemini".into()];
     }
     let (cfg, ks) = (state.config.lock(), state.keystore.lock());
@@ -672,6 +682,16 @@ fn provider_chain_keeps_keyless_providers_with_models() {
     let state = AppState::for_test(&tmp);
     {
         let mut cfg = state.config.lock();
+        // Pin order to the API ids — installed agent CLIs would
+        // otherwise join the chain, which isn't this test's subject.
+        cfg.providers.order = vec![
+            "openai".into(),
+            "anthropic".into(),
+            "gemini".into(),
+            "openrouter".into(),
+            "ollama".into(),
+            "compatible".into(),
+        ];
         cfg.providers
             .models
             .insert("ollama".into(), "qwen3:8b".into());
@@ -697,6 +717,16 @@ fn provider_chain_requires_a_base_url_for_compatible() {
     let state = AppState::for_test(&tmp);
     {
         let mut cfg = state.config.lock();
+        // Pin order to the API ids — installed agent CLIs would
+        // otherwise join the chain, which isn't this test's subject.
+        cfg.providers.order = vec![
+            "openai".into(),
+            "anthropic".into(),
+            "gemini".into(),
+            "openrouter".into(),
+            "ollama".into(),
+            "compatible".into(),
+        ];
         cfg.providers
             .models
             .insert("compatible".into(), "llama-3.3-70b".into());
@@ -710,7 +740,7 @@ fn provider_chain_requires_a_base_url_for_compatible() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// The screen reader is off until `vision.provider` names a usable
+/// The fallback image describer is off until `vision.provider` names a usable
 /// pick — keyed for hosted, `compat.base_url` + a model for
 /// compatible — and resolves its model from `vision.models` or the
 /// vision default.
@@ -806,4 +836,71 @@ fn memory_commands_and_event_are_registered() {
     assert!(source.contains("memory_delete,"));
     assert!(source.contains("memory_history,"));
     assert!(source.contains(concat!("memory", ":changed")));
+}
+
+/// `agents_status` is registered, wraps the spec table, and stays
+/// callable at any gate (status probes are read-only).
+#[test]
+fn agents_status_is_in_the_command_contract() {
+    let lib = include_str!("lib.rs");
+    assert!(lib.contains(concat!("agents", "_status,")));
+    let src = include_str!("commands/agents.rs");
+    assert!(src.contains("pub(crate) async fn agents_status("));
+    assert!(src.contains("spec_for("));
+    assert!(src.contains("resolve_binary("));
+}
+
+/// Agent candidates: no key requirement, no model requirement, but the
+/// binary must resolve — a missing CLI must never head the chain.
+#[test]
+fn agent_candidates_require_resolvable_binary() {
+    let src = include_str!("commands/providers.rs");
+    assert!(src.contains("kind.is_cli()"));
+    assert!(src.contains("resolve_binary("));
+    assert!(src.contains("model_optional()"));
+}
+
+/// `provider_set_effort` is registered and writes `providers.efforts`.
+#[test]
+fn provider_set_effort_is_in_the_command_contract() {
+    let lib = include_str!("lib.rs");
+    assert!(lib.contains(concat!("provider", "_set_effort,")));
+    let src = include_str!("commands/providers.rs");
+    assert!(src.contains("pub(crate) fn provider_set_effort("));
+    assert!(src.contains("cfg.providers.efforts"));
+    let prefs = include_str!("config/prefs.rs");
+    assert!(prefs.contains("pub efforts:"));
+}
+
+#[test]
+fn overlay_windows_never_pin_always_on_top() {
+    for (name, src) in [
+        ("windows/build.rs", include_str!("windows/build.rs")),
+        ("windows/pool.rs", include_str!("windows/pool.rs")),
+    ] {
+        assert!(
+            !src.contains(concat!(".always", "_on_top(true)")),
+            "{name} must not build windows always-on-top"
+        );
+        assert!(
+            !src.contains(concat!("set_always", "_on_top")),
+            "{name} must not change the always-on-top level"
+        );
+    }
+}
+
+/// The bar-local capture/lock hotkeys invoke narrow commands rather than
+/// duplicating state transitions in the webview; both commands reuse the
+/// same Rust boundaries as the menu actions.
+#[test]
+fn in_app_hotkey_commands_are_registered_and_reuse_shared_boundaries() {
+    let lib = include_str!("lib.rs");
+    assert!(lib.contains(concat!("capture", "_toggle,")));
+    assert!(lib.contains(concat!("window", "_toggle_lock,")));
+    assert!(include_str!("commands/capture.rs")
+        .contains("pub(crate) fn capture_toggle(app: AppHandle)"));
+    assert!(include_str!("commands/capture.rs").contains("toggle_capture(&app)"));
+    assert!(include_str!("commands/windows.rs")
+        .contains("pub(crate) fn window_toggle_lock(app: AppHandle)"));
+    assert!(include_str!("commands/windows.rs").contains("set_bar_locked(&app, !locked)"));
 }

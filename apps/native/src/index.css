@@ -214,6 +214,7 @@ body {
   .listen-active > span:first-child::before,
   .animate-waveform,
   .animate-capture-ping,
+  .animate-fade-in,
   .animate-pulse {
     animation: none !important;
   }

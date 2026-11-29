@@ -13,8 +13,16 @@ pub(crate) fn keystore_status_payload(keystore: &Keystore) -> serde_json::Value 
 
 /// Deepgram is an STT-only key and must never enter the LLM provider
 /// catalog. Key commands accept it alongside the LLM provider ids.
+/// Agent CLIs are excluded — they authenticate via their own login, so
+/// there is no key to store.
 pub(crate) fn is_key_management_provider(provider: &str) -> bool {
-    provider == "deepgram" || ProviderKind::from_str(provider).is_some()
+    if provider == "deepgram" {
+        return true;
+    }
+    match ProviderKind::from_str(provider) {
+        Some(kind) => !kind.is_cli(), // agents authenticate via their own login
+        None => false,
+    }
 }
 
 pub(crate) const DEEPGRAM_UNVERIFIED_MESSAGE: &str =
@@ -56,7 +64,7 @@ pub(crate) fn show_settings(app: &AppHandle) {
     app.state::<AppState>()
         .pool
         .lock()
-        .show_prefs(app, "settings");
+        .show_prefs(app, "settings", None);
 }
 
 /// Broadcast the (masked) keystore status after any mutation.
@@ -64,17 +72,22 @@ pub(crate) fn emit_keystore_changed(app: &AppHandle, keystore: &Keystore) {
     let _ = app.emit("keystore:changed", keystore_status_payload(keystore));
 }
 
-/// `(model, base_url)` args for building a provider. `model` is the
+/// `(model, base_url, api_mode)` args for building a provider. `model` is the
 /// provider's remembered pick (`providers.models.<id>`), else its first
 /// static model (`""` for Ollama — its `validate` hits `/api/tags` and
 /// never names a model — and for a compatible endpoint, whose validation
 /// hits `/models`). `base_url` is the configured `compat.base_url`
-/// (only `Compatible` reads it; `None` when unset).
-pub(crate) fn provider_args(state: &AppState, kind: ProviderKind) -> (String, Option<String>) {
+/// (only `Compatible` reads it; `None` when unset); `api_mode` is the
+/// normalized compatible wire mode (only `Compatible` reads it).
+pub(crate) fn provider_args(
+    state: &AppState,
+    kind: ProviderKind,
+) -> (String, Option<String>, llm::compat::CompatApiMode) {
     let cfg = state.config.lock();
     let model = cfg.providers.model_for(kind.as_str());
     let base_url = Some(cfg.compat.base_url.clone()).filter(|u| !u.is_empty());
-    (model, base_url)
+    let api_mode = llm::compat::CompatApiMode::from_config(&cfg.compat.api_mode);
+    (model, base_url, api_mode)
 }
 
 /// One usable entry in the failover chain — the ask pipeline tries
@@ -101,6 +114,33 @@ pub(crate) fn provider_candidates(cfg: &Config, ks: &Keystore) -> Vec<ProviderCa
         .filter(|id| cfg.providers.is_enabled(id))
         .filter_map(|id| {
             let kind = ProviderKind::from_str(id)?;
+            let model = cfg.providers.model_for(id);
+            if model.is_empty() && !kind.model_optional() {
+                return None; // live-list provider with nothing selected
+            }
+            if kind.is_cli() {
+                // Agents: no key, no required model — but the binary
+                // must resolve or the candidate can't answer.
+                let entry = cfg.agents.entry_for(id);
+                let spec = llm::agents::spec_for(kind)?;
+                if llm::agents::resolve_binary(&entry, spec).is_none() {
+                    return None; // CLI not installed — never head the chain
+                }
+                let workdir = cfg.agents.workdir_for(id);
+                let effort = cfg.providers.effort_for(id);
+                return llm::agents::make_agent_provider(
+                    kind,
+                    model.clone(),
+                    effort,
+                    entry,
+                    workdir,
+                )
+                .map(|provider| ProviderCandidate {
+                    id: id.clone(),
+                    provider: std::sync::Arc::from(provider),
+                    model,
+                });
+            }
             let api_key = ks.key(id);
             if api_key.is_none() && !kind.key_optional() {
                 return None; // no key — can't answer
@@ -109,26 +149,30 @@ pub(crate) fn provider_candidates(cfg: &Config, ks: &Keystore) -> Vec<ProviderCa
             if kind == ProviderKind::Compatible && base_url.is_none() {
                 return None; // endpoint never configured
             }
-            let model = cfg.providers.model_for(id);
-            if model.is_empty() {
-                return None; // live-list provider with nothing selected
-            }
+            let api_mode = llm::compat::CompatApiMode::from_config(&cfg.compat.api_mode);
             Some(ProviderCandidate {
                 id: id.clone(),
-                provider: Arc::from(make_provider(kind, api_key, model.clone(), base_url)),
+                provider: Arc::from(make_provider(
+                    kind,
+                    api_key,
+                    model.clone(),
+                    base_url,
+                    api_mode,
+                )),
                 model,
             })
         })
         .collect()
 }
 
-/// The configured screen reader (`[vision]`): `vision.provider` resolved
+/// The configured fallback image describer (`[vision]`), used only after
+/// an answering candidate rejects image input: `vision.provider` resolved
 /// the same way as a chain candidate — key where one is required,
 /// `compat.base_url` for a compatible endpoint, a resolvable model from
 /// `vision.models.<id>` or the provider's vision default — but
 /// INDEPENDENT of `providers.order`/`disabled` (a chat-disabled provider
-/// may still read the screen). `None` = off or unusable; the ask then
-/// attaches the frame to the answering provider as before.
+/// may still describe images). `None` = off or unusable; a multimodal
+/// rejection then hands off to the next candidate without a text-only retry.
 pub(crate) fn vision_candidate(cfg: &Config, ks: &Keystore) -> Option<ProviderCandidate> {
     let kind = ProviderKind::from_str(&cfg.vision.provider).filter(|k| k.is_vision())?;
     let api_key = ks.key(kind.as_str());
@@ -143,9 +187,16 @@ pub(crate) fn vision_candidate(cfg: &Config, ks: &Keystore) -> Option<ProviderCa
     if model.is_empty() {
         return None; // compatible with no model id typed yet
     }
+    let api_mode = llm::compat::CompatApiMode::from_config(&cfg.compat.api_mode);
     Some(ProviderCandidate {
         id: kind.as_str().to_string(),
-        provider: Arc::from(make_provider(kind, api_key, model.clone(), base_url)),
+        provider: Arc::from(make_provider(
+            kind,
+            api_key,
+            model.clone(),
+            base_url,
+            api_mode,
+        )),
         model,
     })
 }
@@ -213,11 +264,11 @@ pub(crate) async fn keystore_set_key(
         normalize_deepgram_key(&key)?
     } else {
         let kind = ProviderKind::from_str(&provider).expect("validated provider id");
-        let (model, base_url) = {
+        let (model, base_url, api_mode) = {
             let state = app.state::<AppState>();
             provider_args(&state, kind)
         };
-        make_provider(kind, Some(key.clone()), model, base_url)
+        make_provider(kind, Some(key.clone()), model, base_url, api_mode)
             .validate()
             .await
             .map_err(|e| e.to_string())?;
@@ -272,14 +323,17 @@ pub(crate) async fn model_validate_key(app: AppHandle, provider: String, key: St
     let Some(kind) = ProviderKind::from_str(&provider) else {
         return json!({ "ok": false, "error": format!("unknown provider {provider:?}") });
     };
-    let (model, base_url) = {
+    if kind.is_cli() {
+        return json!({ "ok": false, "error": "agent providers sign in through their own CLI — no key needed" });
+    }
+    let (model, base_url, api_mode) = {
         let state = app.state::<AppState>();
         provider_args(&state, kind)
     };
     // `Some(key)` is also right for a keyless compatible endpoint: the
     // adapter treats an empty key as "no auth header", and the frontend
     // passes "" when the endpoint is open.
-    match make_provider(kind, Some(key), model, base_url)
+    match make_provider(kind, Some(key), model, base_url, api_mode)
         .validate()
         .await
     {
@@ -318,16 +372,24 @@ pub(crate) fn model_set_selected(
     if ProviderKind::from_str(&provider).is_none() {
         return Err(format!("unknown provider {provider:?}"));
     }
+    log::info!("model_set_selected <- provider={provider} model={model:?}");
     let state = app.state::<AppState>();
     let (updated, resolved) = {
         let mut cfg = state.config.lock();
-        cfg.providers.models.insert(provider, model);
-        config::save(&cfg).map_err(|e| e.to_string())?;
+        cfg.providers.models.insert(provider.clone(), model);
+        if let Err(e) = config::save(&cfg) {
+            log::warn!("model_set_selected: save failed: {e}");
+            return Err(e.to_string());
+        }
         let ks = state.keystore.lock();
         let resolved = provider_candidates(&cfg, &ks).into_iter().next();
         (cfg.clone(), resolved)
     };
     let _ = app.emit("config:changed", &updated);
+    log::info!(
+        "model_set_selected -> resolved head: {:?}",
+        resolved.as_ref().map(|c| format!("{} model={:?}", c.id, c.model))
+    );
     Ok(match resolved {
         Some(c) => json!({ "provider": c.id, "model": c.model }),
         None => serde_json::Value::Null,
@@ -383,16 +445,125 @@ pub(crate) fn provider_set_enabled(app: AppHandle, provider: String, enabled: bo
     Ok(updated)
 }
 
+/// Persist `provider`'s effort pick to `providers.efforts.<id>` — the
+/// agent CLI's effort/thinking level (`""` clears to provider default).
+/// Options-kind specs reject out-of-set values. Returns the Config.
+#[tauri::command]
+pub(crate) fn provider_set_effort(
+    app: AppHandle,
+    provider: String,
+    effort: String,
+) -> Result<Config, String> {
+    let Some(kind) = ProviderKind::from_str(&provider) else {
+        return Err(format!("unknown provider {provider:?}"));
+    };
+    let effort = effort.trim().to_string();
+    llm::agents::effort_check(kind, &effort)?;
+    let state = app.state::<AppState>();
+    let updated = {
+        let mut cfg = state.config.lock();
+        if effort.is_empty() {
+            cfg.providers.efforts.remove(&provider);
+        } else {
+            cfg.providers.efforts.insert(provider, effort);
+        }
+        config::save(&cfg).map_err(|e| e.to_string())?;
+        cfg.clone()
+    };
+    let _ = app.emit("config:changed", &updated);
+    Ok(updated)
+}
+
 /// Static per-provider lists (spec); Ollama resolves `GET /api/tags`,
+/// `model_list_available` results keyed by provider. The cli fetches
+/// (`devin models list`, `opencode models`) spawn binaries and return
+/// hundreds of rows — seconds the picker shouldn't pay on every open.
+/// `in_flight` dedupes the background refresh.
+#[derive(Default)]
+pub(crate) struct ModelListsCache {
+    pub(crate) lists: std::collections::HashMap<String, Vec<llm::agents::ModelGroup>>,
+    pub(crate) in_flight: std::collections::HashSet<String>,
+}
+
 /// a compatible endpoint resolves `GET {base}/models` with its stored key
 /// (if any), and OpenRouter resolves `GET {OPENROUTER_BASE_URL}/models`
 /// the same way — falling back to the curated static list when the fetch
 /// comes back empty (offline, or a keyed listing with no key stored yet).
 /// Unknown providers and fetch errors → empty list.
+/// A cached list answers instantly; a deduped background refresh keeps
+/// it fresh for the next open.
 #[tauri::command]
-pub(crate) async fn model_list_available(app: AppHandle, provider: String) -> Vec<String> {
-    match ProviderKind::from_str(&provider) {
-        Some(ProviderKind::Ollama) => ollama_models().await,
+pub(crate) async fn model_list_available(
+    app: AppHandle,
+    provider: String,
+) -> Vec<llm::agents::ModelGroup> {
+    let cached = {
+        let st = app.state::<AppState>();
+        let guard = st.model_lists.lock();
+        guard.lists.get(&provider).cloned()
+    };
+    if let Some(list) = cached {
+        log::info!("model_list_available {provider}: cache hit, {} groups", list.len());
+        spawn_model_list_refresh(&app, &provider);
+        return list;
+    }
+    let list = fetch_model_list(&app, &provider).await;
+    log::info!("model_list_available {provider}: fresh fetch -> {} groups", list.len());
+    if !list.is_empty() {
+        app.state::<AppState>()
+            .model_lists
+            .lock()
+            .lists
+            .insert(provider, list.clone());
+    }
+    list
+}
+
+/// Deduped background refresh — re-fetches `provider`'s list into the
+/// cache. Fire-and-forget; a dead webview must never stall it. Called
+/// after cached answers and by the agents rescan so a reopened picker
+/// sees fresh rows.
+pub(crate) fn spawn_model_list_refresh(app: &AppHandle, provider: &str) {
+    {
+        let st = app.state::<AppState>();
+        let mut c = st.model_lists.lock();
+        if !c.in_flight.insert(provider.to_string()) {
+            return;
+        }
+    }
+    let app = app.clone();
+    let provider = provider.to_string();
+    tauri::async_runtime::spawn(async move {
+        let list = fetch_model_list(&app, &provider).await;
+        let st = app.state::<AppState>();
+        let mut c = st.model_lists.lock();
+        if !list.is_empty() {
+            c.lists.insert(provider.clone(), list);
+        }
+        c.in_flight.remove(&provider);
+    });
+}
+
+/// The live fetch behind `model_list_available` — uncached. Flat
+/// listings wrap as one unlabeled group; devin and pi come back
+/// grouped (families / providers), claude-code always emits its
+/// aliases-then-models groups.
+async fn fetch_model_list(
+    app: &AppHandle,
+    provider: &str,
+) -> Vec<llm::agents::ModelGroup> {
+    fn flat(models: Vec<String>) -> Vec<llm::agents::ModelGroup> {
+        if models.is_empty() {
+            Vec::new()
+        } else {
+            vec![llm::agents::ModelGroup {
+                label: String::new(),
+                models,
+            }]
+        }
+    }
+    match ProviderKind::from_str(provider) {
+        Some(ProviderKind::Ollama) => flat(ollama_models().await),
         Some(ProviderKind::Compatible) => {
             let state = app.state::<AppState>();
             let (base_url, key) = {
@@ -403,7 +574,7 @@ pub(crate) async fn model_list_available(app: AppHandle, provider: String) -> Ve
                 let key = state.keystore.lock().key(ProviderKind::Compatible.as_str());
                 (base, key)
             };
-            llm::compat::list_models(&base_url, key).await
+            flat(llm::compat::list_models(&base_url, key).await)
         }
         Some(ProviderKind::OpenRouter) => {
             // `key()` returns an owned Option — the lock drops before await.
@@ -413,19 +584,145 @@ pub(crate) async fn model_list_available(app: AppHandle, provider: String) -> Ve
                 .lock()
                 .key(ProviderKind::OpenRouter.as_str());
             let live = llm::compat::list_models(llm::compat::OPENROUTER_BASE_URL, key).await;
-            if live.is_empty() {
+            flat(if live.is_empty() {
                 llm::static_models(ProviderKind::OpenRouter)
                     .iter()
                     .map(|s| s.to_string())
                     .collect()
             } else {
                 live
+            })
+        }
+        Some(ProviderKind::Devin) => {
+            let state = app.state::<AppState>();
+            let (bin, workdir) = {
+                let cfg = state.config.lock();
+                let entry = cfg.agents.entry_for("devin");
+                (
+                    llm::agents::spec_for(ProviderKind::Devin)
+                        .and_then(|s| llm::agents::resolve_binary(&entry, s)),
+                    cfg.agents.workdir_for("devin"),
+                )
+            };
+            match bin {
+                Some(bin) => llm::agents::devin_models(&bin, &workdir).await,
+                None => Vec::new(),
             }
         }
-        Some(kind) => llm::static_models(kind)
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
+        Some(ProviderKind::Opencode) => {
+            let state = app.state::<AppState>();
+            let (bin, workdir) = {
+                let cfg = state.config.lock();
+                let entry = cfg.agents.entry_for("opencode");
+                (
+                    llm::agents::spec_for(ProviderKind::Opencode)
+                        .and_then(|s| llm::agents::resolve_binary(&entry, s)),
+                    cfg.agents.workdir_for("opencode"),
+                )
+            };
+            match bin {
+                Some(bin) => flat(llm::agents::opencode_models(&bin, &workdir).await),
+                None => Vec::new(),
+            }
+        }
+        Some(ProviderKind::Codex) => {
+            let state = app.state::<AppState>();
+            let (bin, workdir) = {
+                let cfg = state.config.lock();
+                let entry = cfg.agents.entry_for("codex");
+                (
+                    llm::agents::spec_for(ProviderKind::Codex)
+                        .and_then(|s| llm::agents::resolve_binary(&entry, s)),
+                    cfg.agents.workdir_for("codex"),
+                )
+            };
+            let live = match bin {
+                Some(bin) => llm::agents::codex_models(&bin, &workdir).await,
+                None => Vec::new(),
+            };
+            flat(llm::agents::or_fallback(
+                live,
+                llm::agents::CODEX_MODELS_FALLBACK,
+            ))
+        }
+        Some(ProviderKind::Pi) => {
+            let state = app.state::<AppState>();
+            let (bin, workdir) = {
+                let cfg = state.config.lock();
+                let entry = cfg.agents.entry_for("pi");
+                (
+                    llm::agents::spec_for(ProviderKind::Pi)
+                        .and_then(|s| llm::agents::resolve_binary(&entry, s)),
+                    cfg.agents.workdir_for("pi"),
+                )
+            };
+            let live = match bin {
+                Some(bin) => llm::agents::pi_models(&bin, &workdir).await,
+                None => Vec::new(),
+            };
+            if live.is_empty() {
+                flat(llm::agents::PI_MODELS_FALLBACK
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect())
+            } else {
+                live
+            }
+        }
+        Some(ProviderKind::GeminiCli) => {
+            let state = app.state::<AppState>();
+            let (bin, workdir) = {
+                let cfg = state.config.lock();
+                let entry = cfg.agents.entry_for("gemini-cli");
+                (
+                    llm::agents::spec_for(ProviderKind::GeminiCli)
+                        .and_then(|s| llm::agents::resolve_binary(&entry, s)),
+                    cfg.agents.workdir_for("gemini-cli"),
+                )
+            };
+            let live = match bin {
+                Some(bin) => llm::agents::gemini_models(&bin, &workdir).await,
+                None => Vec::new(),
+            };
+            flat(llm::agents::or_fallback(
+                live,
+                llm::agents::GEMINI_MODELS_FALLBACK,
+            ))
+        }
+        Some(ProviderKind::ClaudeCode) => {
+            // Not a binary probe — claude has no machine-readable listing
+            // (verified). The keystore's anthropic key unlocks the live
+            // API; without it the static aliases+ids carry the picker.
+            let key = app
+                .state::<AppState>()
+                .keystore
+                .lock()
+                .key(ProviderKind::Anthropic.as_str());
+            let live = match key {
+                Some(k) if !k.is_empty() => llm::agents::anthropic_models(&k).await,
+                _ => Vec::new(),
+            };
+            let dated = llm::agents::or_fallback(live, llm::agents::CLAUDE_MODELS_FALLBACK);
+            vec![
+                llm::agents::ModelGroup {
+                    label: "aliases".to_string(),
+                    models: llm::agents::CLAUDE_ALIASES
+                        .iter()
+                        .map(|s| s.to_string())
+                        .collect(),
+                },
+                llm::agents::ModelGroup {
+                    label: "models".to_string(),
+                    models: dated,
+                },
+            ]
+        }
+        Some(kind) => flat(
+            llm::static_models(kind)
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+        ),
         None => Vec::new(),
     }
 }

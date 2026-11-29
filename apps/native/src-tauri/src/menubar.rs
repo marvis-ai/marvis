@@ -83,8 +83,8 @@ pub fn build(app: &AppHandle, edge: Dir) -> tauri::Result<Menu<Wry>> {
     )?;
     let position = menus::position_submenu(app, edge)?;
     // Menubar accelerators are real key-equivalents, unlike the tray's
-    // display-only labels — `None` so the global `toggle_lock` hotkey
-    // stays the single binding and the chord can't double-fire.
+    // display-only labels — `None` so the bar-local `toggle_lock` chord
+    // stays the single binding and can't double-fire.
     let lock = menus::lock_item(app, locked, None)?;
     let view = Submenu::with_items(
         app,

@@ -62,9 +62,12 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         let cfg = state.config.lock();
         (cfg.hotkeys.clone(), cfg.window.bar_locked)
     };
-    // The item's displayed accelerator is the configured binding — a
-    // rebind rewrites the label on the next build. It is display-only:
-    // the real chords are the global-shortcut registrations.
+    // Start Listening is the one configurable action here whose chord is
+    // still OS-global, so it keeps its display-only binding label (a rebind
+    // rewrites it on the next build). Capture/history/lock deliberately
+    // carry no accelerator now: their configured chords are bar-local, and
+    // a menu label would imply they fire globally. Start Conversation is
+    // menu-only and likewise carries no accelerator.
     let accel = |action: &str| hotkeys.get(action).cloned();
     let capture_running = state
         .capture
@@ -74,13 +77,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     let listen_live = state.listen.status().is_listening();
     let edge = state.pool.lock().live_bar_edge();
 
-    let ask = MenuItem::with_id(
-        app,
-        MENU_ASK,
-        "Start Conversation",
-        true,
-        accel("toggle_input"),
-    )?;
+    let ask = MenuItem::with_id(app, MENU_ASK, "Start Conversation", true, None::<&str>)?;
     let capture = MenuItem::with_id(
         app,
         MENU_CAPTURE,
@@ -90,7 +87,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
             "Start Screen Recording"
         },
         true,
-        accel("toggle_capture"),
+        None::<&str>,
     )?;
     // Start-only per spec — a live session disables the item rather
     // than toggling it off.
@@ -101,12 +98,12 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         !listen_live,
         accel("start_listen"),
     )?;
-    let history = MenuItem::with_id(app, MENU_HISTORY, "History", true, accel("show_history"))?;
+    let history = MenuItem::with_id(app, MENU_HISTORY, "History", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
 
     let position = position_submenu(app, edge)?;
 
-    let lock = lock_item(app, locked, accel("toggle_lock"))?;
+    let lock = lock_item(app, locked, None)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     // Display-only accelerator (same caveat as the retired tray item) —
     // the real `Cmd+,` binding is the bar webview's keydown handler.
@@ -141,9 +138,9 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
 }
 
 /// The `Lock Bar Position` check shared by the shared menu and the app
-/// menubar's `View`. The menubar passes `accel = None` — there the
-/// accelerator would be real, and the configured `toggle_lock` chord is
-/// already a global hotkey, so a menu key-equivalent would double-fire.
+/// menubar's `View`. Both pass `accel = None`: in the menubar it would
+/// be a real key-equivalent that can double-fire, and in the shared menu
+/// a label would wrongly imply the configured bar-local chord is global.
 pub(crate) fn lock_item(
     app: &AppHandle,
     locked: bool,

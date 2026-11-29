@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import type { Metadata, Viewport } from 'next';
-import { Galada, Inter, Outfit } from 'next/font/google';
+import { Anton, Archivo, Galada, IBM_Plex_Mono, Inter } from 'next/font/google';
 import { GoogleTagManager } from '@next/third-parties/google';
 import { ThemeProvider } from '@/components/theme-provider';
 import { FAQS } from '@/lib/faq';
@@ -19,8 +19,20 @@ const galada = Galada({
   subsets: ['latin'],
 });
 
-const outfit = Outfit({
-  variable: '--font-outfit',
+const anton = Anton({
+  variable: '--font-anton',
+  weight: '400',
+  subsets: ['latin'],
+});
+
+const archivo = Archivo({
+  variable: '--font-archivo',
+  subsets: ['latin'],
+});
+
+const ibmPlexMono = IBM_Plex_Mono({
+  variable: '--font-ibm-plex-mono',
+  weight: ['400', '500'],
   subsets: ['latin'],
 });
 
@@ -201,7 +213,7 @@ const RootLayout = ({ children }: { children: ReactNode }) => {
     <html
       lang='en'
       suppressHydrationWarning
-      className={`${inter.variable} ${galada.variable} ${outfit.variable}`}>
+      className={`${inter.variable} ${galada.variable} ${anton.variable} ${archivo.variable} ${ibmPlexMono.variable}`}>
       <body>
         <script
           type='application/ld+json'

@@ -1,5 +1,3 @@
-import { leadTop, splitGrid, surfaceBg } from './styles';
-
 const GROUPS: {
   label: string;
   odId: string;
@@ -28,92 +26,67 @@ const GROUPS: {
   },
 ];
 
+/* § 04 Hotkeys — bindings as datasheet spec rows.
+ * Ported from design-demos/dir-4.html. */
 export const Hotkeys = () => (
   <section
-    className='section'
+    className='entry frame'
     id='hotkeys'
-    data-od-id='hotkeys'
-    style={surfaceBg}>
-    <div
-      className='container grid-2'
-      style={splitGrid}>
-      <div className='stack'>
-        <div style={{ maxWidth: '34ch' }}>
-          <p className='eyebrow'>Always in reach</p>
-          <h2>Five chords, all rebindable.</h2>
-          <p
-            className='lead'
-            style={{ ...leadTop, fontSize: '17px' }}>
-            Click a binding in Settings → Hotkeys and press a new one, or edit{' '}
-            <span className='num'>[hotkeys]</span> in{' '}
-            <span className='num'>~/.marvis/config.toml</span>. Inside the bar,
-            four keys stay fixed. The bar itself drags anywhere and remembers;
-            Settings → Bar snaps it to a work-area edge. ⌘ reads Ctrl on Windows
-            and Linux.
-          </p>
-        </div>
-        <div
-          className='card'
-          data-od-id='deeplink-card'
-          style={{ boxShadow: 'none' }}>
-          <p
-            className='eyebrow'
-            style={{ color: 'var(--muted)', marginBottom: '10px' }}>
-            Deep links
-          </p>
-          <p
-            className='num'
-            style={{ fontSize: '14px', margin: 0, color: 'var(--fg-2)' }}>
-            marvis://ask?text=what+changed+here
-          </p>
-          <p
-            style={{
-              margin: '10px 0 0',
-              color: 'var(--muted)',
-              fontSize: '14px',
-            }}>
-            Focuses the bar and fires an Ask from any app — a browser, a script,
-            a launcher. Any other <span className='num'>marvis://</span> link
-            just surfaces the overlay.
-          </p>
+    data-od-id='hotkeys'>
+    <div className='e-rail'>
+      <div className='e-rail-inner'>
+        <div className='e-no'>§ 04</div>
+        <div className='e-name'>
+          Hotkeys
+          <br />
+          bindings table
         </div>
       </div>
-      <div
-        className='stack'
-        style={{ gap: '28px' }}>
+    </div>
+    <div className='e-body'>
+      <h2>Five chords, all rebindable.</h2>
+      <p className='e-lead'>
+        Rebind in Settings → Hotkeys, or edit{' '}
+        <span className='num'>[hotkeys]</span> in{' '}
+        <span className='num'>~/.marvis/config.toml</span>. Four fixed keys live
+        inside the bar. The bar drags anywhere and remembers; Settings → Bar
+        snaps it to a screen edge. ⌘ reads Ctrl on Windows and Linux.
+      </p>
+      <div className='hk-wrap'>
         {GROUPS.map(({ label, odId, rows }) => (
           <div key={odId}>
             <p
-              className='meta'
-              style={{
-                letterSpacing: '0.04em',
-                textTransform: 'uppercase',
-                marginBottom: '8px',
-              }}>
+              className='e-name'
+              style={{ marginBottom: '12px' }}>
               {label}
             </p>
-            <table
-              className='ds-table'
+            <div
+              className='spec-rows'
+              style={{ marginTop: 0 }}
               data-od-id={odId}>
-              <thead>
-                <tr>
-                  <th>Action</th>
-                  <th>Shortcut</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map(([action, keys]) => (
-                  <tr key={keys}>
-                    <td>{action}</td>
-                    <td>
-                      <span className='kbd'>{keys}</span>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+              {rows.map(([action, keys]) => (
+                <div
+                  className='sr'
+                  key={keys}>
+                  <span className='sk'>{action}</span>
+                  <span className='sv'>
+                    <span className='kbd'>{keys}</span>
+                  </span>
+                </div>
+              ))}
+            </div>
           </div>
         ))}
+      </div>
+      <div
+        className='deeplink'
+        data-od-id='deeplink-card'>
+        <p className='num'>marvis://ask?text=what+changed+here</p>
+        <p className='d'>
+          Fires an Ask from anywhere — a browser, a script, a launcher. Any
+          other <span className='num'>marvis://</span> link just surfaces the
+          overlay.
+        </p>
       </div>
     </div>
   </section>

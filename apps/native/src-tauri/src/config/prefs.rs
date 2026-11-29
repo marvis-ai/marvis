@@ -145,16 +145,6 @@ pub(crate) fn apply_recording_config(
             recording.fps = fps as u32;
             Ok(true)
         }
-        "recording.read_interval_secs" => {
-            let secs = value
-                .as_u64()
-                .ok_or("recording.read_interval_secs must be a number")?;
-            if secs < 1 {
-                return Err("recording.read_interval_secs must be >= 1".into());
-            }
-            recording.read_interval_secs = secs;
-            Ok(true)
-        }
         "recording.summary_prompt" => {
             recording.summary_prompt = value
                 .as_str()
@@ -188,9 +178,6 @@ pub struct RecordingPrefs {
     pub auto_screenshots: bool,
     /// Screen frame-rate cap: 8 | 4 | 2 fps.
     pub fps: u32,
-    /// Minimum seconds between background screen reads (settle gate is
-    /// fixed at ~1s); min 1.
-    pub read_interval_secs: u64,
     /// The summary focus instruction appended to the summary system
     /// prompt (template text or custom); `""` reads as Meeting.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -202,7 +189,6 @@ impl Default for RecordingPrefs {
         Self {
             auto_screenshots: true,
             fps: 4,
-            read_interval_secs: 3,
             summary_prompt: String::new(),
         }
     }
@@ -212,23 +198,47 @@ impl Default for RecordingPrefs {
 /// plus the `https://…/v1` base the `compatible` adapter posts to. The
 /// key, if the endpoint needs one, lives in `keys.json` under
 /// `"compatible"` — never in this file.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CompatPrefs {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub base_url: String,
+    /// `auto` | `responses` | `chat` — the wire API the compatible
+    /// provider uses. Hand-edited invalid values normalize to `auto` on
+    /// load; writes through `config_set` are rejected instead.
+    #[serde(default = "default_compat_api_mode")]
+    pub api_mode: String,
 }
 
-/// The dedicated screen reader (`[vision]`): when `provider` names one
-/// of the vision-capable providers (`ProviderKind::is_vision`), an ask
-/// that has a frame sends it to this model FIRST — the reply is a text
-/// description the failover chain then answers over, so chat providers
-/// never need image support. Keys and `compat.base_url` are shared with
-/// the matching provider row; `providers.order`/`disabled` don't apply
-/// here — this pick is independent of the chain. `""` = off: the frame
-/// attaches to the answering provider as before.
+pub fn default_compat_api_mode() -> String {
+    "auto".into()
+}
+
+impl Default for CompatPrefs {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            base_url: String::new(),
+            api_mode: default_compat_api_mode(),
+        }
+    }
+}
+
+pub(crate) fn valid_compat_api_mode(value: &str) -> bool {
+    matches!(value.trim(), "auto" | "responses" | "chat")
+}
+
+/// The fallback image describer (`[vision]`): when `provider` names one
+/// of the vision-capable providers (`ProviderKind::is_vision`) and an
+/// answering provider rejects image input, the run's images go to this
+/// model ONCE — the reply is a text description the chat candidate's
+/// text-only retry answers over. It never pre-reads the screen. Keys
+/// and `compat.base_url` are shared with the matching provider row;
+/// `providers.order`/`disabled` don't apply here — this pick is
+/// independent of the chain. `""` = off: a multimodal rejection fails
+/// over to the next candidate instead.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VisionPrefs {
@@ -336,8 +346,18 @@ pub(crate) fn apply_memory_config(
             if memory.enabled && provider.is_empty() {
                 return Err("memory.provider must be set while memory is enabled".into());
             }
-            if !provider.is_empty() && ProviderKind::from_str(provider).is_none() {
-                return Err(format!("unknown memory provider {provider:?}"));
+            if !provider.is_empty() {
+                let Some(kind) = ProviderKind::from_str(provider) else {
+                    return Err(format!("unknown memory provider {provider:?}"));
+                };
+                // Agent CLIs spawn through their own harness — a memory
+                // pick here would silently fail via the HTTP factory's
+                // CliStub on every extraction.
+                if kind.is_cli() {
+                    return Err(format!(
+                        "memory provider {provider:?} is an agent CLI — agent CLIs can't serve memory hooks"
+                    ));
+                }
             }
             memory.provider = provider.to_string();
             Ok(true)
@@ -358,6 +378,122 @@ pub(crate) fn apply_memory_config(
         }
         _ => Ok(false),
     }
+}
+
+/// `[agents]` — local coding-agent CLIs. The shared `workdir` is the
+/// spawn cwd for every agent that doesn't override it; `agents.<id>`
+/// entries carry a binary path override, a per-agent workdir, and raw
+/// extra args appended to every invocation (the permission escape
+/// hatch — e.g. `["--sandbox","workspace-write"]` for codex).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentPrefs {
+    /// Shared spawn cwd; empty resolves to the user's home dir.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub workdir: String,
+    /// Per-agent entries keyed by `ProviderKind::as_str` id — `flatten`
+    /// puts `[agents.<id>]` tables here.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", flatten)]
+    pub entries: BTreeMap<String, AgentEntry>,
+}
+
+/// One `[agents.<id>]` entry — every field optional.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentEntry {
+    /// Binary path override; empty → PATH lookup of the canonical name.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub command: String,
+    /// Per-agent spawn cwd; empty → `[agents].workdir`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub workdir: String,
+    /// Extra argv appended to every headless invocation.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub extra_args: Vec<String>,
+}
+
+impl AgentPrefs {
+    /// The configured entry for `id` — defaults when absent.
+    pub fn entry_for(&self, id: &str) -> AgentEntry {
+        self.entries.get(id).cloned().unwrap_or_default()
+    }
+
+    /// Spawn cwd resolution: per-agent override → shared → home dir.
+    pub fn workdir_for(&self, id: &str) -> String {
+        if let Some(w) = self
+            .entries
+            .get(id)
+            .map(|e| e.workdir.trim())
+            .filter(|w| !w.is_empty())
+        {
+            return w.to_string();
+        }
+        if !self.workdir.trim().is_empty() {
+            return self.workdir.trim().to_string();
+        }
+        std::env::var("HOME")
+            .or_else(|_| std::env::var("USERPROFILE"))
+            .unwrap_or_else(|_| "/".to_string())
+    }
+}
+
+/// Apply the `agents.*` config keys: `agents.workdir` (shared cwd) and
+/// `agents.<id>.{command,workdir,extra_args}`. The `<id>` must name a
+/// cli agent kind — writes for API providers or unknown ids are
+/// rejected so a typo can't mint a dead entry.
+pub(crate) fn apply_agents_config(
+    agents: &mut AgentPrefs,
+    key: &str,
+    value: &serde_json::Value,
+) -> Result<bool, String> {
+    if key == "agents.workdir" {
+        agents.workdir = value
+            .as_str()
+            .ok_or("agents.workdir must be a string")?
+            .trim()
+            .to_string();
+        return Ok(true);
+    }
+    let Some(rest) = key.strip_prefix("agents.") else {
+        return Ok(false);
+    };
+    let Some((id, field)) = rest.split_once('.') else {
+        return Ok(false);
+    };
+    let known = ProviderKind::from_str(id).is_some_and(|k| k.is_cli());
+    if !known {
+        return Err(format!("unknown agent id {id:?}"));
+    }
+    let entry = agents.entries.entry(id.to_string()).or_default();
+    match field {
+        "command" | "workdir" => {
+            let v = value
+                .as_str()
+                .ok_or_else(|| format!("{key} must be a string"))?
+                .trim()
+                .to_string();
+            if field == "command" {
+                entry.command = v;
+            } else {
+                entry.workdir = v;
+            }
+        }
+        "extra_args" => {
+            let arr = value
+                .as_array()
+                .ok_or_else(|| format!("{key} must be an array of strings"))?;
+            entry.extra_args = arr
+                .iter()
+                .map(|v| {
+                    v.as_str()
+                        .map(str::to_string)
+                        .ok_or_else(|| format!("{key} entries must be strings"))
+                })
+                .collect::<Result<_, _>>()?;
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
 }
 
 /// Provider enable/order/model memory (`[providers]`). The ordered list
@@ -383,6 +519,11 @@ pub struct ProviderPrefs {
     /// single `[models] llm_*` pair, which `load_from` folds in.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub models: BTreeMap<String, String>,
+    /// Per-provider effort memory (`providers.efforts.<id>`): the agent
+    /// CLI's effort/thinking level. Empty/absent = provider default —
+    /// no flag is passed. Only cli agents consume it today.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub efforts: BTreeMap<String, String>,
 }
 
 impl ProviderPrefs {
@@ -400,6 +541,11 @@ impl ProviderPrefs {
             .to_string()
     }
 
+    /// The effort `id` runs with (`providers.efforts.<id>`) — `""` unset.
+    pub fn effort_for(&self, id: &str) -> String {
+        self.efforts.get(id).cloned().unwrap_or_default()
+    }
+
     /// True when `id` is enabled (absent from `disabled` = enabled).
     pub fn is_enabled(&self, id: &str) -> bool {
         !self.disabled.iter().any(|d| d == id)
@@ -415,6 +561,7 @@ impl Default for ProviderPrefs {
                 .collect(),
             disabled: Vec::new(),
             models: BTreeMap::new(),
+            efforts: BTreeMap::new(),
         }
     }
 }
@@ -464,17 +611,18 @@ fn is_false(v: &bool) -> bool {
 }
 
 /// The configurable bindings (Settings → Hotkeys rebinds each).
-/// `toggle_input` morphs the capsule ⇄ input pill; the rest map to the
-/// shared menu's actions — the screen-recording toggle, meeting Listen,
-/// the history card, and the position lock. Every other key is fixed
-/// inside the bar webview: `Cmd+,` opens settings while the bar is
-/// active, and at the input `Enter` sends / `Shift+Enter` adds a line /
-/// `Cmd+Enter` sends with the current screen frame.
+/// `bring_to_front` and `start_listen` are the two OS-global chords;
+/// screen recording, history, and the position lock are bar-local
+/// chords matched by the focused bar webview. Every other key is fixed
+/// inside the bar webview:
+/// `Cmd+,` opens settings while the bar is active, and at the input
+/// `Enter` sends / `Shift+Enter` adds a line / `Cmd+Enter` sends with
+/// the current screen frame.
 /// `CmdOrCtrl` resolves to Cmd on macOS and Ctrl elsewhere — plain
 /// `Cmd` would bind the Win key on Windows/Linux.
 pub fn default_hotkeys() -> BTreeMap<String, String> {
     BTreeMap::from([
-        ("toggle_input".into(), "CmdOrCtrl+Alt+Space".into()),
+        ("bring_to_front".into(), "CmdOrCtrl+Alt+Space".into()),
         ("toggle_capture".into(), "CmdOrCtrl+Alt+R".into()),
         ("start_listen".into(), "CmdOrCtrl+Alt+T".into()),
         ("show_history".into(), "CmdOrCtrl+Alt+H".into()),

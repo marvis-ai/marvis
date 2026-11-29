@@ -63,6 +63,7 @@ export {
   PauseIcon,
   PencilIcon,
   PlayIcon,
+  RefreshCwIcon,
   RewindIcon,
   RotateCcwClockIcon,
   RotateCcwIcon,

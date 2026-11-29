@@ -22,6 +22,10 @@ pub struct WindowPool {
     /// the `prefs_mode` command returns it so a `prefs:mode` emit that
     /// raced a still-loading webview isn't lost.
     prefs_mode: String,
+    /// Deep-link surface inside settings mode (`"providers.agents"` …,
+    /// `""` for the default tab) — travels with `prefs_mode` in both the
+    /// `prefs:mode` emit and the `prefs_mode` resync.
+    prefs_section: String,
     /// The share-picker panel (`?view=picker`) — built lazily on first
     /// `show_picker`, then re-shown; it never joins the gate lifecycle.
     picker: Option<WebviewWindow>,
@@ -49,7 +53,14 @@ pub struct WindowPool {
     chat_height: f64,
     /// Which way the card grows — computed at expand time from free
     /// space (`Up` toward the top edge, `Down` toward the bottom).
+    /// Only consulted in ANCHORED mode.
     expand_dir: Dir,
+    /// The expansion style chosen at expand time: `true` blooms the
+    /// card symmetrically from the pill's center (the default when both
+    /// sides have room), `false` grows one-directional off the anchored
+    /// edge (edge-docked pills). Fixed per expand session — a mid-stream
+    /// style flip would read as the card jumping.
+    expand_centered: bool,
     /// Last known pill rect (logical). Refreshed from the live window
     /// (deriving the pill when expanded) so user drags aren't lost.
     bar_rect: Rect,
@@ -59,6 +70,11 @@ pub struct WindowPool {
 /// per frame, so the persist write waits for the LAST position (400 ms
 /// quiet) instead of rewriting `config.toml` on every pixel.
 static BAR_MOVE_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// Generation pairing every alert show/hide — the exit slide's deferred
+/// `hide()` only lands when no newer show/hide superseded it (a show
+/// racing the exit must not lose its window to the stale hide).
+static ALERT_GEN: AtomicU64 = AtomicU64::new(0);
 
 impl WindowPool {
     /// Build ONLY the bar window — it now hosts the chat/listen card
@@ -72,6 +88,7 @@ impl WindowPool {
             alert: None,
             prefs: None,
             prefs_mode: String::new(),
+            prefs_section: String::new(),
             picker: None,
             palette: None,
             palette_focused: false,
@@ -80,6 +97,7 @@ impl WindowPool {
             chat_open: false,
             chat_height: CHAT_DEFAULT_H,
             expand_dir: Dir::Down,
+            expand_centered: false,
             bar_rect: DEFAULT_WORK,
         };
         let bar = build_window(
@@ -215,6 +233,7 @@ impl WindowPool {
             alert: None,
             prefs: None,
             prefs_mode: String::new(),
+            prefs_section: String::new(),
             picker: None,
             palette: None,
             palette_focused: false,
@@ -223,6 +242,7 @@ impl WindowPool {
             chat_open: false,
             chat_height: CHAT_DEFAULT_H,
             expand_dir: Dir::Down,
+            expand_centered: false,
             bar_rect: DEFAULT_WORK,
         }
     }
@@ -241,6 +261,7 @@ impl WindowPool {
             log::warn!("windows::show_alert: alert window not created");
             return;
         };
+        ALERT_GEN.fetch_add(1, Ordering::Relaxed);
         self.reclamp();
         let anchor = self.target_rect();
         let target = clamp_to_work_area(
@@ -260,24 +281,52 @@ impl WindowPool {
             },
         );
         let _ = win.show();
-        let _ = win.set_always_on_top(true);
         movement::animate(&win, target, ANIM_DUR);
     }
 
+    /// Symmetric exit: the toast slides back up the same `SHOW_OFFSET_Y`
+    /// it dropped in on, then hides. The hide is deferred past the
+    /// animation and generation-guarded — a `show_alert` racing the exit
+    /// cancels the slide (movement's per-label slots) and must not lose
+    /// its window to the stale hide. Only y ever moves on this window,
+    /// so a mid-flight rect read can't tear.
     pub fn hide_alert(&self) {
-        if let Some(win) = &self.alert {
+        let Some(win) = &self.alert else {
+            return;
+        };
+        let gen = ALERT_GEN.fetch_add(1, Ordering::Relaxed) + 1;
+        let Some(rect) = window_rect(win) else {
             let _ = win.hide();
-        }
+            return;
+        };
+        movement::animate(
+            win,
+            Rect {
+                y: rect.y - SHOW_OFFSET_Y,
+                ..rect
+            },
+            ANIM_DUR,
+        );
+        let win = win.clone();
+        tauri::async_runtime::spawn(async move {
+            // +50 ms covers the final tick's main-thread dispatch.
+            tokio::time::sleep(ANIM_DUR + Duration::from_millis(50)).await;
+            if ALERT_GEN.load(Ordering::Relaxed) == gen {
+                let _ = win.hide();
+            }
+        });
     }
 
     /// Show the prefs window in `mode` (`"settings"` or `"onboarding"`).
     /// Built lazily — once it exists the same webview is re-shown and the
     /// mode is pushed via `prefs:mode` (the frontend also re-reads it with
     /// `prefs_mode` on mount, so a show that raced the load still lands).
-    /// The window title follows the mode: `Marvis — Settings` /
-    /// `Marvis — Set up`. Onboarding mode hides the bar — the wizard
-    /// must not share the screen with the floating UI.
-    pub fn show_prefs(&mut self, app: &AppHandle, mode: &str) {
+    /// `section` deep-links a settings surface (`"providers.agents"` …);
+    /// `None` and onboarding shows leave it empty. The window title
+    /// follows the mode: `Marvis — Settings` / `Marvis — Set up`.
+    /// Onboarding mode hides the bar — the wizard must not share the
+    /// screen with the floating UI.
+    pub fn show_prefs(&mut self, app: &AppHandle, mode: &str, section: Option<&str>) {
         let win = match &self.prefs {
             Some(w) => w.clone(),
             None => match build_prefs_window(app) {
@@ -309,10 +358,11 @@ impl WindowPool {
             },
         };
         self.prefs_mode = mode.to_string();
+        self.prefs_section = section.unwrap_or_default().to_string();
         let _ = app.emit_to(
             PREFS_LABEL,
             "prefs:mode",
-            serde_json::json!({ "mode": mode }),
+            serde_json::json!({ "mode": mode, "section": self.prefs_section }),
         );
         let _ = win.set_title(match mode {
             "onboarding" => "Marvis — Set up",
@@ -328,15 +378,18 @@ impl WindowPool {
 
     pub fn hide_prefs(&self) {
         if let Some(win) = &self.prefs {
-            // Drop the focused-only float before hiding — a hidden
-            // window must never hold the always-on-top level.
-            let _ = win.set_always_on_top(false);
             let _ = win.hide();
         }
     }
 
     pub fn prefs_mode(&self) -> &str {
         &self.prefs_mode
+    }
+
+    /// The settings deep-link section last shown with (`""` when the
+    /// show carried none) — the `section` half of `prefs_mode`'s resync.
+    pub fn prefs_section(&self) -> &str {
+        &self.prefs_section
     }
 
     /// Show (lazily building) the share picker centered on the display
@@ -606,6 +659,7 @@ impl WindowPool {
             expanded_rect(
                 self.bar_rect,
                 self.expand_dir,
+                self.expand_centered,
                 self.chat_height,
                 self.bar_work_area(),
             )
@@ -644,6 +698,7 @@ impl WindowPool {
         if open {
             let work = self.bar_work_area();
             self.expand_dir = expand_dir_for(self.bar_rect, work);
+            self.expand_centered = layout::expand_centered_ok(self.bar_rect, work);
             // Every open starts at the card band's floor — 30% of the
             // work area — regardless of the last session's height; the
             // webview's first `window_adjust_height` report then grows
@@ -675,8 +730,7 @@ impl WindowPool {
     }
 
     /// `window_toggle_all`/tray Toggle: open ⇄ close the card. (The
-    /// `toggle_input` hotkey is NOT here — it only morphs the bar's
-    /// input pill, webview-side.)
+    /// input-pill morph is webview-side and does not route here.)
     pub fn toggle_chat(&mut self, app: &AppHandle) {
         self.set_chat_open(app, !self.chat_open);
     }
@@ -787,10 +841,20 @@ impl WindowPool {
         let target = expanded_rect(
             self.bar_rect,
             self.expand_dir,
+            self.expand_centered,
             px - BAR_H,
             self.bar_work_area(),
         );
+        // Skip the re-animation when the destination height is unchanged:
+        // `animate` restarts the 180 ms ease-out from wherever the window
+        // is mid-flight, so a no-op report (the first measurement echoing
+        // the expand floor, a same-height re-report) would read as a
+        // velocity lurch — decelerating motion suddenly re-accelerating.
+        let unchanged = (target.h - BAR_H - self.chat_height).abs() < 1.0;
         self.chat_height = target.h - BAR_H;
+        if unchanged {
+            return;
+        }
         if let Some(bar) = &self.bar {
             movement::animate(bar, target, ANIM_DUR);
         }
@@ -920,7 +984,10 @@ impl WindowPool {
         }
         let (w, min_h, max_h) = if self.chat_open {
             let work = self.bar_work_area();
-            let free = if self.expand_dir == Dir::Up {
+            let free = if self.expand_centered {
+                let cy = self.bar_rect.center_y();
+                2.0 * (cy - work.y).min(work.bottom() - cy)
+            } else if self.expand_dir == Dir::Up {
                 self.bar_rect.bottom() - work.y
             } else {
                 work.bottom() - self.bar_rect.y
@@ -964,10 +1031,13 @@ impl WindowPool {
                 return;
             }
             let target = self.target_rect();
-            // Re-pin the anchored edge: grow-down keeps the pill's top,
-            // grow-up keeps its bottom — otherwise a corner drag leaves
-            // the card detached until the next `window_adjust_height`.
-            let y = if self.expand_dir == Dir::Up {
+            // Re-pin the expansion's fixed point: centered keeps the
+            // pill's center-y, grow-down keeps the pill's top, grow-up
+            // keeps its bottom — otherwise a corner drag leaves the
+            // card detached until the next `window_adjust_height`.
+            let y = if self.expand_centered {
+                target.center_y() - live.h / 2.0
+            } else if self.expand_dir == Dir::Up {
                 target.bottom() - live.h
             } else {
                 target.y
@@ -1006,7 +1076,7 @@ impl WindowPool {
         }
         let Some(r) = window_rect(bar) else { return };
         self.bar_rect = if self.chat_open {
-            derive_pill_rect(r, self.bar_rect.w, BAR_H, self.expand_dir)
+            derive_pill_rect(r, self.bar_rect.w, BAR_H, self.expand_dir, self.expand_centered)
         } else {
             r
         };

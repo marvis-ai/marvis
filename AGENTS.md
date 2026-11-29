@@ -203,6 +203,12 @@ below is the existing contract — extend it, don't fork it.
 - Sidecars ship via `bundle.externalBin` — they're staged beside the executable
   (`Contents/MacOS`), not under `Resources`; resolve them through
   `std::env::current_exe()` like `bundled_whisper`
+- `binaries/whisper-cli-<triple>` is gitignored and validated at compile time —
+  any release-mode build (`cargo install`, `tauri build`) fails with "resource
+  path doesn't exist" until it's staged. Fast path: `gh run download
+  <release-run-id> --name whisper-cli-<triple>` from a successful Release run,
+  then `build-marvis.sh --stage <artifact>`; slow path: `build-marvis.sh` with
+  no args builds whisper.cpp from source (needs cmake)
 - Rust verification: `cargo test` in `src-tauri` — the `lib.rs` test module
   asserts the command contract from source; update it when the surface changes
 

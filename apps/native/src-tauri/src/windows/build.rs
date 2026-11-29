@@ -1,7 +1,7 @@
 use super::*;
 
 /// Shared builder flags for every Marvis overlay window (spec): frameless,
-/// transparent, always-on-top, non-resizable, skip-taskbar, no shadow —
+/// transparent, non-resizable, skip-taskbar, no shadow — normal z-order,
 /// then `set_visible_on_all_workspaces` and the liquid-glass material.
 /// `corner_radius` matches the surface's CSS radius —
 /// the glass view fills the window, so its shape IS the surface shape.
@@ -74,7 +74,6 @@ pub(super) fn build_window(
         .max_inner_size(w, h)
         .decorations(false)
         .transparent(true)
-        .always_on_top(true)
         .resizable(false)
         .skip_taskbar(true)
         .shadow(false)
@@ -153,10 +152,8 @@ pub(super) fn set_glass_radius(app: &AppHandle, win: &WebviewWindow, corner_radi
 /// land inside the sidebar (the Settings.app look) and
 /// `GlassMaterialVariant::AbuttedSidebar` paints the whole window in
 /// the edge-abutting sidebar material — the same variant Settings.app
-/// uses. It joins the bar's floating
-/// level ONLY while focused (so it can overlap the bar the user keeps
-/// on top) and drops back on blur — focus events keep `always_on_top`
-/// mirroring the window's active state. It follows `build_window`'s
+/// uses. It uses normal z-order like every Marvis window. It follows
+/// `build_window`'s
 /// protection rule (Windows: display affinity only while a Marvis
 /// capture is live) and joinable on all workspaces so it can be
 /// summoned over any space.
@@ -190,22 +187,14 @@ pub(super) fn build_prefs_window(app: &AppHandle) -> anyhow::Result<WebviewWindo
     {
         let handle = win.clone();
         let app = app.clone();
-        // `match event.clone()` binds arm fields by value, so `focused`
-        // is `bool` regardless of the handler's `&WindowEvent` signature.
         win.on_window_event(move |event| match event.clone() {
             tauri::WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
-                let _ = handle.set_always_on_top(false);
                 let _ = handle.hide();
                 // Closing a wizard re-exposes the bar if onboarding is
                 // already done (a re-run); on a true first run the flag
                 // is still false and the bar correctly stays hidden.
                 app.state::<crate::AppState>().sync_bar_visibility();
-            }
-            // Float only while active: focused prefs may overlap the
-            // always-on-top bar; on blur it drops to the normal level.
-            tauri::WindowEvent::Focused(focused) => {
-                let _ = handle.set_always_on_top(focused);
             }
             _ => {}
         });

@@ -1,11 +1,10 @@
 use super::*;
 
 /// The run's multimodal fallback — the `[vision]` provider describes
-/// the user's attachments when a chat candidate can't take image
-/// input, the same idea as `resolve_screen` turning a frame into
-/// `<screen_context>`. `described` memoizes the `<attached_images>`
-/// block: one vision read per run, shared by every candidate's
-/// text-only retry.
+/// the turn's images (attachments plus any ambient frame) when a
+/// candidate can't take image input. `described` memoizes the
+/// `<attached_images>` block: one vision read per run, shared by every
+/// candidate's text-only retry.
 pub(super) struct ImageFallback<'a> {
     pub(super) vision: Option<&'a ProviderCandidate>,
     pub(super) described: Option<String>,
@@ -89,8 +88,8 @@ pub(super) fn history_has_images(history: &[ChatMessage]) -> bool {
 
 /// One candidate's full attempt: stream, and on a
 /// `MultimodalUnsupported` rejection retry ONCE text-only — the user's
-/// attachments vision-described into `<attached_images>` when the
-/// reader is configured, a screen frame dropped, history images
+/// attachments AND the ambient frame vision-described together into
+/// `<attached_images>` when the reader is configured, history images
 /// marked. Emits `ask:chunk`/`ask:state{streaming}` but never
 /// `done`/`error`/`idle` — the chain owns the run's protocol; this
 /// owns one provider's messages.
@@ -103,7 +102,6 @@ pub(super) async fn stream_candidate(
     text: &str,
     user_images: &[Vec<u8>],
     frame: Option<&Frame>,
-    screen: Option<&str>,
     image_fallback: &mut ImageFallback<'_>,
     usage: &mut TokenUsage,
     cancel: &CancellationToken,
@@ -119,7 +117,6 @@ pub(super) async fn stream_candidate(
         text,
         user_images,
         frame,
-        screen,
         None,
         language,
         instruction,
@@ -133,15 +130,22 @@ pub(super) async fn stream_candidate(
             StreamOutcome::Cancelled => return CandidateOutcome::Cancelled,
             StreamOutcome::Failed(e) => {
                 // A vision-incapable model may retry ONCE text-only —
-                // but the user's own attachments are never silently
-                // dropped: the vision reader describes them into an
-                // `<attached_images>` block first (one read per run —
-                // later candidates reuse it). No reader or a failed
-                // read hands off to the next candidate unchanged.
+                // but the turn's images are never silently dropped: the
+                // vision reader describes them into an `<attached_images>`
+                // block first (one read per run — later candidates reuse
+                // it). No reader or a failed read hands off to the next
+                // candidate unchanged.
                 if !retried && e.is_multimodal() {
-                    if !user_images.is_empty() {
+                    // Current-turn image bytes: attachments first, the ambient
+                    // frame last — the same order `build_messages` packs them, so
+                    // the description's "image N" reads match what the model saw.
+                    let mut describe_set: Vec<Vec<u8>> = user_images.to_vec();
+                    if let Some(f) = frame {
+                        describe_set.push(f.jpeg.clone());
+                    }
+                    if !describe_set.is_empty() {
                         match image_fallback
-                            .describe(user_images, text, usage, cancel)
+                            .describe(&describe_set, text, usage, cancel)
                             .await
                         {
                             Ok(true) => {
@@ -152,7 +156,6 @@ pub(super) async fn stream_candidate(
                                     text,
                                     &[],
                                     None,
-                                    screen,
                                     image_fallback.described.as_deref(),
                                     language,
                                     instruction,
@@ -164,11 +167,9 @@ pub(super) async fn stream_candidate(
                             Ok(false) => return CandidateOutcome::Cancelled,
                             Err(_) => {}
                         }
-                    } else if frame.is_some() || history_has_images(history) {
-                        // No new attachments: the droppable material is
-                        // the frame, plus any persisted history images a
-                        // text-only model would reject — those degrade
-                        // to `[image attachment]` markers.
+                    } else if history_has_images(history) {
+                        // Nothing current to describe — persisted history images a
+                        // text-only model would reject degrade to markers.
                         retried = true;
                         msgs = build_messages(
                             &text_only_history(history),
@@ -176,7 +177,6 @@ pub(super) async fn stream_candidate(
                             text,
                             &[],
                             None,
-                            screen,
                             None,
                             language,
                             instruction,
@@ -241,13 +241,12 @@ pub(super) async fn stream_once(
 
 /// `[system] + history + [user]` — history rows may carry their own
 /// persisted images; the new user turn pairs `text` with the composer
-/// `images` first and the frame's JPEG after when one was captured,
-/// else with the screen reader's `<screen_context>` description when
-/// a vision provider read it; text-only otherwise (and on the
-/// frame-dropping retry — the description, when present, survives it).
-/// On the attachment-describe retry the caller passes `attached` — the
-/// vision reader's `<attached_images>` text — and no image parts, so a
-/// text-only model sees the images' content without their bytes.
+/// `images` first and the frame's JPEG after when one was captured, so
+/// the first attempt sends screen material as image bytes. On the
+/// vision-described retry the caller passes `attached` — the
+/// `<attached_images>` text for the turn's attachments and frame
+/// together — and no image parts, so a text-only model sees the images'
+/// content without their bytes.
 /// The system message is
 /// `live_system_prompt_with_profile(language, instruction, profile, compaction)` —
 /// the armed `instruct` preset's text after the language directive, followed
@@ -259,7 +258,6 @@ pub(super) fn build_messages(
     text: &str,
     images: &[Vec<u8>],
     frame: Option<&Frame>,
-    screen: Option<&str>,
     attached: Option<&str>,
     language: &str,
     instruction: Option<&str>,
@@ -272,7 +270,7 @@ pub(super) fn build_messages(
         live_system_prompt_with_profile(language, instruction, profile, compaction),
     ));
     msgs.extend(history.iter().cloned());
-    let request = live_user_prompt(text, listen_history, screen, attached);
+    let request = live_user_prompt(text, listen_history, attached);
     let mut user = ChatMessage::user_with_images(request, images.to_vec());
     if let Some(frame) = frame {
         user.content.push(ContentPart::ImageJpeg(frame.jpeg.clone()));

@@ -1,43 +1,41 @@
 import { ChevronDownIcon } from '@marvis/ui';
 import { FAQS } from '@/lib/faq';
-import { leadTop, sectionStack, surfaceBg } from './styles';
 
+/* § 07 FAQ — the addendum: numbered questions, hairline rows.
+ * Ported from design-demos/dir-4.html. */
 export const Faq = () => (
   <section
-    className='section'
+    className='entry frame'
     id='faq'
     data-od-id='faq'
-    style={surfaceBg}
     aria-labelledby='faq-heading'>
-    <div
-      className='container stack'
-      style={sectionStack}>
-      <div style={{ maxWidth: '44ch' }}>
-        <p className='eyebrow'>Common Questions</p>
-        <h2 id='faq-heading'>Frequently asked questions</h2>
-        <p
-          className='lead'
-          style={leadTop}>
-          Everything you need to know about privacy, architecture, offline local
-          models, and how Marvis works on your machine.
-        </p>
+    <div className='e-rail'>
+      <div className='e-rail-inner'>
+        <div className='e-no'>§ 07</div>
+        <div className='e-name'>
+          FAQ
+          <br />
+          addendum
+        </div>
       </div>
-
-      <div
-        className='faq-list'
-        style={{ maxWidth: '820px' }}>
+    </div>
+    <div className='e-body'>
+      <h2 id='faq-heading'>Questions, answered.</h2>
+      <div className='faq-list'>
         {FAQS.map((faq, index) => (
           <details
             key={faq.question}
-            className='faq-item'
             open={index === 0}>
-            <summary className='faq-summary'>
-              <span>{faq.question}</span>
+            <summary>
+              <span>
+                <span className='qn'>
+                  Q.{String(index + 1).padStart(2, '0')}
+                </span>
+                {faq.question}
+              </span>
               <ChevronDownIcon className='faq-icon' />
             </summary>
-            <div className='faq-answer'>
-              <p>{faq.answer}</p>
-            </div>
+            <p className='faq-a'>{faq.answer}</p>
           </details>
         ))}
       </div>

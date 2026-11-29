@@ -1,64 +1,110 @@
-import { GithubMark, Mark } from './icons';
-import { GITHUB_REPO } from '@/lib/constants';
+import { GithubLink } from './github-link';
+import { Mark } from './icons';
+import { APP_VERSION } from '@/lib/constants';
 
-/* Live stargazer count for the nav GitHub button — ISR-cached for an
- * hour; the count silently drops if the API is down or rate-limited. */
-const starCount = async (): Promise<string | null> => {
-  try {
-    const res = await fetch(
-      `https://api.github.com/repos${new URL(GITHUB_REPO).pathname}`,
-      { next: { revalidate: 3600 } },
-    );
-    if (!res.ok) return null;
-    const { stargazers_count: n } = (await res.json()) as {
-      stargazers_count?: number;
-    };
-    if (typeof n !== 'number') return null;
-    return n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k` : `${n}`;
-  } catch {
-    return null;
-  }
+/* The catalog number tracks the version: positional encoding
+ * major×100 + minor×10 + patch, zero-padded to three digits —
+ * 0.1.5 → MV-015, 0.2.0 → MV-020, 1.0.0 → MV-100. */
+const catalogNumber = (version: string) => {
+  const [major = 0, minor = 0, patch = 0] = version
+    .split('.')
+    .map((part) => parseInt(part, 10) || 0);
+  return `MV-${String(major * 100 + minor * 10 + patch).padStart(3, '0')}`;
 };
 
-export const TopNav = async () => {
-  const stars = await starCount();
+/* Datasheet catalog header — the document's cover: masthead with the
+ * catalog number, two spec rows of product facts, then the sticky
+ * index strip. Ported from design-demos/dir-4.html. */
+export const TopNav = () => {
   return (
-    <header
-      className='topnav'
-      data-od-id='topnav'>
-      <div className='container topnav-inner'>
-        <a
-          className='brand'
-          href='#top'
-          data-od-id='brand'
-          aria-label='Marvis home'>
-          <Mark />
-          <span className='wordmark'>Marvis</span>
-        </a>
-        <nav>
-          <a href='#features'>Features</a>
-          <a href='#privacy'>Privacy</a>
-          <a href='#interface'>Interface</a>
-          <a href='#hotkeys'>Hotkeys</a>
-          <a href='#providers'>Providers</a>
-          <a href='#faq'>FAQ</a>
-        </nav>
-        <a
-          className='btn btn-secondary'
-          href={GITHUB_REPO}
-          target='_blank'
-          rel='noopener noreferrer'
-          data-od-id='nav-cta'
-          aria-label={
-            stars ? `Marvis on GitHub — ${stars} stars` : 'Marvis on GitHub'
-          }>
-          <GithubMark
-            width={16}
-            height={16}
-          />
-          {stars ?? 'GitHub'}
-        </a>
-      </div>
-    </header>
+    <>
+      <header
+        className='sheet'
+        data-od-id='topnav'>
+        <div className='frame'>
+          <div className='masthead'>
+            <a
+              className='brandline'
+              href='#top'
+              data-od-id='brand'
+              aria-label='Marvis home'>
+              <Mark
+                width={34}
+                height={34}
+              />
+              <span className='wordmark'>Marvis</span>
+            </a>
+            <div className='catno'>
+              CAT. NO. {catalogNumber(APP_VERSION)}
+              <br />
+              PERSONAL AI AGENT — DATASHEET
+            </div>
+          </div>
+          <div className='sheet-row'>
+            <div className='cell'>
+              <span className='k'>Product</span>
+              <span className='v'>Marvis AI — personal agent</span>
+            </div>
+            <div className='cell'>
+              <span className='k'>Version / channel</span>
+              <span className='v'>v{APP_VERSION} · GitHub Releases</span>
+            </div>
+            <div className='cell'>
+              <span className='k'>Platforms</span>
+              <span className='v'>macOS · Windows · Linux</span>
+            </div>
+            <div className='cell'>
+              <span className='k'>License / price</span>
+              <span className='v slate'>Apache-2.0 · free</span>
+            </div>
+          </div>
+          <div className='sheet-row'>
+            <div className='cell'>
+              <span className='k'>Accounts required</span>
+              <span className='v'>none</span>
+            </div>
+            <div className='cell'>
+              <span className='k'>Cloud sync</span>
+              <span className='v'>none — no servers</span>
+            </div>
+            <div className='cell'>
+              <span className='k'>Screen context</span>
+              <span className='v'>60 s RAM ring · ≤64 MB</span>
+            </div>
+            <div className='cell'>
+              <span className='k'>Speech</span>
+              <span className='v'>on-device · whisper.cpp / sherpa</span>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <nav className='index'>
+        <div className='frame'>
+          <a href='#features'>
+            <span className='n'>01</span>Features
+          </a>
+          <a href='#interface'>
+            <span className='n'>02</span>Interface
+          </a>
+          <a href='#privacy'>
+            <span className='n'>03</span>Privacy
+          </a>
+          <a href='#hotkeys'>
+            <span className='n'>04</span>Hotkeys
+          </a>
+          <a href='#providers'>
+            <span className='n'>05</span>Providers
+          </a>
+          <a href='#comparison'>
+            <span className='n'>06</span>Comparison
+          </a>
+          <a href='#faq'>
+            <span className='n'>07</span>FAQ
+          </a>
+          <GithubLink />
+        </div>
+      </nav>
+    </>
   );
 };

@@ -172,10 +172,9 @@ snapped edges keep a 12px margin; panels drop 8px from the bar.
   variant Settings.app uses — with a transparent titlebar; the hidden
   title + traffic lights overlay the sidebar column. The glass shows
   only in the
-  sidebar; the content column is opaque `--bg`. The window floats
-  above other apps only while focused; on blur it returns to normal
-  level, while the bar stays always-on-top. **Sidebar** (settings
-  mode: General / Bar / Recording / Providers / Hotkeys / Privacy &
+  sidebar; the content column is opaque `--bg`. Every Marvis window uses
+  normal z-order — nothing stays pinned above unrelated apps. **Sidebar**
+  (settings mode: General / Bar / Recording / Providers / Hotkeys / Privacy &
   data / About, mono credit footer `@2026 Marvis AI made with 💗`),
   main column of `pref-row`s. "Re-run setup" lives in About → Setup.
 - **Onboarding = step-by-step wizard, no sidebar.** A 4-segment progress
@@ -208,15 +207,19 @@ snapped edges keep a 12px margin; panels drop 8px from the bar.
   (`#rrggbb`, `#3a7294` default); theme.ts applies it to `--accent` and
   every token downstream (`--primary`, soft/text variants, focus ring)
   derives live. The "one hue" rule holds — the user just picks which hue.
-- **Hotkeys** — one global, rebindable chord (`toggle_input`
-  `Cmd+Alt+Space`) lives in `[hotkeys]`; it emits `bar:toggle-input` to
-  the webview, which morphs capsule ⇄ input pill only — the card never
-  opens from it. Clicking the binding captures
-  the next chord (modifier required, Esc cancels) and writes it through
-  `config_set`, which delta-swaps the registered set. The rest are fixed
-  keys inside the bar: `Cmd+,` opens settings while the bar is active,
-  `Enter` sends / `Shift+Enter` adds a line / `Cmd+Enter` sends with the
-  current screenshot at the input. No fixed
+- **Hotkeys** — the configurable chords live in `[hotkeys]`, grouped in
+  Settings by scope. The global group is `bring_to_front`
+  (`CmdOrCtrl+Alt+Space`, raises and focuses the bar without changing its
+  shape) and `start_listen` (`CmdOrCtrl+Alt+T`). The in-app group is
+  `toggle_capture`, `show_history`, and `toggle_lock`: the focused bar
+  webview matches those chords itself, so they never fire from another
+  app or from Settings. Clicking a binding captures the next chord
+  (modifier required, Esc cancels) and writes it through `config_set`;
+  global writes delta-swap the registered set. Capture/history/lock menu
+  items stay clickable but intentionally show no accelerator label. The
+  rest are fixed keys inside the bar: `Cmd+,` opens settings while the
+  bar is active, `Enter` sends / `Shift+Enter` adds a line / `Cmd+Enter`
+  sends with the current screenshot at the input. No fixed
   move/scroll/click-through/display shortcuts — the bar moves by drag
   or the Bar-tab picker.
 - Appearance control (Auto / Light / Dark segmented) lives in General;

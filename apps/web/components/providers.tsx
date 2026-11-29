@@ -1,94 +1,108 @@
-import { leadTop, splitGrid } from './styles';
-
+/* § 05 Providers — compatibility as spec rows with availability dots.
+ * Ported from design-demos/dir-4.html. */
 export const Providers = () => (
   <section
-    className='section'
+    className='entry frame'
     id='providers'
     data-od-id='providers'>
-    <div
-      className='container grid-2'
-      style={splitGrid}>
-      <div className='stack'>
-        <div style={{ maxWidth: '34ch' }}>
-          <p className='eyebrow'>Your model, your call</p>
-          <h2>Bring your own everything.</h2>
-          <p
-            className='lead'
-            style={{ ...leadTop, fontSize: '17px' }}>
-            API keys talk straight to the providers you pick — no Marvis proxy
-            in the middle. Order them into a failover chain: a failed call hands
-            off to the next configured provider.
-          </p>
+    <div className='e-rail'>
+      <div className='e-rail-inner'>
+        <div className='e-no'>§ 05</div>
+        <div className='e-name'>
+          Providers
+          <br />
+          compatibility
+        </div>
+      </div>
+    </div>
+    <div className='e-body'>
+      <h2>Bring your own everything.</h2>
+      <p className='e-lead'>
+        Keys talk straight to the providers you pick — no proxy in the middle.
+        Order them into a failover chain; a failed call hands off to the next.
+      </p>
+      <p
+        className='e-name'
+        style={{ marginTop: '24px' }}>
+        LLM — BYOK
+      </p>
+      <div className='tagrow'>
+        <span className='tagm'>OpenAI</span>
+        <span className='tagm'>Anthropic</span>
+        <span className='tagm'>Gemini</span>
+        <span className='tagm'>OpenRouter</span>
+        <span className='tagm'>Ollama · local</span>
+        <span className='tagm'>OpenAI-compatible</span>
+      </div>
+      <p
+        className='e-name'
+        style={{ marginTop: '22px' }}>
+        Transcription
+      </p>
+      <div className='tagrow'>
+        <span className='tagm'>Deepgram · streaming</span>
+        <span className='tagm'>whisper.cpp · local</span>
+        <span className='tagm'>sherpa · local</span>
+      </div>
+      <p
+        className='e-lead-sm'
+        style={{ marginTop: '18px' }}>
+        Keys live in <span className='num'>keys.json</span>, shown masked —{' '}
+        <span className='num'>…last4</span>. An optional vision provider reads
+        each frame first, so any text model can still answer about your screen.
+      </p>
+      <div
+        className='spec-rows'
+        style={{ marginTop: '26px' }}
+        data-od-id='platform-list'>
+        <div
+          className='sr'
+          data-od-id='platform-macos'>
+          <span className='sk'>macOS</span>
+          <span className='sv'>
+            Apple Silicon &amp; Intel · ScreenCaptureKit
+            <span
+              className='note'
+              style={{ display: 'inline', marginLeft: '10px' }}>
+              <span className='avail'>
+                <i />
+                available now
+              </span>
+            </span>
+          </span>
         </div>
         <div
-          className='row'
-          style={{ flexWrap: 'wrap', gap: '10px' }}>
-          <span className='tag'>OpenAI</span>
-          <span className='tag'>Anthropic</span>
-          <span className='tag'>Gemini</span>
-          <span className='tag'>OpenRouter</span>
-          <span className='tag'>Ollama · local</span>
-          <span className='tag'>OpenAI-compatible</span>
-        </div>
-        <div>
-          <p
-            className='meta'
-            style={{
-              letterSpacing: '0.04em',
-              textTransform: 'uppercase',
-              marginBottom: '10px',
-            }}>
-            Transcription
-          </p>
-          <div
-            className='row'
-            style={{ flexWrap: 'wrap', gap: '10px' }}>
-            <span className='tag'>Deepgram · streaming</span>
-            <span className='tag'>whisper.cpp · local</span>
-            <span className='tag'>sherpa · local</span>
-          </div>
-        </div>
-        <p
-          className='meta'
-          style={{ margin: 0 }}>
-          Keys live in <span className='num'>keys.json</span>, shown masked —{' '}
-          <span className='num'>…last4</span>. An optional vision provider reads
-          each frame first, so any text model can still answer about your
-          screen.
-        </p>
-      </div>
-      <div data-od-id='platform-list'>
-        <article
-          className='log-row'
-          data-od-id='platform-macos'>
-          <h3>macOS</h3>
-          <span className='meta meta-desc'>
-            Apple Silicon & Intel · ScreenCaptureKit
-          </span>
-          <span className='pull'>
-            <span className='pill pill-green'>Available now</span>
-          </span>
-        </article>
-        <article
-          className='log-row'
+          className='sr'
           data-od-id='platform-windows'>
-          <h3>Windows</h3>
-          <span className='meta meta-desc'>
+          <span className='sk'>Windows</span>
+          <span className='sv'>
             x86_64 · WGC capture · WASAPI audio
+            <span
+              className='note'
+              style={{ display: 'inline', marginLeft: '10px' }}>
+              <span className='avail'>
+                <i />
+                available now
+              </span>
+            </span>
           </span>
-          <span className='pull'>
-            <span className='pill pill-green'>Available now</span>
-          </span>
-        </article>
-        <article
-          className='log-row'
+        </div>
+        <div
+          className='sr'
           data-od-id='platform-linux'>
-          <h3>Linux</h3>
-          <span className='meta meta-desc'>x86_64 · XDG portal + PipeWire</span>
-          <span className='pull'>
-            <span className='pill pill-green'>Available now</span>
+          <span className='sk'>Linux</span>
+          <span className='sv'>
+            x86_64 · XDG portal + PipeWire
+            <span
+              className='note'
+              style={{ display: 'inline', marginLeft: '10px' }}>
+              <span className='avail'>
+                <i />
+                available now
+              </span>
+            </span>
           </span>
-        </article>
+        </div>
       </div>
     </div>
   </section>

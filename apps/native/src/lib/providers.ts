@@ -4,6 +4,8 @@
  * Shared by the prefs Providers tab and the onboarding BYOK step so the
  * two surfaces can never drift.
  */
+import type { CompatApiMode } from './commands';
+
 export interface ProviderDef {
   /** `ProviderKind::as_str` — the id every command expects. */
   id: string;
@@ -19,6 +21,26 @@ export interface ProviderDef {
    * providers (Ollama/compatible), which are unusable until a model is
    * picked. */
   defaultModel?: string;
+  /** Local coding-agent CLI — no key field; detection via agents_status. */
+  cli?: boolean;
+  /** Curated datalist hints when the live model list is empty (cli
+   * agents with documented aliases). */
+  suggestedModels?: string[];
+  /** Fixed effort levels (mirrors `AgentSpec.effort` Options) —
+   * renders the EFFORT row as a select. */
+  effortOptions?: string[];
+  /** Free-text effort token (opencode's `model#variant`) — the EFFORT
+   * row renders as an input and merges into `--model`. */
+  effortFree?: boolean;
+  /** Agents-tab pill badges after the row name — vendor + capability
+   * surface. Static catalog truth mirroring the backend spec table
+   * (same hand-maintained contract as `effortOptions`). */
+  badges?: string[];
+  /** The model list is fetched live from the CLI itself — mirrors
+   * `fetch_model_list`'s devin/opencode/codex/pi/gemini-cli arms.
+   * Backs the Model row's "synced from CLI" label hint in the
+   * expanded card. */
+  liveModels?: boolean;
 }
 
 export const PROVIDERS: ProviderDef[] = [
@@ -54,15 +76,91 @@ export const PROVIDERS: ProviderDef[] = [
     keyOptional: true,
     compat: true,
   },
+  {
+    id: 'claude-code',
+    label: 'Claude Code',
+    keyPlaceholder: '',
+    keyOptional: true,
+    cli: true,
+    suggestedModels: ['sonnet', 'opus', 'haiku'],
+    effortOptions: ['low', 'medium', 'high', 'xhigh', 'max'],
+    badges: ['Anthropic', 'effort'],
+  },
+  {
+    id: 'codex',
+    label: 'Codex CLI',
+    keyPlaceholder: '',
+    keyOptional: true,
+    cli: true,
+    // Verified against `codex debug models` (2026-11): `minimal` was never real; `max`/`ultra` were missing.
+    effortOptions: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+    badges: ['OpenAI', 'effort', 'live models'],
+    liveModels: true,
+  },
+  {
+    id: 'opencode',
+    label: 'OpenCode',
+    keyPlaceholder: '',
+    keyOptional: true,
+    cli: true,
+    effortFree: true,
+    badges: ['open-source', 'effort', 'live models'],
+    liveModels: true,
+  },
+  {
+    id: 'gemini-cli',
+    label: 'Gemini CLI',
+    keyPlaceholder: '',
+    keyOptional: true,
+    cli: true,
+    badges: ['Google', 'live models'],
+    liveModels: true,
+  },
+  {
+    id: 'devin',
+    label: 'Devin',
+    keyPlaceholder: '',
+    keyOptional: true,
+    cli: true,
+    // Short names always resolve to the family's latest (docs.devin.ai/cli/models)
+    suggestedModels: ['swe', 'opus', 'sonnet', 'codex', 'gemini'],
+    badges: ['Cognition', 'live models'],
+    liveModels: true,
+  },
+  {
+    id: 'pi',
+    label: 'Pi',
+    keyPlaceholder: '',
+    keyOptional: true,
+    cli: true,
+    effortOptions: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+    // `@earendil-works/pi-coding-agent` — Earendil Works' open-source
+    // coding agent, not Inflection's Pi assistant.
+    badges: ['open-source', 'effort', 'live models'],
+    liveModels: true,
+  },
 ];
+
+/** Canonical binary names for the cli defs — mirrors `spec.bin` in
+ * `llm/agents.rs` (the PATH lookup fallback). The not-installed note
+ * needs it: `agents_status` only returns `resolved_path` for binaries
+ * that resolved. */
+export const CLI_BINS: Record<string, string> = {
+  'claude-code': 'claude',
+  codex: 'codex',
+  opencode: 'opencode',
+  'gemini-cli': 'gemini',
+  devin: 'devin',
+  pi: 'pi',
+};
 
 export const providerFor = (id: string): ProviderDef | undefined =>
   PROVIDERS.find((p) => p.id === id);
 
-/** The screen-reader pick list (Settings → Providers → Screen reading)
+/** The fallback image-describer pick list (Settings → Providers → Vision)
  * — mirrors `ProviderKind::is_vision` on the Rust side. Anthropic and
- * Ollama read images but aren't offered; the chain still passes frames
- * to them directly when the reader is off. */
+ * Ollama read images but aren't offered; answering providers and agents
+ * receive images directly first. */
 export const VISION_PROVIDERS: ProviderDef[] = PROVIDERS.filter((p) =>
   ['openai', 'gemini', 'openrouter', 'compatible'].includes(p.id),
 );
@@ -75,6 +173,14 @@ export const VISION_DEFAULT_MODEL: Record<string, string> = {
   gemini: 'gemini-2.5-flash',
   openrouter: 'google/gemini-2.0-flash-001',
 };
+
+export const compatApiMode = (raw: string | undefined): CompatApiMode =>
+  raw === 'responses' || raw === 'chat' ? raw : 'auto';
+
+export const compatGenerationPath = (
+  mode: CompatApiMode,
+): 'responses' | 'chat/completions' =>
+  mode === 'chat' ? 'chat/completions' : 'responses';
 
 /**
  * The catalog in the user's failover order (`config.providers.order`).

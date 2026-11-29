@@ -4,15 +4,14 @@
 //! resolves the FAILOVER CHAIN (`providers.order` minus disabled/unusable
 //! — see `provider_candidates` in lib.rs), then [`resolve_screen`] picks
 //! the run's screen material by the truth table: recording ON → the
-//! reader's cached description (with `[vision]` — see `vision_candidate`
-//! in lib.rs) or the freshest [`RingBuffer`] frame; recording OFF with
+//! freshest [`RingBuffer`] frame for explicit AND ambient asks;
+//! recording OFF with
 //! screen intent (`with_screen` flag, `looks_like_screen_intent`, or the
-//! screen-only button) → a one-shot screenshot, described inline when a
-//! reader is configured else attached raw; OFF without intent →
+//! screen-only button) → a one-shot screenshot; OFF without intent →
 //! text-only. Each candidate then streams in turn: a failed provider
 //! logs and hands off to the next; only when every candidate fails does
-//! `ask:error` fire. A text description rides a `<screen_context>`
-//! block, so chat providers never need image support.
+//! `ask:error` fire. Screen material rides as image bytes — the
+//! answering model reads the frame directly.
 //! Both sides of the exchange land in the `ask` session's `messages`
 //! rows (the user row persists once, before the first attempt). The
 //! first answered send on a still-untitled session also names it — the
@@ -21,10 +20,9 @@
 //! the first-question fallback until it lands, then `sessions:changed`
 //! refreshes it; a `stop` can't recall it, so an ended session still
 //! gets named). A provider `MultimodalUnsupported` rejection retries
-//! once text-only (per attempt): a screen frame is simply dropped,
-//! while the user's own attachments are first described by the
-//! `[vision]` reader into an `<attached_images>` block — never
-//! silently discarded.
+//! once text-only (per attempt): the turn's attachments and ambient
+//! frame are first described together by the `[vision]` reader into an
+//! `<attached_images>` block — never silently discarded.
 //!
 //! Runs are PER-SESSION and concurrent: [`AskService::send`] resolves
 //! the run's session up-front, registers it in the `runs` table, and
@@ -71,8 +69,8 @@
 //!
 //! Wiring note for Task 14: `send`/`send_screen_only`/`close` take a
 //! [`Deps`] bundle of `AppState` fields so this module never names the
-//! not-yet-existing `AppState` type. `deps.db`/`deps.ring`/`deps.reader`/
-//! `deps.lifecycle` must be [`Arc`]s — the stream and owned provider lease run
+//! not-yet-existing `AppState` type. `deps.db`/`deps.ring`/`deps.lifecycle`
+//! must be [`Arc`]s — the stream and owned provider lease run
 //! on a spawned task that outlives the command call — and `AppState.ask` must
 //! be an `Arc<AskService>` (all
 //! fields are interior-mutable; the spawned task keeps a share). After
@@ -194,8 +192,8 @@ impl AskState {
 }
 
 /// The `AppState` fields the ask pipeline needs, bundled so this module
-/// compiles before `AppState` exists. `db`/`ring`/`reader`/`memory`/
-/// `config` are owned `Arc`s (the spawned stream task outlives the
+/// compiles before `AppState` exists. `db`/`ring`/`memory`/`config`
+/// are owned `Arc`s (the spawned stream task outlives the
 /// call — `config`'s share is how the scheduled extraction re-reads
 /// `[memory].enabled`); the rest are locked only during synchronous
 /// pre-flight, so plain `&Mutex` borrows suffice.
@@ -205,9 +203,6 @@ pub struct Deps<'a> {
     /// supplies the AppState-owned registry.
     pub lifecycle: Arc<SessionLifecycle>,
     pub ring: Arc<Mutex<RingBuffer>>,
-    /// The ambient screen reader — `resolve_screen` serves its cached
-    /// context while recording runs.
-    pub reader: Arc<screen_read::ScreenReader>,
     /// `state.capture` is live — ring frames are fresh.
     pub capture_running: bool,
     /// The consent-gated extraction service — Arc'd because the
@@ -673,7 +668,7 @@ impl AskService {
         // The failover chain: `providers.order` minus disabled/unusable.
         // An empty chain is the "no usable provider" error — nothing to
         // fall back TO, so the card links straight to settings. The
-        // screen reader (`[vision]`), the armed preset's resolution, and
+        // fallback image describer (`[vision]`), the armed preset's resolution, and
         // its `{lang}` substitution all read under the same lock.
         let (candidates, vision, language, instruction, preset_hit, memory) = {
             let cfg = deps.config.lock();
@@ -802,12 +797,10 @@ impl AskService {
         // screen NOW (Cmd+Enter, screen-only, intent keyword) — the
         // captured frame attaches as a user image; `needs_screen`
         // additionally counts ambient recording (a plain ask still
-        // gets the cached context, it just doesn't force a capture).
+        // gets the newest ring frame, it just doesn't force a capture).
         let screen_explicit =
             with_screen || screen_required || screen_read::looks_like_screen_intent(&text);
         let needs_screen = screen_explicit || deps.capture_running;
-        let read_interval_secs = deps.config.lock().recording.read_interval_secs;
-        let reader = Arc::clone(&deps.reader);
         let ring = Arc::clone(&deps.ring);
         let capture_running = deps.capture_running;
         // `None` when the id didn't resolve — a stale/deleted preset
@@ -830,12 +823,10 @@ impl AskService {
                 let _ = app.emit_to(BAR_LABEL, name, payload);
             };
             let screen_input = ScreenInput {
-                reader: &reader,
                 ring: &ring,
                 capture_running,
                 needs_screen,
                 explicit: screen_explicit,
-                read_interval_secs,
                 screen_permission: crate::permissions::screen_status,
                 shot: crate::capture::shot_fullscreen,
             };

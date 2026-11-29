@@ -1,4 +1,4 @@
-//! OpenAI adapter — `POST /v1/chat/completions` SSE streaming.
+//! OpenAI adapter — `POST /v1/responses` SSE streaming.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -11,15 +11,15 @@ use super::{
     Provider, StreamReply, TokenUsage, VALIDATE_TIMEOUT,
 };
 
-const CHAT_URL: &str = "https://api.openai.com/v1/chat/completions";
+const RESPONSES_URL: &str = "https://api.openai.com/v1/responses";
 const MODELS_URL: &str = "https://api.openai.com/v1/models";
 
-/// Wire body: `{model, stream, temperature, max_tokens, messages}` with
-/// system kept as a message and images as `data:` URLs.
+/// Chat Completions wire body: `{model, stream, temperature, max_tokens,
+/// messages}` with system kept as a message and images as `data:` URLs.
 ///
 /// Shared with `llm::compat` — an OpenAI-compatible endpoint speaks this
 /// exact body, so the two adapters differ only in URL and auth rules.
-pub(crate) fn request_body(model: &str, msgs: &[ChatMessage]) -> Value {
+pub(crate) fn chat_request_body(model: &str, msgs: &[ChatMessage]) -> Value {
     let messages: Vec<Value> = msgs
         .iter()
         .map(|m| {
@@ -51,6 +51,137 @@ pub(crate) fn request_body(model: &str, msgs: &[ChatMessage]) -> Value {
     })
 }
 
+/// Responses wire body: `{model, stream, temperature, max_output_tokens,
+/// input}`. Text-only messages use a plain string; image-bearing messages
+/// use `input_text`/`input_image` parts with JPEGs as `data:` URLs.
+pub(crate) fn responses_request_body(model: &str, msgs: &[ChatMessage]) -> Value {
+    let input: Vec<Value> = msgs
+        .iter()
+        .map(|m| {
+            let has_images = m
+                .content
+                .iter()
+                .any(|p| matches!(p, ContentPart::ImageJpeg(_)));
+            let content = if has_images {
+                json!(m
+                    .content
+                    .iter()
+                    .map(|p| match p {
+                        ContentPart::Text(t) => json!({"type": "input_text", "text": t}),
+                        ContentPart::ImageJpeg(bytes) => json!({
+                            "type": "input_image",
+                            "image_url": format!("data:image/jpeg;base64,{}", B64.encode(bytes))
+                        }),
+                    })
+                    .collect::<Vec<_>>())
+            } else {
+                json!(m
+                    .content
+                    .iter()
+                    .filter_map(|p| match p {
+                        ContentPart::Text(t) => Some(t.as_str()),
+                        ContentPart::ImageJpeg(_) => None,
+                    })
+                    .collect::<String>())
+            };
+            json!({"type": "message", "role": m.role.as_str(), "content": content})
+        })
+        .collect();
+    json!({
+        "model": model,
+        "stream": true,
+        "temperature": 0.7,
+        "max_output_tokens": 2048,
+        "input": input,
+    })
+}
+
+/// One Chat Completions SSE line → a token and/or a usage report
+/// (`include_usage` sends a terminal `choices: []` chunk carrying `usage`).
+/// Kept for compatible endpoints that only implement the legacy wire format.
+pub(crate) fn parse_chat_event(line: &str) -> Result<ParsedLine, LlmError> {
+    let Some(data) = line.strip_prefix("data:") else {
+        return Ok(ParsedLine::NONE);
+    };
+    let data = data.trim_start();
+    if data.is_empty() || data == "[DONE]" {
+        return Ok(ParsedLine::NONE);
+    }
+    let v: Value = serde_json::from_str(data).map_err(|e| super::malformed_stream("openai", e))?;
+    if let Some(err) = v.get("error") {
+        return Err(super::stream_error(err));
+    }
+    Ok(ParsedLine {
+        token: v["choices"][0]["delta"]["content"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(String::from),
+        usage: v.get("usage").map(|u| TokenUsage {
+            input: u["prompt_tokens"].as_u64(),
+            output: u["completion_tokens"].as_u64(),
+        }),
+    })
+}
+
+/// Map a Responses error object, treating the string code `invalid_image`
+/// as the same image-input rejection the HTTP error mapper already detects
+/// from provider message text (Responses codes are strings, so the shared
+/// numeric-status mapper cannot classify this one by itself).
+fn responses_stream_error(err: &Value) -> LlmError {
+    if err.get("code").and_then(Value::as_str) == Some("invalid_image") {
+        return LlmError::MultimodalUnsupported;
+    }
+    super::stream_error(err)
+}
+
+/// One Responses SSE line → a token and/or a usage report. Terminal usage
+/// rides on `response.completed`/`response.incomplete`; non-token events,
+/// `[DONE]`, keepalives, and non-`data:` lines yield [`ParsedLine::NONE`].
+pub(crate) fn parse_responses_event(line: &str) -> Result<ParsedLine, LlmError> {
+    let Some(data) = line.strip_prefix("data:") else {
+        return Ok(ParsedLine::NONE);
+    };
+    let data = data.trim_start();
+    if data.is_empty() || data == "[DONE]" {
+        return Ok(ParsedLine::NONE);
+    }
+    let v: Value = serde_json::from_str(data).map_err(|e| super::malformed_stream("openai", e))?;
+
+    if v["type"].as_str() == Some("error") {
+        let err = v.get("error").filter(|e| e.is_object()).unwrap_or(&v);
+        return Err(responses_stream_error(err));
+    }
+    if v["type"].as_str() == Some("response.failed") {
+        let err = &v["response"]["error"];
+        return Err(if err.is_null() {
+            super::map_http_error(0, "response failed")
+        } else {
+            responses_stream_error(err)
+        });
+    }
+    if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
+        return Err(responses_stream_error(err));
+    }
+
+    let usage = v["response"]
+        .get("usage")
+        .filter(|u| !u.is_null())
+        .map(|u| TokenUsage {
+            input: u["input_tokens"].as_u64(),
+            output: u["output_tokens"].as_u64(),
+        });
+    let is_text_delta = matches!(
+        v["type"].as_str(),
+        Some("response.output_text.delta") | Some("response.content_part.delta")
+    );
+    let token = is_text_delta
+        .then(|| v["delta"].as_str())
+        .flatten()
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    Ok(ParsedLine { token, usage })
+}
+
 /// `api_key` is `None` when the keystore has no entry for this provider;
 /// `client` carries only a connect timeout — streamed bodies run unbounded.
 pub struct OpenAiProvider {
@@ -71,35 +202,13 @@ impl OpenAiProvider {
         }
     }
 
-    /// One SSE line → a token and/or a usage report (`include_usage`
-    /// sends a terminal `choices: []` chunk carrying `usage`). `data:`
-    /// payloads carrying an `error` field (and malformed `data:` JSON)
-    /// abort via `Err`; `[DONE]`, keepalives and non-`data:` lines are
+    /// One Responses SSE line → a token and/or a usage report. `data:`
+    /// payloads carrying an error (and malformed `data:` JSON) abort via
+    /// `Err`; `[DONE]`, keepalives and non-`data:` lines are
     /// `ParsedLine::NONE`. `pub(crate)` so the shared stream tests can
     /// drive it.
     pub(crate) fn parse_event(line: &str) -> Result<ParsedLine, LlmError> {
-        let Some(data) = line.strip_prefix("data:") else {
-            return Ok(ParsedLine::NONE);
-        };
-        let data = data.trim_start();
-        if data.is_empty() || data == "[DONE]" {
-            return Ok(ParsedLine::NONE);
-        }
-        let v: Value =
-            serde_json::from_str(data).map_err(|e| super::malformed_stream("openai", e))?;
-        if let Some(err) = v.get("error") {
-            return Err(super::stream_error(err));
-        }
-        Ok(ParsedLine {
-            token: v["choices"][0]["delta"]["content"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(String::from),
-            usage: v.get("usage").map(|u| TokenUsage {
-                input: u["prompt_tokens"].as_u64(),
-                output: u["completion_tokens"].as_u64(),
-            }),
-        })
+        parse_responses_event(line)
     }
 
     /// Test seam per the task brief — same decode as [`Self::parse_event`]
@@ -110,7 +219,7 @@ impl OpenAiProvider {
     }
 
     fn request_body(&self, msgs: &[ChatMessage]) -> Value {
-        request_body(&self.model, msgs)
+        responses_request_body(&self.model, msgs)
     }
 
     async fn stream_chat_inner(
@@ -121,7 +230,7 @@ impl OpenAiProvider {
         let key = self.api_key.as_deref().ok_or(LlmError::Auth)?;
         let req = self
             .client
-            .post(CHAT_URL)
+            .post(RESPONSES_URL)
             .bearer_auth(key)
             .json(&self.request_body(msgs));
         stream_sse(req, Self::parse_event, on_token).await
@@ -172,28 +281,27 @@ mod tests {
 
     #[test]
     fn openai_parses_usage_chunk() {
-        // `include_usage`'s terminal chunk: empty choices, usage object.
         let parsed = OpenAiProvider::parse_event(
-            r#"data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":7}}"#,
+            r#"data: {"type":"response.completed","response":{"usage":{"input_tokens":12,"output_tokens":7}}}"#,
         )
         .unwrap();
         assert_eq!(parsed.token, None);
         assert_eq!(parsed.usage.unwrap().input, Some(12));
         assert_eq!(parsed.usage.unwrap().output, Some(7));
-        // `"usage": null` on content chunks reports nothing.
+
         let parsed = OpenAiProvider::parse_event(
-            r#"data: {"choices":[{"delta":{"content":"Hi"}}],"usage":null}"#,
+            r#"data: {"type":"response.output_text.delta","delta":"Hi"}"#,
         )
         .unwrap();
         assert_eq!(parsed.token.as_deref(), Some("Hi"));
-        assert!(parsed.usage.unwrap().is_empty());
+        assert!(parsed.usage.is_none());
     }
 
     #[test]
     fn openai_parses_delta() {
         assert_eq!(
             OpenAiProvider::parse_stream_line(
-                r#"data: {"choices":[{"delta":{"content":"Hel"}}]}"#
+                r#"data: {"type":"response.output_text.delta","delta":"Hel"}"#
             ),
             Some("Hel".into())
         );
@@ -201,36 +309,76 @@ mod tests {
     }
 
     #[test]
-    fn openai_skips_non_token_deltas() {
-        // First delta carries only the role; usage/keepalive lines carry no
-        // `data:` payload at all — all map to None.
+    fn openai_parses_documented_alternative_content_part_delta() {
+        // OpenRouter documents this as the alternative dialect of
+        // `response.output_text.delta` — either/or, not duplicate events.
+        let parsed = OpenAiProvider::parse_event(
+            r#"data: {"type":"response.content_part.delta","delta":"Hel"}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.token.as_deref(), Some("Hel"));
+        assert!(parsed.usage.is_none());
+    }
+
+    #[test]
+    fn openai_skips_non_token_events() {
         assert_eq!(
             OpenAiProvider::parse_stream_line(
-                r#"data: {"choices":[{"delta":{"role":"assistant"}}]}"#
+                r#"data: {"type":"response.created","response":{"usage":null}}"#
             ),
             None
         );
         assert_eq!(OpenAiProvider::parse_stream_line(": keepalive"), None);
-        assert_eq!(OpenAiProvider::parse_stream_line("event: ping"), None);
-        assert_eq!(OpenAiProvider::parse_stream_line("data:"), None);
+        assert_eq!(
+            OpenAiProvider::parse_stream_line("event: response.created"),
+            None
+        );
     }
 
     #[test]
     fn openai_error_event_aborts_via_parse_event() {
-        // A `data:` payload with an `error` field must abort the stream —
-        // `parse_event` surfaces Err; the Option wrapper hides it as None.
         let err = OpenAiProvider::parse_event(
-            r#"data: {"error":{"message":"boom","code":500}}"#,
+            r#"data: {"type":"error","message":"boom","code":"server_error"}"#,
         )
         .unwrap_err();
-        assert!(
-            matches!(err, LlmError::Http { status: 500, .. }),
-            "{err:?}"
-        );
-        assert_eq!(
-            OpenAiProvider::parse_stream_line(r#"data: {"error":{"message":"boom"}}"#),
-            None
-        );
+        assert!(matches!(err, LlmError::Http { status: 0, .. }), "{err:?}");
+
+        let err = OpenAiProvider::parse_event(
+            r#"data: {"type":"response.failed","response":{"error":{"message":"image input unsupported","code":"invalid_image"}}}"#,
+        )
+        .unwrap_err();
+        assert!(matches!(err, LlmError::MultimodalUnsupported), "{err:?}");
+    }
+
+    #[test]
+    fn openai_nested_error_event_preserves_message_and_code() {
+        let err = OpenAiProvider::parse_event(
+            r#"data: {"type":"error","error":{"message":"upstream boom","code":503}}"#,
+        )
+        .unwrap_err();
+        match err {
+            LlmError::Http { status, message } => {
+                assert_eq!(status, 503);
+                assert_eq!(message, "upstream boom");
+            }
+            other => panic!("expected nested error details, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn openai_error_event_recognizes_responses_multimodal_rejections() {
+        for message in [
+            "No endpoints found that support image input",
+            "input_image is not supported for this model",
+        ] {
+            let line =
+                format!(r#"data: {{"type":"error","message":"{message}","code":"server_error"}}"#);
+            let err = OpenAiProvider::parse_event(&line).unwrap_err();
+            assert!(
+                matches!(err, LlmError::MultimodalUnsupported),
+                "{message:?}: {err:?}"
+            );
+        }
     }
 
     #[test]
@@ -239,30 +387,35 @@ mod tests {
     }
 
     #[test]
-    fn openai_body_keeps_system_as_a_message() {
-        // OpenAI accepts system inline — it is NOT hoisted like Anthropic's.
+    fn openai_body_uses_responses_input() {
         let p = OpenAiProvider::new(None, "gpt-4o".into());
         let body = p.request_body(&[
             ChatMessage::text(Role::System, "be brief"),
             ChatMessage::text(Role::User, "hi"),
+            ChatMessage::text(Role::Assistant, "hello"),
         ]);
-        let roles: Vec<&str> = body["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|m| m["role"].as_str().unwrap())
-            .collect();
-        assert_eq!(roles, ["system", "user"]);
         assert_eq!(body["model"], "gpt-4o");
         assert_eq!(body["stream"], true);
+        assert_eq!(body["max_output_tokens"], 2048);
+        assert!(body.get("max_tokens").is_none());
+        assert!(body.get("messages").is_none());
+        assert!(body.get("store").is_none());
+        assert!(body.get("previous_response_id").is_none());
+        assert!(body.get("tools").is_none());
+        assert_eq!(body["input"][0]["role"], "system");
+        assert_eq!(body["input"][0]["content"], "be brief");
+        assert_eq!(body["input"][2]["role"], "assistant");
+        assert_eq!(body["input"][2]["content"], "hello");
     }
 
     #[test]
-    fn openai_body_encodes_images_as_data_urls() {
+    fn openai_body_encodes_images_as_responses_input_parts() {
         let p = OpenAiProvider::new(None, "gpt-4o".into());
         let body = p.request_body(&[ChatMessage::user_with_image("see", vec![1, 2, 3])]);
+        assert_eq!(body["input"][0]["content"][0]["type"], "input_text");
+        assert_eq!(body["input"][0]["content"][1]["type"], "input_image");
         assert_eq!(
-            body["messages"][0]["content"][1]["image_url"]["url"],
+            body["input"][0]["content"][1]["image_url"],
             "data:image/jpeg;base64,AQID"
         );
     }

@@ -1,7 +1,7 @@
 # Marvis Desktop
 
 **Private, personal AI that lives on your desktop.** Marvis is an
-always-on-top floating bar for macOS, Windows, and Linux: it can see
+floating bar for macOS, Windows, and Linux: it can see
 your screen (with permission), hear your meetings, and answer through
 the AI providers *you* configure — your keys, your history, and your
 screen data never leave the machine except in the requests you choose
@@ -24,9 +24,9 @@ keys, storage — the webview is UI only.
 - **Ask** — type a question (`Enter` / `Cmd`/`Ctrl+Enter` sends,
   `Shift+Enter`
   adds a line): the latest captured screen frame goes with it and the
-  answer streams back as markdown. An optional **vision provider** reads
-  the frame first and answers over its text description, so chat
-  providers never need image support.
+  answer streams back as markdown. Images go straight to the answering
+  provider; an optional **vision provider** is the fallback describer —
+  it steps in only when a provider rejects image input.
 - **Provider failover chain** — OpenAI, Anthropic, Gemini, OpenRouter,
   Ollama, or any OpenAI-compatible endpoint (bring your own keys). Drag
   to re-rank, toggle to disable; a failed provider hands off to the next.
@@ -38,12 +38,16 @@ keys, storage — the webview is UI only.
   tiny / base / small models downloaded on demand from Hugging Face).
 - **Screen capture** — continuous ~4 fps stream (ScreenCaptureKit on
   macOS, Windows.Graphics.Capture, XDG portal + PipeWire on Linux) into
-  an in-memory ring buffer (120 frames / 64 MB, JPEG @ 384 px).
-  Screenshots are never written to disk.
-- **Hotkeys** — `Cmd`/`Ctrl+Alt+Space` shows/hides the bar's input
-  (global, rebindable in Settings → Hotkeys). Inside the bar:
-  `Cmd`/`Ctrl+,` opens settings, `Enter` / `Cmd`/`Ctrl+Enter` sends,
-  `Shift+Enter` adds a line.
+  an in-memory ring buffer (120 frames / 64 MB, JPEG capped at 1600 px wide).
+  Screenshots are never written to disk for API providers;
+  coding-agent CLIs receive them through private per-run temp files,
+  deleted after each run.
+- **Hotkeys** — `Cmd`/`Ctrl+Alt+Space` brings Marvis to the front and
+  `Cmd`/`Ctrl+Alt+T` starts listening; those two are global and rebindable
+  in Settings → Hotkeys. Screen recording, history, and the bar position
+  lock are rebindable in-app chords that fire only while the bar is
+  focused. Fixed bar keys: `Cmd`/`Ctrl+,` opens settings, `Enter` /
+  `Cmd`/`Ctrl+Enter` sends, `Shift+Enter` adds a line.
 - **`marvis://` deep links** — `marvis://ask?text=…` asks; any other
   `marvis://*` link focuses the bar.
 - **Onboarding + permission gates** — guided first-run wizard, explicit
@@ -161,8 +165,8 @@ One webview bundle serves every window: each `WebviewWindow` loads
 │  AppState (lib.rs) — Mutex/Arc bundle wired via app.manage()              │
 │                                                                          │
 │  Gate: NeedsPermission ──(onboarding_done ∧ screen access)──> Main        │
-│   enter_main: full hotkey set + start capture                             │
-│   leave_main: cancel ask, stop capture, limited hotkeys                   │
+│   enter_main: start capture                                               │
+│   leave_main: cancel ask, stop capture                                    │
 │                                                                          │
 │  ask.rs     question + newest ring frame → failover chain → stream tokens │
 │  listen.rs  mic+system PCM → STT → TurnAssembler → transcripts, summaries │
@@ -204,9 +208,10 @@ One webview bundle serves every window: each `WebviewWindow` loads
 
 ### How the pipelines flow
 
-- **Ask:** `ask_send` → newest `RingBuffer` frame → optional vision
-  provider describes it (`<screen_context>`) → try each candidate in
-  `providers.order` until one streams → both sides persist to
+- **Ask:** `ask_send` → newest `RingBuffer` frame rides as image
+  bytes → try each candidate in `providers.order` until one streams
+  (a candidate that rejects image input triggers one lazy vision
+  describe, then retries text-only) → both sides persist to
   `ai_messages` in the single `ask` session.
 - **Listen:** `MicSource` + `SystemAudioSource` → normalized 16 kHz mono
   `PcmChunk`s → `SttProvider` → `TurnAssembler` state machine (interim vs

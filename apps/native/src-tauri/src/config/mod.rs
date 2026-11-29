@@ -33,12 +33,14 @@ pub struct Config {
     pub hotkeys: BTreeMap<String, String>,
     pub window: WindowPrefs,
     pub compat: CompatPrefs,
-    /// The dedicated screen reader — see [`VisionPrefs`].
+    /// The fallback image describer — see [`VisionPrefs`].
     pub vision: VisionPrefs,
     /// User-defined prompt presets — see [`PromptPrefs`].
     pub prompts: PromptPrefs,
     /// Consent-gated identity memory — see [`MemoryPrefs`].
     pub memory: MemoryPrefs,
+    /// Local coding-agent CLIs — see [`AgentPrefs`].
+    pub agents: AgentPrefs,
 }
 
 impl Default for Config {
@@ -54,6 +56,7 @@ impl Default for Config {
             vision: VisionPrefs::default(),
             prompts: PromptPrefs::default(),
             memory: MemoryPrefs::default(),
+            agents: AgentPrefs::default(),
         }
     }
 }
@@ -100,6 +103,12 @@ impl Config {
             .models
             .retain(|id, m| known(id) && !m.is_empty());
 
+        // `[agents.<id>]` tables keyed by an unknown or non-cli id are
+        // dead entries — drop them like the provider maps above.
+        self.agents
+            .entries
+            .retain(|id, _| ProviderKind::from_str(id).is_some_and(|k| k.is_cli()));
+
         if known(&self.models.llm_provider) && !self.models.llm_model.is_empty() {
             self.providers
                 .models
@@ -107,9 +116,16 @@ impl Config {
                 .or_insert_with(|| self.models.llm_model.clone());
         }
 
+        // Hand-edited compatible API modes normalize rather than failing
+        // the whole config load; explicit `config_set` writes stay strict.
+        self.compat.api_mode = self.compat.api_mode.trim().to_string();
+        if !valid_compat_api_mode(&self.compat.api_mode) {
+            self.compat.api_mode = default_compat_api_mode();
+        }
+
         // The vision pick is stricter than the chain's: an id outside
-        // `is_vision` (or junk) turns the reader off rather than letting
-        // a hand-edited file name a provider the UI can't represent.
+        // `is_vision` (or junk) turns the fallback describer off rather
+        // than letting a hand-edited file name a provider the UI can't represent.
         let vision = |id: &str| ProviderKind::from_str(id).is_some_and(|k| k.is_vision());
         if !self.vision.provider.is_empty() && !vision(&self.vision.provider) {
             self.vision.provider.clear();
@@ -149,7 +165,6 @@ impl Config {
         if !matches!(self.recording.fps, 2 | 4 | 8) {
             self.recording.fps = 4;
         }
-        self.recording.read_interval_secs = self.recording.read_interval_secs.max(1);
         self.recording.summary_prompt = self.recording.summary_prompt.trim().to_string();
     }
 

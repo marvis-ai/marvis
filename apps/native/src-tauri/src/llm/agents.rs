@@ -16,7 +16,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use super::{
     ChatMessage, ContentPart, LlmError, ParsedLine, Provider, ProviderKind, Role, StreamReply,
-    TokenUsage, VALIDATE_TIMEOUT,
+    TokenUsage, CONNECT_TIMEOUT, VALIDATE_TIMEOUT,
 };
 use crate::config::AgentEntry;
 
@@ -1303,6 +1303,82 @@ fn parse_gemini_models(out: &str) -> Vec<String> {
         .collect()
 }
 
+/// Durable claude aliases — always emitted as the leading group, live or
+/// static: they're the always-latest picks `claude --model` documents
+/// ('fable', 'opus', 'sonnet' in `--help`, haiku long-established) and the
+/// API never returns them.
+pub(crate) const CLAUDE_ALIASES: &[&str] = &["opus", "sonnet", "haiku", "fable"];
+
+/// Static dated ids for the no-key/offline fallback — current undated ids
+/// per the public models.dev catalog of 2026-11. Rot caveat as always.
+pub(crate) const CLAUDE_MODELS_FALLBACK: &[&str] = &[
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5",
+    "claude-fable-5-2",
+];
+
+/// `GET api.anthropic.com/v1/models` — paginated (`has_more` + `after_id=
+/// <last_id>`, page size 100). Any failure mid-pagination discards the
+/// whole fetch: a partial list masquerading as complete is worse than the
+/// static fallback.
+pub async fn anthropic_models(api_key: &str) -> Vec<String> {
+    let Ok(client) = reqwest::Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(VALIDATE_TIMEOUT)
+        .build()
+    else {
+        return Vec::new();
+    };
+    let mut ids = Vec::new();
+    let mut after: Option<String> = None;
+    loop {
+        let mut req = client
+            .get("https://api.anthropic.com/v1/models")
+            .header("x-api-key", api_key)
+            .header("anthropic-version", "2023-06-01")
+            .query(&[("limit", "100")]);
+        if let Some(cursor) = &after {
+            req = req.query(&[("after_id", cursor.as_str())]);
+        }
+        let Ok(resp) = req.send().await else {
+            return Vec::new();
+        };
+        if !resp.status().is_success() {
+            return Vec::new();
+        }
+        let Ok(body) = resp.json::<serde_json::Value>().await else {
+            return Vec::new();
+        };
+        let (mut page, next) = parse_anthropic_page(&body);
+        ids.append(&mut page);
+        match next {
+            Some(cursor) => after = Some(cursor),
+            None => return ids,
+        }
+    }
+}
+
+/// One `/v1/models` page → (`type:"model"` ids, cursor for the next page
+/// when `has_more`). Defensive about missing fields throughout.
+fn parse_anthropic_page(v: &Value) -> (Vec<String>, Option<String>) {
+    let ids = v["data"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter(|m| m["type"].as_str() == Some("model"))
+                .filter_map(|m| m["id"].as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    let next = if v["has_more"].as_bool().unwrap_or(false) {
+        v["last_id"].as_str().map(String::from)
+    } else {
+        None
+    };
+    (ids, next)
+}
+
 /// Plain-text passthrough: `devin -p` writes the reply to stdout.
 /// Each line re-emits with its newline so formatting survives.
 pub(crate) struct DevinParser;
@@ -2435,6 +2511,44 @@ gemini-3.1-flash-lite (gemini-3.1-flash-lite)
         assert!(parse_gemini_models("Available Gemini Models:\n").is_empty());
         // metadata-only text yields nothing — ids require the parenthetical
         assert!(parse_gemini_models("  Context limit: 1,048,576\n").is_empty());
+    }
+
+    #[test]
+    fn parse_anthropic_page_collects_model_ids_and_cursor() {
+        let v: Value = serde_json::from_str(
+            r#"{
+              "data": [
+                {"id":"claude-opus-5-5","type":"model","display_name":"Claude Opus 5.5"},
+                {"id":"claude-sonnet-5-5","type":"model","display_name":"Claude Sonnet 5.5"},
+                {"id":"ignored","type":"not-a-model"}
+              ],
+              "has_more": true,
+              "first_id": "claude-opus-5-5",
+              "last_id": "claude-sonnet-5-5"
+            }"#,
+        )
+        .unwrap();
+        let (ids, next) = parse_anthropic_page(&v);
+        assert_eq!(
+            ids,
+            vec![
+                "claude-opus-5-5".to_string(),
+                "claude-sonnet-5-5".to_string()
+            ]
+        );
+        assert_eq!(next, Some("claude-sonnet-5-5".to_string()));
+    }
+
+    #[test]
+    fn parse_anthropic_page_terminal_page_has_no_cursor() {
+        let v: Value = serde_json::from_str(
+            r#"{"data":[{"id":"claude-haiku-5-5","type":"model"}],"has_more":false,"last_id":"claude-haiku-5-5"}"#,
+        )
+        .unwrap();
+        let (ids, next) = parse_anthropic_page(&v);
+        assert_eq!(ids, vec!["claude-haiku-5-5".to_string()]);
+        assert_eq!(next, None);
+        assert!(parse_anthropic_page(&serde_json::json!({})).0.is_empty());
     }
 
     #[test]

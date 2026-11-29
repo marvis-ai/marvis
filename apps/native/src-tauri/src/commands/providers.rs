@@ -669,6 +669,34 @@ async fn fetch_model_list(
                 llm::agents::GEMINI_MODELS_FALLBACK,
             ))
         }
+        Some(ProviderKind::ClaudeCode) => {
+            // Not a binary probe — claude has no machine-readable listing
+            // (verified). The keystore's anthropic key unlocks the live
+            // API; without it the static aliases+ids carry the picker.
+            let key = app
+                .state::<AppState>()
+                .keystore
+                .lock()
+                .key(ProviderKind::Anthropic.as_str());
+            let live = match key {
+                Some(k) if !k.is_empty() => llm::agents::anthropic_models(&k).await,
+                _ => Vec::new(),
+            };
+            let dated = llm::agents::or_fallback(live, llm::agents::CLAUDE_MODELS_FALLBACK);
+            vec![
+                llm::agents::ModelGroup {
+                    label: "aliases".to_string(),
+                    models: llm::agents::CLAUDE_ALIASES
+                        .iter()
+                        .map(|s| s.to_string())
+                        .collect(),
+                },
+                llm::agents::ModelGroup {
+                    label: "models".to_string(),
+                    models: dated,
+                },
+            ]
+        }
         Some(kind) => flat(
             llm::static_models(kind)
                 .iter()

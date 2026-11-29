@@ -22,6 +22,17 @@ describe('agent cli providers', () => {
     }
   });
 
+  test('codex exposes the corrected effort union and live-model surface', () => {
+    const codex = providerFor('codex');
+    // `codex debug models` (2026-11): minimal exists nowhere; terra alone
+    // carries ultra, so the static picker surface is the union.
+    expect(codex?.effortOptions).toEqual([
+      'low', 'medium', 'high', 'xhigh', 'max', 'ultra',
+    ]);
+    expect(codex?.liveModels).toBe(true);
+    expect(codex?.badges).toEqual(['OpenAI', 'effort', 'live models']);
+  });
+
   test('pi is a cli def with a PATH fallback binary and effort options', () => {
     const pi = providerFor('pi');
     expect(pi).toBeDefined();

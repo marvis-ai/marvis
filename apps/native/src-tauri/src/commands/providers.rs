@@ -605,6 +605,26 @@ async fn fetch_model_list(
                 None => Vec::new(),
             }
         }
+        Some(ProviderKind::Codex) => {
+            let state = app.state::<AppState>();
+            let (bin, workdir) = {
+                let cfg = state.config.lock();
+                let entry = cfg.agents.entry_for("codex");
+                (
+                    llm::agents::spec_for(ProviderKind::Codex)
+                        .and_then(|s| llm::agents::resolve_binary(&entry, s)),
+                    cfg.agents.workdir_for("codex"),
+                )
+            };
+            let live = match bin {
+                Some(bin) => llm::agents::codex_models(&bin, &workdir).await,
+                None => Vec::new(),
+            };
+            flat(llm::agents::or_fallback(
+                live,
+                llm::agents::CODEX_MODELS_FALLBACK,
+            ))
+        }
         Some(kind) => flat(
             llm::static_models(kind)
                 .iter()

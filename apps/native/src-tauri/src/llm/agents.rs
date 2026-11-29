@@ -78,9 +78,10 @@ const CODEX_SPEC: AgentSpec = AgentSpec {
     prompt_via: PromptVia::Stdin,
     auth_hint: "run `codex login` to sign in",
     // Verify at impl: codex accepts -c model_reasoning_effort="…";
-    // documented levels are minimal..xhigh.
+    // `codex debug models` (2026-11) reports low..max across the catalog,
+    // with ultra on terra — the union is the pickable static surface.
     system_prompt: SystemPromptDelivery::CodexConfig,
-    effort: EffortKind::Options(&["minimal", "low", "medium", "high", "xhigh"]),
+    effort: EffortKind::Options(&["low", "medium", "high", "xhigh", "max", "ultra"]),
 };
 const OPENCODE_SPEC: AgentSpec = AgentSpec {
     bin: "opencode",
@@ -1151,6 +1152,60 @@ pub async fn opencode_models(bin: &Path, workdir: &str) -> Vec<String> {
         .collect()
 }
 
+/// Curated last-resort list for `codex debug models` failures — the
+/// visible slugs of the 2026-11 catalog probe. Static, so it rots; the
+/// live probe is the real source and this only papers over spawn problems.
+pub(crate) const CODEX_MODELS_FALLBACK: &[&str] =
+    &["gpt-6-luna", "gpt-5.6-terra", "gpt-5.6-luna"];
+
+/// `codex debug models` → the raw model catalog as JSON. `visibility:
+/// "hide"` rows are internal/reserve slugs — dropped. `supported_in_api`
+/// is deliberately ignored: a ChatGPT-authed session can use rows the API
+/// cannot. Any failure → empty, matching opencode_models.
+pub async fn codex_models(bin: &Path, workdir: &str) -> Vec<String> {
+    let fut = tokio::process::Command::new(bin)
+        .args(["debug", "models"])
+        .current_dir(workdir)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let Ok(Ok(o)) = tokio::time::timeout(VALIDATE_TIMEOUT, fut).await else {
+        return Vec::new();
+    };
+    if !o.status.success() {
+        return Vec::new();
+    }
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&o.stdout) else {
+        return Vec::new();
+    };
+    parse_codex_models(&v)
+}
+
+/// The static-fallback selection every probe arm shares: a non-empty
+/// live list wins untouched; an empty one (any failure — the probes can't
+/// distinguish) yields the curated rows.
+pub(crate) fn or_fallback(models: Vec<String>, fallback: &[&str]) -> Vec<String> {
+    if models.is_empty() {
+        fallback.iter().map(|s| s.to_string()).collect()
+    } else {
+        models
+    }
+}
+
+/// `{models: [{slug, visibility, …}]}` → visible slugs in catalog order.
+fn parse_codex_models(v: &Value) -> Vec<String> {
+    v["models"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter(|m| m["visibility"].as_str() != Some("hide"))
+                .filter_map(|m| m["slug"].as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Plain-text passthrough: `devin -p` writes the reply to stdout.
 /// Each line re-emits with its newline so formatting survives.
 pub(crate) struct DevinParser;
@@ -2161,6 +2216,50 @@ You are Marvis, a live-meeting copilot developed by Marvis. You help the user un
     }
 
     #[test]
+    fn parse_codex_models_drops_hidden_and_keeps_order() {
+        let v: Value = serde_json::from_str(
+            r#"{"models":[
+              {"slug":"gpt-reserve","visibility":"hide","supported_in_api":true},
+              {"slug":"gpt-6-luna","visibility":"list","supported_in_api":true},
+              {"slug":"gpt-5.6-terra","visibility":"list","supported_in_api":true},
+              {"slug":"gpt-5.6-luna","visibility":"list","supported_in_api":true},
+              {"slug":"codex-auto-review","visibility":"hide","supported_in_api":true}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            parse_codex_models(&v),
+            vec![
+                "gpt-6-luna".to_string(),
+                "gpt-5.6-terra".to_string(),
+                "gpt-5.6-luna".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn or_fallback_prefers_live_and_fills_when_empty() {
+        assert_eq!(
+            or_fallback(vec!["a".to_string()], &["b"]),
+            vec!["a".to_string()]
+        );
+        assert_eq!(or_fallback(Vec::new(), &["b"]), vec!["b".to_string()]);
+        assert!(or_fallback(Vec::new(), &[]).is_empty());
+    }
+
+    #[test]
+    fn parse_codex_models_tolerates_missing_fields_and_bad_shapes() {
+        // visibility absent means visible — only the explicit "hide" is dropped.
+        let v: Value = serde_json::from_str(
+            r#"{"models":[{"slug":"gpt-6-luna"},{"nope":1},"not-an-object"]}"#,
+        )
+        .unwrap();
+        assert_eq!(parse_codex_models(&v), vec!["gpt-6-luna".to_string()]);
+        assert!(parse_codex_models(&serde_json::json!({"models": null})).is_empty());
+        assert!(parse_codex_models(&serde_json::json!([])).is_empty());
+    }
+
+    #[test]
     fn devin_models_flatten_family_variants() {
         // Fixture trimmed from `devin models list --format json`
         // (devin 3000.14.x): families wrap variants, ids live on
@@ -2402,7 +2501,9 @@ You are Marvis, a live-meeting copilot developed by Marvis. You help the user un
         assert!(effort_check(ProviderKind::ClaudeCode, "high").is_ok());
         assert!(effort_check(ProviderKind::ClaudeCode, "max").is_ok());
         assert!(effort_check(ProviderKind::ClaudeCode, "banana").is_err());
-        assert!(effort_check(ProviderKind::Codex, "minimal").is_ok());
+        assert!(effort_check(ProviderKind::Codex, "max").is_ok());
+        assert!(effort_check(ProviderKind::Codex, "ultra").is_ok());
+        assert!(effort_check(ProviderKind::Codex, "minimal").is_err());
         assert!(effort_check(ProviderKind::Opencode, "anyvariant").is_ok());
         assert!(effort_check(ProviderKind::Pi, "off").is_ok());
         assert!(effort_check(ProviderKind::GeminiCli, "high").is_ok());

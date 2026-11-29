@@ -89,8 +89,10 @@ export const PROVIDERS: ProviderDef[] = [
     keyPlaceholder: '',
     keyOptional: true,
     cli: true,
-    effortOptions: ['minimal', 'low', 'medium', 'high', 'xhigh'],
-    badges: ['OpenAI', 'effort'],
+    // Verified against `codex debug models` (2026-11): `minimal` was never real; `max`/`ultra` were missing.
+    effortOptions: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+    badges: ['OpenAI', 'effort', 'live models'],
+    liveModels: true,
   },
   {
     id: 'opencode',

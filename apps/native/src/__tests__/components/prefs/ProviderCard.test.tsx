@@ -86,6 +86,14 @@ const claudeInstalled: AgentStatus = {
   auth_hint: '',
   workdir: '',
 };
+const codexInstalled: AgentStatus = {
+  id: 'codex',
+  installed: true,
+  resolved_path: '/opt/codex/bin/codex',
+  version: 'codex 0.9.1',
+  auth_hint: '',
+  workdir: '',
+};
 const opencodeInstalled: AgentStatus = {
   id: 'opencode',
   installed: true,
@@ -381,6 +389,13 @@ test('the effort row opens the effort-surface popover; a pick writes provider_se
   expect(
     document.querySelector('[role="listbox"][aria-label="Claude Code effort"]'),
   ).toBeNull();
+});
+
+test('codex row head carries OpenAI, effort, and live models pills', async () => {
+  await render([codexInstalled], config(), false, 'codex');
+  expect(expander().textContent).toContain('OpenAI');
+  expect(expander().textContent).toContain('effort');
+  expect(expander().textContent).toContain('live models');
 });
 
 test('pi row head carries open-source + effort pills, never Inflection', async () => {

@@ -47,8 +47,6 @@ pub(crate) type ToolRun = fn(&Value, &ToolContext) -> Result<ToolOutput, String>
 
 struct BuiltInTool {
     spec: ToolSpec,
-    /// Read only by `execute` — dead until the agentic loop calls it.
-    #[allow(dead_code)]
     run: ToolRun,
 }
 
@@ -61,7 +59,6 @@ pub(crate) struct ToolRegistry {
 
 /// Tool-result text bound — a clipboard/screen dump must not blow the
 /// context window; the model sees the head plus a marker.
-#[allow(dead_code)] // used by `execute`, dead until the loop calls it
 const TOOL_CONTENT_CAP: usize = 8000;
 
 impl ToolRegistry {
@@ -99,7 +96,6 @@ impl ToolRegistry {
     /// result, never a run failure. Everything runs on the blocking
     /// pool (OS calls); the context is cloned in because the closure
     /// must be `'static`.
-    #[allow(dead_code)] // reserved — the agentic loop calls it (Task 10)
     pub(crate) async fn execute(
         &self,
         name: &str,

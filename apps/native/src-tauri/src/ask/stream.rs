@@ -228,8 +228,9 @@ pub(super) enum StreamOutcome {
 /// the multimodal retry so it fires at most once per send) and
 /// `ask:chunk` per token. `on_token` re-checks `is_cancelled` itself —
 /// a token racing the cancellation must never reach the webview.
-/// `tools` is the advertised tool slice — `&[]` until the agentic loop
-/// wires the real specs through `stream_candidate`.
+/// `tools` is the advertised tool slice — the plain path passes `&[]`;
+/// `stream_with_tools` passes the run's specs, or `&[]` once the call
+/// budget is spent so the model must answer in text.
 pub(super) async fn stream_once(
     provider: &dyn Provider,
     msgs: &[ChatMessage],

@@ -58,6 +58,11 @@ pub struct AppState {
     /// Restart inputs, nested under `capture` just like `capture_target`.
     pub(crate) capture_restart: Mutex<Option<CaptureRestart>>,
     pub(crate) ask: Arc<AskService>,
+    /// The tool registry the agentic loop executes through — `Arc`'d
+    /// like `ask`/`memory` because the spawned stream task outlives the
+    /// command borrow. Immutable after startup: tool enable/grant state
+    /// lives in `config`, not here.
+    pub(crate) tools: Arc<crate::tools::ToolRegistry>,
     /// Serialized memory extraction (`[memory]`-gated) — shared with
     /// every ask send's `MemoryHook` schedule. Owned like `ask`/`listen`.
     pub(crate) memory: Arc<memory::MemoryService>,
@@ -130,6 +135,7 @@ impl AppState {
             ring: Arc::clone(&self.ring),
             memory: Arc::clone(&self.memory),
             compact: Arc::clone(&self.compact),
+            tools: Arc::clone(&self.tools),
             config: Arc::clone(&self.config),
             capture_running: self
                 .capture
@@ -199,6 +205,7 @@ impl AppState {
             capture_target: Mutex::new(None),
             capture_restart: Mutex::new(None),
             ask: Arc::new(AskService::new()),
+            tools: Arc::new(crate::tools::ToolRegistry::new()),
             memory: memory::MemoryService::new(),
             compact: ask::CompactService::new(),
             listen: Arc::new(ListenService::new()),

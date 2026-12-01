@@ -212,6 +212,10 @@ pub struct Deps<'a> {
     pub memory: Arc<MemoryService>,
     /// Serialized session compaction — detached jobs outlive this borrow.
     pub compact: Arc<CompactService>,
+    /// The tool registry — `Arc`'d like `memory`/`compact` because tool
+    /// execution happens inside the spawned stream task.
+    #[allow(dead_code)] // reserved — the agentic loop reads it (Task 10)
+    pub tools: Arc<crate::tools::ToolRegistry>,
     /// The live config share — `kick` snapshots it for the chain AND
     /// hands the memory hook a closure re-reading `[memory].enabled`
     /// at extraction time.

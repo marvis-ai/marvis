@@ -69,6 +69,7 @@ mod sherpa_models;
 mod state;
 mod storage;
 pub mod stt;
+mod tools;
 mod tray;
 pub mod voice_models;
 mod voiceprint;
@@ -207,6 +208,7 @@ pub fn run() {
                 capture_target: Mutex::new(None),
                 capture_restart: Mutex::new(None),
                 ask: Arc::new(AskService::new()),
+                tools: Arc::new(tools::ToolRegistry::new()),
                 memory: memory::MemoryService::new(),
                 compact: ask::CompactService::new(),
                 listen: Arc::new(ListenService::new()),
@@ -376,6 +378,9 @@ pub fn run() {
             memory_history,
             save_audio_file,
             save_text_file,
+            tools_status,
+            tool_set_disabled,
+            tool_set_grant,
             config_get,
             config_set,
             log_js,

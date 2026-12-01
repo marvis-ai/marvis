@@ -205,6 +205,14 @@ export interface AgentStatus {
   workdir: string;
 }
 
+/** `[tools]` section — "Always allow" grants plus built-in disables.
+ *  `allowed` may hold `mcp:<server>:<tool>` names (grantable but never
+ *  disablable — removing an MCP tool means removing its server). */
+export interface ToolPrefs {
+  allowed: string[];
+  disabled: string[];
+}
+
 /** `config_get` / `config_set` return / `config:changed` payload. */
 export interface Config {
   app: AppPrefs;
@@ -218,6 +226,7 @@ export interface Config {
   prompts: PromptPrefs;
   memory: MemoryPrefs;
   agents: AgentPrefs;
+  tools: ToolPrefs;
 }
 
 /** `session_list` row (storage.rs `Session`; `kind` is the `type` column). */
@@ -359,6 +368,33 @@ export const providerSetEffort = (provider: string, effort: string) =>
 /** Probe every cli agent's binary — installed?, where, which version.
  *  Read-only; missing binaries resolve as data, not errors. */
 export const agentsStatus = () => invoke<AgentStatus[]>('agents_status');
+
+// ---------------------------------------------------------------------------
+// tools — the ask agentic loop's built-in catalog + Settings toggles
+// ---------------------------------------------------------------------------
+
+/** `tools_status` row — one built-in's spec merged with its
+ *  enabled/granted state (`enabled` = not in `[tools].disabled`,
+ *  `granted` = in `[tools].allowed`). */
+export interface ToolInfo {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+  enabled: boolean;
+  granted: boolean;
+}
+
+/** Every built-in tool, enabled or not — the Settings → Tools list. */
+export const toolsStatus = () => invoke<{ tools: ToolInfo[] }>('tools_status');
+
+/** Toggle a built-in — writes `[tools].disabled`. */
+export const toolSetDisabled = (name: string, disabled: boolean) =>
+  invoke<Config>('tool_set_disabled', { name, disabled });
+
+/** Grant/revoke "always allow" — writes `[tools].allowed`. Accepts
+ *  `mcp:<server>:<tool>` names so MCP grants work when they land. */
+export const toolSetGrant = (name: string, granted: boolean) =>
+  invoke<Config>('tool_set_grant', { name, granted });
 
 // ---------------------------------------------------------------------------
 // ask

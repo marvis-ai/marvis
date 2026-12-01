@@ -149,7 +149,11 @@ pub fn run() {
         .plugin(tauri_plugin_deep_link::init())
         // Required before `app.global_shortcut()` (hotkey registration).
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        .plugin(tauri_plugin_opener::init());
+        .plugin(tauri_plugin_opener::init())
+        // Cross-platform desktop notifications — backs the `notify`
+        // built-in tool via `app.notification()` (plugin state must be
+        // managed before that call resolves).
+        .plugin(tauri_plugin_notification::init());
     // Windows/Linux: a second `marvis://` launch forwards to the running
     // instance instead of spawning a duplicate (deep-link rides this
     // channel). macOS delivers open-url natively — leave it untouched.

@@ -34,10 +34,8 @@ pub(crate) struct ToolOutput {
 #[derive(Clone)]
 pub(crate) struct ToolContext {
     /// `None` in tests (`AppHandle` has no test ctor); prod `Some`.
-    #[allow(dead_code)] // read by the OS/plugin runners (Tasks 8–9)
     pub app: Option<AppHandle>,
     /// `crate::capture::shot_fullscreen` in prod; stubbed in tests.
-    #[allow(dead_code)] // read by `screen_capture` (Task 9)
     pub shot: fn() -> anyhow::Result<Option<Frame>>,
 }
 

@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 
 use serde_json::{json, Value};
 
-use super::{ToolOutput, ToolRun};
+use super::{ToolContext, ToolOutput, ToolRun};
 use crate::llm::ToolSpec;
 
 fn spec(name: &str, description: &str, parameters: Value) -> ToolSpec {
@@ -30,6 +30,11 @@ fn str_prop(desc: &str) -> Value {
 /// the model's context deserves. `execute` re-bounds at 8k chars on
 /// top of this; the cap here is about not buffering the whole dump.
 const CLIPBOARD_READ_CAP: usize = 64 * 1024;
+
+/// `window_list` lines cap here — a busy desktop can enumerate
+/// hundreds of windows and the model only needs the front of the
+/// z-order anyway; the tail is summarized as "+N more".
+const WINDOW_LIST_CAP: usize = 50;
 
 /// `http://`/`https://` prefix check, ASCII-case-insensitive (URL
 /// schemes are case-insensitive per RFC 3986). `get(..n)` returns
@@ -111,10 +116,119 @@ fn open_app(args: &Value) -> Result<ToolOutput, String> {
     })
 }
 
+/// `notify` needs the plugin's managed state, reachable only through a
+/// real `AppHandle` — `ctx.app` is `None` in tests, so validation runs
+/// BEFORE the context check and the missing-app error stays honest.
+/// `body` is optional per the spec; a present-but-non-string body is
+/// rejected rather than silently dropped.
+fn notify(args: &Value, ctx: &ToolContext) -> Result<ToolOutput, String> {
+    use tauri_plugin_notification::NotificationExt;
+
+    let title = args["title"].as_str().ok_or("notify: missing \"title\"")?;
+    let title = title.trim();
+    if title.is_empty() {
+        return Err("notify: empty \"title\"".into());
+    }
+    let body = match &args["body"] {
+        Value::Null => "",
+        Value::String(s) => s.trim(),
+        _ => return Err("notify: \"body\" must be a string".into()),
+    };
+    let app = ctx
+        .app
+        .as_ref()
+        .ok_or("notifications unavailable in this context")?;
+    app.notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .show()
+        .map_err(|e| format!("notify: {e}"))?;
+    Ok(ToolOutput {
+        content: format!("notification shown: {title}"),
+        image_jpeg: None,
+    })
+}
+
+/// `insert_text` types into whatever field is focused — enigo posts
+/// Unicode key events through the OS input pipeline, so shortcuts and
+/// dead keys behave like real typing. macOS gates this behind
+/// Accessibility permission: `Enigo::new` surfaces that as
+/// `NewConError::NoPermission` (and may show the system consent
+/// prompt on first use) — either way the model gets an honest error,
+/// never a panic.
+fn insert_text(args: &Value) -> Result<ToolOutput, String> {
+    use enigo::{Enigo, Keyboard, Settings};
+
+    let text = args["text"].as_str().ok_or("insert_text: missing \"text\"")?;
+    let mut enigo = Enigo::new(&Settings::default())
+        .map_err(|e| format!("insert_text: failed to connect to input: {e}"))?;
+    enigo
+        .text(text)
+        .map_err(|e| format!("insert_text: failed to type: {e}"))?;
+    Ok(ToolOutput {
+        content: format!("typed {} chars", text.chars().count()),
+        image_jpeg: None,
+    })
+}
+
+/// `window_list` takes no arguments. The os layer returns `(app,
+/// title)` pairs in z-order; untitled windows still list (the model
+/// should know they exist) and the cap keeps a busy desktop inside the
+/// context budget — a truncated tail is announced, never silent.
+fn window_list(_args: &Value) -> Result<ToolOutput, String> {
+    let windows = os::window_list()?;
+    if windows.is_empty() {
+        return Ok(ToolOutput {
+            content: "no windows found".into(),
+            image_jpeg: None,
+        });
+    }
+    let mut lines: Vec<String> = windows
+        .iter()
+        .take(WINDOW_LIST_CAP)
+        .map(|(app, title)| {
+            let title = title.trim();
+            if title.is_empty() {
+                format!("{app} — (untitled window)")
+            } else {
+                format!("{app} — {title}")
+            }
+        })
+        .collect();
+    if windows.len() > WINDOW_LIST_CAP {
+        lines.push(format!("… and {} more", windows.len() - WINDOW_LIST_CAP));
+    }
+    Ok(ToolOutput {
+        content: lines.join("\n"),
+        image_jpeg: None,
+    })
+}
+
+/// `screen_capture` grabs a fresh frame through the same one-shot seam
+/// the ask pipeline uses (`ctx.shot` = `capture::shot_fullscreen` in
+/// prod). `Ok(None)` means the OS call succeeded but delivered no
+/// pixels — reported as an error because the model asked for an image
+/// and got nothing. The JPEG rides `image_jpeg` so adapters serialize
+/// it natively instead of base64-inlining it into `content`.
+fn screen_capture(_args: &Value, ctx: &ToolContext) -> Result<ToolOutput, String> {
+    let frame = (ctx.shot)()
+        .map_err(|e| format!("screen_capture: {e}"))?
+        .ok_or("screen_capture: capture returned no frame")?;
+    Ok(ToolOutput {
+        content: format!(
+            "screenshot captured ({}x{}, {} bytes jpeg)",
+            frame.width,
+            frame.height,
+            frame.jpeg.len()
+        ),
+        image_jpeg: Some(frame.jpeg),
+    })
+}
+
 /// `(spec_factory, run)` — CATALOG order = advertise + Settings order.
-/// The clipboard/open runners are live; `notify`, `insert_text`,
-/// `window_list` and `screen_capture` still error honestly until
-/// Task 9 (nothing advertises tools to the model until Task 10 anyway).
+/// All eight runners are live; nothing advertises tools to the model
+/// until Task 10 anyway.
 pub(crate) static CATALOG: &[(fn() -> ToolSpec, ToolRun)] = &[
     (
         || spec(
@@ -169,7 +283,7 @@ pub(crate) static CATALOG: &[(fn() -> ToolSpec, ToolRun)] = &[
                 &["title"],
             ),
         ),
-        |_, _| Err("not implemented".into()),
+        |args, ctx| notify(args, ctx),
     ),
     (
         || spec(
@@ -180,7 +294,7 @@ pub(crate) static CATALOG: &[(fn() -> ToolSpec, ToolRun)] = &[
                 &["text"],
             ),
         ),
-        |_, _| Err("not implemented".into()),
+        |args, _ctx| insert_text(args),
     ),
     (
         || spec(
@@ -188,7 +302,7 @@ pub(crate) static CATALOG: &[(fn() -> ToolSpec, ToolRun)] = &[
             "List open windows and their owning apps.",
             obj(json!({}), &[]),
         ),
-        |_, _| Err("not implemented".into()),
+        |args, _ctx| window_list(args),
     ),
     (
         || spec(
@@ -196,7 +310,7 @@ pub(crate) static CATALOG: &[(fn() -> ToolSpec, ToolRun)] = &[
             "Capture a fresh screenshot of the primary display.",
             obj(json!({}), &[]),
         ),
-        |_, _| Err("not implemented".into()),
+        |args, ctx| screen_capture(args, ctx),
     ),
 ];
 
@@ -379,6 +493,33 @@ mod os {
     pub(super) fn open_app(name: &str) -> Result<(), String> {
         command_status("open", &["-a", name])
     }
+
+    /// `(app name, window title)` for every window the ScreenCaptureKit
+    /// picker would offer, in enumeration order. Reuses
+    /// `capture::macos::pick_window_ok` so the list matches what
+    /// `screen_capture`/the picker consider real windows: on-screen,
+    /// layer 0, ≥140×100, owned by another process. `SCShareableContent`
+    /// may withhold other apps' titles without screen-recording
+    /// consent — untitled entries degrade to the "(untitled window)"
+    /// label in the core rather than failing the whole list.
+    pub(super) fn window_list() -> Result<Vec<(String, String)>, String> {
+        use screencapturekit::shareable_content::SCShareableContent;
+
+        let content = SCShareableContent::get().map_err(|e| format!("window_list: {e}"))?;
+        let own_pid = std::process::id() as i32;
+        let mut out = Vec::new();
+        for w in content.windows() {
+            let Some(app) = crate::capture::macos::pick_window_ok(&w, own_pid) else {
+                continue;
+            };
+            let title = w
+                .title()
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or_default();
+            out.push((app.application_name(), title));
+        }
+        Ok(out)
+    }
 }
 
 /// Windows — PowerShell for the clipboard (`Get-Clipboard`/`Set-Clipboard`
@@ -449,6 +590,42 @@ mod os {
     pub(super) fn open_app(name: &str) -> Result<(), String> {
         start(name)
     }
+
+    /// `(process name, window title)` for every capturable window.
+    /// `Window::enumerate` IS `EnumWindows` + `IsWindowVisible` +
+    /// tool-window/child filtering under the hood — the same wrapper
+    /// `capture/windows.rs` builds its picker on, so no raw Win32 or
+    /// extra `windows`-crate features are needed here.
+    /// `process_name` resolves the owning exe for the "app" half.
+    /// Same eligibility rule as `pick_candidates`: not ours, ≥140×100.
+    pub(super) fn window_list() -> Result<Vec<(String, String)>, String> {
+        use windows_capture::window::Window;
+
+        /// Same minimums as the macOS `pick_window_ok` — drops
+        /// palette/tooling slivers on both platforms.
+        const PICK_MIN_W: i32 = 140;
+        const PICK_MIN_H: i32 = 100;
+
+        let own_pid = std::process::id();
+        let mut out = Vec::new();
+        for w in Window::enumerate().map_err(|e| format!("window_list: {e}"))? {
+            // `enumerate` already keeps only `is_valid()` windows;
+            // re-check anyway — HWNDs can go stale between listing
+            // and use, same defensive posture as `pick_candidates`.
+            if !w.is_valid() || w.process_id().map(|p| p == own_pid).unwrap_or(false) {
+                continue;
+            }
+            let (width, height) = (w.width().unwrap_or(0), w.height().unwrap_or(0));
+            if width < PICK_MIN_W || height < PICK_MIN_H {
+                continue;
+            }
+            out.push((
+                w.process_name().unwrap_or_else(|_| "unknown".into()),
+                w.title().unwrap_or_default(),
+            ));
+        }
+        Ok(out)
+    }
 }
 
 /// Linux — clipboard tooling splits by session: Wayland (`wl-clipboard`)
@@ -512,6 +689,13 @@ mod os {
     pub(super) fn open_app(name: &str) -> Result<(), String> {
         let id = desktop_id_for(name).unwrap_or_else(|| name.to_string());
         command_status("gtk-launch", &[&id])
+    }
+
+    /// No portable window enumeration on Linux — `xdotool`/`wmctrl`
+    /// cover X11 only and need the right tool installed per session;
+    /// a shell-out that half-works is worse than an honest unsupported.
+    pub(super) fn window_list() -> Result<Vec<(String, String)>, String> {
+        Err("window_list is not supported on Linux yet".into())
     }
 
     /// Scan the applications dirs (user-local first — it overrides
@@ -689,5 +873,108 @@ mod tests {
             "clipboard roundtrip lost the sentinel: {:?}",
             out.content
         );
+    }
+
+    /// `notify` validates args before touching `ctx.app` — tests have
+    /// `app: None`, so a well-formed call must reach the honest
+    /// "unavailable in this context" error, never a panic or stub.
+    #[test]
+    fn notify_requires_title_and_string_body() {
+        assert_eq!(
+            notify(&json!({}), &test_ctx()).unwrap_err(),
+            "notify: missing \"title\""
+        );
+        assert!(notify(&json!({"title": 42}), &test_ctx()).is_err());
+        assert!(notify(&json!({"title": ""}), &test_ctx()).is_err());
+        assert!(notify(&json!({"title": "   "}), &test_ctx()).is_err());
+        // `body` is optional, but a present non-string is rejected —
+        // silently dropping it would lie about what was shown.
+        assert!(notify(&json!({"title": "hi", "body": 7}), &test_ctx()).is_err());
+        // Valid args + no AppHandle → the honest context error.
+        assert_eq!(
+            notify(&json!({"title": "hi"}), &test_ctx()).unwrap_err(),
+            "notifications unavailable in this context"
+        );
+        assert_eq!(
+            notify(&json!({"title": "hi", "body": "there"}), &test_ctx())
+                .unwrap_err(),
+            "notifications unavailable in this context"
+        );
+    }
+
+    /// `insert_text` validation only — actually typing needs a focused
+    /// field plus OS input permission, neither of which a unit test
+    /// can provide honestly.
+    #[test]
+    fn insert_text_requires_text() {
+        assert_eq!(
+            insert_text(&json!({})).unwrap_err(),
+            "insert_text: missing \"text\""
+        );
+        assert!(insert_text(&json!({"text": 42})).is_err());
+        assert!(insert_text(&json!({"text": null})).is_err());
+    }
+
+    /// `screen_capture` goes through the injected `shot` seam — a fake
+    /// Frame proves the jpeg rides `image_jpeg` and the dims/bytes land
+    /// in `content`, with no display or permission involved.
+    #[test]
+    fn screen_capture_returns_frame_as_image_jpeg() {
+        use crate::capture::Frame;
+
+        let ctx = ToolContext {
+            app: None,
+            shot: || {
+                Ok(Some(Frame {
+                    jpeg: vec![1, 2, 3],
+                    width: 2,
+                    height: 1,
+                    ts: 0,
+                    hash: 0,
+                }))
+            },
+        };
+        let out = screen_capture(&json!({}), &ctx).unwrap();
+        assert_eq!(out.image_jpeg, Some(vec![1, 2, 3]));
+        assert!(out.content.contains("2x1"), "content: {}", out.content);
+        assert!(out.content.contains("3 bytes"), "content: {}", out.content);
+    }
+
+    /// `Ok(None)` (capture succeeded, no pixels) and `Err` (permission
+    /// denied etc.) are both honest tool errors — the model asked for
+    /// an image and must not be told it got one.
+    #[test]
+    fn screen_capture_none_and_err_are_errors() {
+        let none_ctx = ToolContext {
+            app: None,
+            shot: || Ok(None),
+        };
+        assert!(screen_capture(&json!({}), &none_ctx).is_err());
+        let err_ctx = ToolContext {
+            app: None,
+            shot: || Err(anyhow::anyhow!("screen recording denied")),
+        };
+        assert!(screen_capture(&json!({}), &err_ctx).is_err());
+    }
+
+    /// The four Task-9 tools must be wired to real cores — a leftover
+    /// `Err("not implemented")` stub fails this on purpose. Arg-less
+    /// calls exercise validation/OS paths only; nothing here asserts
+    /// platform success (permissions, focused fields, real windows).
+    #[test]
+    fn task9_catalog_runners_are_wired() {
+        for &(spec_fn, run) in CATALOG {
+            let name = spec_fn().name;
+            if !matches!(
+                name.as_str(),
+                "notify" | "insert_text" | "window_list" | "screen_capture"
+            ) {
+                continue;
+            }
+            let result = run(&json!({}), &test_ctx());
+            if let Err(e) = result {
+                assert_ne!(e, "not implemented", "{name} still stubbed");
+            }
+        }
     }
 }

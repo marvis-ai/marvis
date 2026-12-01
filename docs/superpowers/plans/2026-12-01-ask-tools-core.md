@@ -310,27 +310,19 @@ Signature gains `tools: &[ToolSpec]`. The `input` array becomes flat-mapped (one
                     }
                 }
                 // Spill: image-bearing results (screen_capture) can't
-                // ride function_call_output — emit one user message
-                // item carrying them as input_image parts, plus any
-                // non-ToolResult parts in the same message.
-                let spill_text: String = m.content.iter().filter_map(|p| match p {
-                    ContentPart::ToolResult(r) if r.image_jpeg.is_some() => {
-                        Some(format!("[tool {:?} image follows]", r.name))
-                    }
-                    _ => None,
-                }).collect();
-                let spill_imgs: Vec<&ContentPart> = m.content.iter()
-                    .filter_map(|p| match p {
-                        ContentPart::ToolResult(r) => r.image_jpeg.as_ref()
-                            .map(|j| ContentPart::ImageJpeg(j.clone()))
-                            .as_ref().map(|_| p), // placeholder — see below
-                        _ => None,
-                    }).collect();
-                // Build the spill item directly — images come from
-                // ToolResult.image_jpeg fields, not sibling parts.
+                // ride function_call_output — emit ONE user message
+                // item after the outputs carrying input_text markers +
+                // input_image parts for each spilled jpeg.
                 let mut spill_parts: Vec<Value> = Vec::new();
-                if !spill_text.is_empty() {
-                    spill_parts.push(json!({"type":"input_text","text":spill_text}));
+                for p in &m.content {
+                    if let ContentPart::ToolResult(r) = p {
+                        if r.image_jpeg.is_some() {
+                            spill_parts.push(json!({
+                                "type": "input_text",
+                                "text": format!("[tool {:?} image follows]", r.name),
+                            }));
+                        }
+                    }
                 }
                 for p in &m.content {
                     if let ContentPart::ToolResult(r) = p {
@@ -342,17 +334,26 @@ Signature gains `tools: &[ToolSpec]`. The `input` array becomes flat-mapped (one
                         }
                     }
                 }
+                // Sibling non-ToolResult parts (defensive — the loop
+                // never emits them today).
+                for p in &m.content {
+                    match p {
+                        ContentPart::Text(t) => spill_parts.push(json!({"type":"input_text","text":t})),
+                        ContentPart::ImageJpeg(b) => spill_parts.push(json!({
+                            "type":"input_image",
+                            "image_url": format!("data:image/jpeg;base64,{}", B64.encode(b)),
+                        })),
+                        _ => {}
+                    }
+                }
                 if !spill_parts.is_empty() {
                     input.push(json!({"type":"message","role":"user","content":spill_parts}));
                 }
-                let _ = spill_imgs; // remove — kept only to show the dead end
             }
             _ => input.push(responses_message_item(m.role.as_str(), &m.content)),
         }
     }
 ```
-
-(Clean that up when writing — the spill block should be: collect `spill_parts` from image-bearing ToolResults + any Text/ImageJpeg sibling parts, emit ONE user message item when non-empty. No dead `spill_imgs`.)
 
 Extract the existing per-message content logic into:
 
@@ -660,10 +661,12 @@ pub(crate) struct ToolOutput {
 /// What a built-in needs at execution time — `app` covers plugin calls
 /// (notifications); `shot` is the one-shot screenshot seam
 /// (`crate::capture::shot_fullscreen` in prod, stubbed in tests — same
-/// pattern as `ScreenInput::shot`).
+/// pattern as `ScreenInput::shot`). `app` is `Option` because `AppHandle`
+/// has no test constructor — prod always `Some`, tests `None` (notify
+/// errors honestly on `None`).
 #[derive(Clone)]
 pub(crate) struct ToolContext {
-    pub app: AppHandle,
+    pub app: Option<AppHandle>,
     pub shot: fn() -> anyhow::Result<Option<Frame>>,
 }
 
@@ -995,7 +998,7 @@ Replace the four stubs. Tests: arg validation per tool (`missing text`/`bad url`
 - Modify: `Cargo.toml` (`tauri-plugin-notification = "2"`, `enigo = "0.6"`; windows target features if needed), `lib.rs` (`.plugin(tauri_plugin_notification::init())` in `run()`), `capabilities/default.json` (`"notification:default"`), `tools/builtins.rs`
 - Test: same file
 
-- [ ] **Step 1: `notify`** — `ctx.app.notification().builder().title(t).body(b).show()` via `tauri_plugin_notification::NotificationExt`; map err → String.
+- [ ] **Step 1: `notify`** — needs `ctx.app`: `let app = ctx.app.as_ref().ok_or("notifications unavailable in this context")?;` then `app.notification().builder().title(t).body(b).show()` via `tauri_plugin_notification::NotificationExt`; map err → String.
 
 - [ ] **Step 2: `window_list`** — macOS: `screencapturekit`'s `SCShareableContent::get()?.windows()` filtered like `pick_window_ok` (on-screen, layer 0, has owning app) → `"<app> — <title>"` lines, cap ~50. Windows: `EnumWindows`+`GetWindowTextW`+`IsWindowVisible` via the `windows` crate (add `Win32_System_Threading` feature for process names if needed — check `Cargo.toml` windows features). Linux: `Err("window_list is not supported on Linux yet")`.
 
@@ -1306,8 +1309,8 @@ In `kick`'s config-lock tuple (:678-734), add a 7th element `tool_specs: Vec<Too
         let tool_run = (!tool_specs.is_empty()).then(|| tools::ToolRunConfig {
             specs: tool_specs,
             registry: Arc::clone(&deps.tools),
-            ctx: tools::ToolContext {
-                app: app.clone(),
+            ctx: crate::tools::ToolContext {
+                app: Some(app.clone()),
                 shot: crate::capture::shot_fullscreen,
             },
             pending: Arc::clone(&svc.pending_tools),

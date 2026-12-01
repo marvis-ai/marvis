@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 
 use super::{
     check_status, stream_sse, ChatMessage, ContentPart, LlmError, ParsedLine, Provider, Role,
-    StreamReply, TokenUsage, CONNECT_TIMEOUT, VALIDATE_TIMEOUT,
+    StreamReply, TokenUsage, ToolSpec, CONNECT_TIMEOUT, VALIDATE_TIMEOUT,
 };
 
 const MODELS_URL: &str = "https://generativelanguage.googleapis.com/v1beta/models";
@@ -70,6 +70,7 @@ impl GeminiProvider {
                 input: u["promptTokenCount"].as_u64(),
                 output: u["candidatesTokenCount"].as_u64(),
             }),
+            tool: vec![],
         })
     }
 
@@ -88,7 +89,8 @@ impl GeminiProvider {
 
     /// Wire body: `{system_instruction?, contents}` — system text goes to
     /// `system_instruction.parts`, and the assistant role is `"model"`.
-    fn request_body(&self, msgs: &[ChatMessage]) -> Value {
+    /// `tools` is accepted now but serialized in a later task.
+    fn request_body(&self, msgs: &[ChatMessage], _tools: &[ToolSpec]) -> Value {
         let system: Vec<&str> = msgs
             .iter()
             .filter(|m| m.role == Role::System)
@@ -118,6 +120,11 @@ impl GeminiProvider {
                                 "data": B64.encode(bytes),
                             },
                         }),
+                        // Tool parts serialize in Tasks 2-6 — unreachable
+                        // until the agentic loop produces them.
+                        ContentPart::ToolCall(_) | ContentPart::ToolResult(_) => {
+                            json!({"text": ""})
+                        }
                     })
                     .collect();
                 json!({"role": role, "parts": parts})
@@ -135,6 +142,7 @@ impl GeminiProvider {
     async fn stream_chat_inner(
         &self,
         msgs: &[ChatMessage],
+        tools: &[ToolSpec],
         on_token: &mut (dyn FnMut(&str) + Send),
     ) -> Result<StreamReply, LlmError> {
         let key = self.api_key.as_deref().ok_or(LlmError::Auth)?;
@@ -142,7 +150,7 @@ impl GeminiProvider {
             .client
             .post(self.stream_url())
             .header("x-goog-api-key", key)
-            .json(&self.request_body(msgs));
+            .json(&self.request_body(msgs, tools));
         stream_sse(req, Self::parse_event, on_token).await
     }
 
@@ -174,9 +182,10 @@ impl Provider for GeminiProvider {
     fn stream_chat<'a>(
         &'a self,
         msgs: &'a [ChatMessage],
+        tools: &'a [ToolSpec],
         on_token: &'a mut (dyn FnMut(&str) + Send),
     ) -> Pin<Box<dyn Future<Output = Result<StreamReply, LlmError>> + Send + 'a>> {
-        Box::pin(async move { self.stream_chat_inner(msgs, on_token).await })
+        Box::pin(async move { self.stream_chat_inner(msgs, tools, on_token).await })
     }
 
     fn validate<'a>(&'a self) -> Pin<Box<dyn Future<Output = Result<(), LlmError>> + Send + 'a>> {
@@ -236,11 +245,14 @@ mod tests {
         // Gemini takes system text in `system_instruction.parts`, and its
         // assistant role is "model" — not "assistant".
         let p = GeminiProvider::new(None, "gemini-2.0-flash".into());
-        let body = p.request_body(&[
-            ChatMessage::text(Role::System, "be brief"),
-            ChatMessage::text(Role::User, "hi"),
-            ChatMessage::text(Role::Assistant, "hello"),
-        ]);
+        let body = p.request_body(
+            &[
+                ChatMessage::text(Role::System, "be brief"),
+                ChatMessage::text(Role::User, "hi"),
+                ChatMessage::text(Role::Assistant, "hello"),
+            ],
+            &[],
+        );
         assert_eq!(body["system_instruction"]["parts"][0]["text"], "be brief");
         let roles: Vec<&str> = body["contents"]
             .as_array()
@@ -254,7 +266,7 @@ mod tests {
     #[test]
     fn gemini_body_encodes_images_as_inline_data() {
         let p = GeminiProvider::new(None, "gemini-2.0-flash".into());
-        let body = p.request_body(&[ChatMessage::user_with_image("see", vec![1, 2, 3])]);
+        let body = p.request_body(&[ChatMessage::user_with_image("see", vec![1, 2, 3])], &[]);
         assert_eq!(
             body["contents"][0]["parts"][1]["inline_data"],
             serde_json::json!({"mime_type": "image/jpeg", "data": "AQID"})

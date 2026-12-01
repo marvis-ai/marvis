@@ -65,6 +65,7 @@ impl Provider for MockProvider {
     fn stream_chat<'a>(
         &'a self,
         msgs: &'a [ChatMessage],
+        _tools: &'a [ToolSpec],
         on_token: &'a mut (dyn FnMut(&str) + Send),
     ) -> Pin<Box<dyn Future<Output = Result<StreamReply, LlmError>> + Send + 'a>> {
         self.calls.lock().push(msgs.to_vec());
@@ -81,7 +82,11 @@ impl Provider for MockProvider {
                         on_token(t);
                         full.push_str(t);
                     }
-                    Ok(StreamReply { full, usage: None })
+                    Ok(StreamReply {
+                        full,
+                        usage: None,
+                        tool_calls: vec![],
+                    })
                 }
                 Behavior::TokensUsage(tokens, usage) => {
                     let mut full = String::new();
@@ -92,6 +97,7 @@ impl Provider for MockProvider {
                     Ok(StreamReply {
                         full,
                         usage: Some(usage),
+                        tool_calls: vec![],
                     })
                 }
                 Behavior::Fail(e) => Err(e),
@@ -153,6 +159,7 @@ impl Provider for BarrierProvider {
     fn stream_chat<'a>(
         &'a self,
         msgs: &'a [ChatMessage],
+        _tools: &'a [ToolSpec],
         _on_token: &'a mut (dyn FnMut(&str) + Send),
     ) -> Pin<Box<dyn Future<Output = Result<StreamReply, LlmError>> + Send + 'a>> {
         self.calls.lock().push(msgs.to_vec());
@@ -172,6 +179,7 @@ impl Provider for BarrierProvider {
             Ok(StreamReply {
                 full: reply,
                 usage: None,
+                tool_calls: vec![],
             })
         })
     }

@@ -123,7 +123,7 @@ pub(super) async fn stream_candidate(
     );
     let mut retried = false;
     loop {
-        match stream_once(provider, &msgs, emit, cancel, &mut streaming).await {
+        match stream_once(provider, &msgs, &[], emit, cancel, &mut streaming).await {
             StreamOutcome::Done(reply) => return CandidateOutcome::Done(reply),
             StreamOutcome::Cancelled => return CandidateOutcome::Cancelled,
             StreamOutcome::Failed(e) => {
@@ -211,9 +211,12 @@ pub(super) enum StreamOutcome {
 /// the multimodal retry so it fires at most once per send) and
 /// `ask:chunk` per token. `on_token` re-checks `is_cancelled` itself —
 /// a token racing the cancellation must never reach the webview.
+/// `tools` is the advertised tool slice — `&[]` until the agentic loop
+/// wires the real specs through `stream_candidate`.
 pub(super) async fn stream_once(
     provider: &dyn Provider,
     msgs: &[ChatMessage],
+    tools: &[ToolSpec],
     emit: &(dyn Fn(&str, serde_json::Value) + Send + Sync),
     cancel: &CancellationToken,
     streaming: &mut bool,
@@ -230,7 +233,7 @@ pub(super) async fn stream_once(
     };
     tokio::select! {
         _ = cancel.cancelled() => StreamOutcome::Cancelled,
-        r = provider.stream_chat(msgs, &mut on_token) => match r {
+        r = provider.stream_chat(msgs, tools, &mut on_token) => match r {
             Ok(reply) => StreamOutcome::Done(reply),
             Err(e) => StreamOutcome::Failed(e),
         },

@@ -28,7 +28,9 @@ use std::pin::Pin;
 use super::openai::{
     chat_request_body, parse_chat_event, parse_responses_event, responses_request_body,
 };
-use super::{ChatMessage, LlmError, Provider, StreamReply, CONNECT_TIMEOUT, VALIDATE_TIMEOUT};
+use super::{
+    ChatMessage, LlmError, Provider, StreamReply, ToolSpec, CONNECT_TIMEOUT, VALIDATE_TIMEOUT,
+};
 
 /// Statuses on `{base}/models` that mean "reachable, but no listing here".
 const MODELS_OPTIONAL_STATUSES: [u16; 2] = [404, 405];
@@ -160,13 +162,14 @@ impl CompatProvider {
     async fn stream_responses(
         &self,
         msgs: &[ChatMessage],
+        tools: &[ToolSpec],
         on_token: &mut (dyn FnMut(&str) + Send),
         allow_fallback: bool,
     ) -> Result<StreamReply, LlmError> {
         self.preflight()?;
         let req = self
             .authed(self.client.post(self.url("responses")?))
-            .json(&responses_request_body(&self.model, msgs));
+            .json(&responses_request_body(&self.model, msgs, tools));
         if !allow_fallback {
             return super::stream_sse(req, parse_responses_event, on_token).await;
         }
@@ -175,7 +178,7 @@ impl CompatProvider {
         let resp = match super::check_status(resp).await {
             Ok(resp) => resp,
             Err(err) if responses_unsupported(&err) => {
-                return self.stream_legacy_chat(msgs, on_token).await;
+                return self.stream_legacy_chat(msgs, tools, on_token).await;
             }
             Err(err) => return Err(err),
         };
@@ -185,24 +188,26 @@ impl CompatProvider {
     async fn stream_legacy_chat(
         &self,
         msgs: &[ChatMessage],
+        tools: &[ToolSpec],
         on_token: &mut (dyn FnMut(&str) + Send),
     ) -> Result<StreamReply, LlmError> {
         self.preflight()?;
         let req = self
             .authed(self.client.post(self.url("chat/completions")?))
-            .json(&chat_request_body(&self.model, msgs));
+            .json(&chat_request_body(&self.model, msgs, tools));
         super::stream_sse(req, parse_chat_event, on_token).await
     }
 
     async fn stream_chat_inner(
         &self,
         msgs: &[ChatMessage],
+        tools: &[ToolSpec],
         on_token: &mut (dyn FnMut(&str) + Send),
     ) -> Result<StreamReply, LlmError> {
         match self.api_mode {
-            CompatApiMode::Chat => self.stream_legacy_chat(msgs, on_token).await,
-            CompatApiMode::Responses => self.stream_responses(msgs, on_token, false).await,
-            CompatApiMode::Auto => self.stream_responses(msgs, on_token, true).await,
+            CompatApiMode::Chat => self.stream_legacy_chat(msgs, tools, on_token).await,
+            CompatApiMode::Responses => self.stream_responses(msgs, tools, on_token, false).await,
+            CompatApiMode::Auto => self.stream_responses(msgs, tools, on_token, true).await,
         }
     }
 
@@ -266,9 +271,10 @@ impl Provider for CompatProvider {
     fn stream_chat<'a>(
         &'a self,
         msgs: &'a [ChatMessage],
+        tools: &'a [ToolSpec],
         on_token: &'a mut (dyn FnMut(&str) + Send),
     ) -> Pin<Box<dyn Future<Output = Result<StreamReply, LlmError>> + Send + 'a>> {
-        Box::pin(async move { self.stream_chat_inner(msgs, on_token).await })
+        Box::pin(async move { self.stream_chat_inner(msgs, tools, on_token).await })
     }
 
     fn validate<'a>(&'a self) -> Pin<Box<dyn Future<Output = Result<(), LlmError>> + Send + 'a>> {
@@ -556,7 +562,7 @@ mod tests {
         let mut tokens: Vec<String> = Vec::new();
         let mut on_token = |t: &str| tokens.push(t.to_string());
         let reply = p
-            .stream_chat(&[ChatMessage::text(Role::User, "hi")], &mut on_token)
+            .stream_chat(&[ChatMessage::text(Role::User, "hi")], &[], &mut on_token)
             .await
             .unwrap();
         assert_eq!(reply.full, "Hey");
@@ -576,7 +582,7 @@ mod tests {
         let p = CompatProvider::new(None, "m".into(), Some(base), CompatApiMode::Responses);
         let mut on_token = |t: &str| panic!("emitted {t:?} from a missing route");
         let err = p
-            .stream_chat(&[ChatMessage::text(Role::User, "hi")], &mut on_token)
+            .stream_chat(&[ChatMessage::text(Role::User, "hi")], &[], &mut on_token)
             .await
             .unwrap_err();
         assert!(matches!(err, LlmError::Http { status: 404, .. }), "{err:?}");
@@ -594,7 +600,7 @@ mod tests {
         let mut tokens: Vec<String> = Vec::new();
         let mut on_token = |t: &str| tokens.push(t.to_string());
         let reply = p
-            .stream_chat(&[ChatMessage::text(Role::User, "hi")], &mut on_token)
+            .stream_chat(&[ChatMessage::text(Role::User, "hi")], &[], &mut on_token)
             .await
             .unwrap();
         assert_eq!(reply.full, "Hey");
@@ -616,7 +622,7 @@ mod tests {
         let mut tokens: Vec<String> = Vec::new();
         let mut on_token = |t: &str| tokens.push(t.to_string());
         let reply = p
-            .stream_chat(&[ChatMessage::text(Role::User, "hi")], &mut on_token)
+            .stream_chat(&[ChatMessage::text(Role::User, "hi")], &[], &mut on_token)
             .await
             .unwrap();
         assert_eq!(reply.full, "Hey");
@@ -635,7 +641,7 @@ mod tests {
         let mut tokens: Vec<String> = Vec::new();
         let mut on_token = |t: &str| tokens.push(t.to_string());
         let err = p
-            .stream_chat(&[ChatMessage::text(Role::User, "hi")], &mut on_token)
+            .stream_chat(&[ChatMessage::text(Role::User, "hi")], &[], &mut on_token)
             .await
             .unwrap_err();
         assert!(matches!(err, LlmError::Http { status: 0, .. }), "{err:?}");
@@ -699,7 +705,7 @@ mod tests {
         assert!(matches!(err, LlmError::NoEndpoint), "{err:?}");
         let mut on_token = |t: &str| panic!("emitted {t:?} without an endpoint");
         let err = p
-            .stream_chat(&[ChatMessage::text(Role::User, "hi")], &mut on_token)
+            .stream_chat(&[ChatMessage::text(Role::User, "hi")], &[], &mut on_token)
             .await
             .unwrap_err();
         assert!(matches!(err, LlmError::NoEndpoint), "{err:?}");
@@ -707,7 +713,7 @@ mod tests {
 
     #[test]
     fn body_reuses_the_openai_wire_format() {
-        let body = chat_request_body("llama-3.3-70b", &[ChatMessage::text(Role::User, "hi")]);
+        let body = chat_request_body("llama-3.3-70b", &[ChatMessage::text(Role::User, "hi")], &[]);
         assert_eq!(body["model"], "llama-3.3-70b");
         assert_eq!(body["stream"], true);
         assert_eq!(body["messages"][0]["role"], "user");
@@ -756,7 +762,7 @@ mod tests {
         assert!(matches!(p.validate().await, Err(LlmError::Auth)));
         let mut on_token = |t: &str| panic!("emitted {t:?} without a key");
         assert!(matches!(
-            p.stream_chat(&[ChatMessage::text(Role::User, "hi")], &mut on_token)
+            p.stream_chat(&[ChatMessage::text(Role::User, "hi")], &[], &mut on_token)
                 .await,
             Err(LlmError::Auth)
         ));

@@ -107,7 +107,9 @@ use tokio_util::sync::CancellationToken;
 use crate::capture::{Frame, RingBuffer};
 use crate::config::Config;
 use crate::keystore::Keystore;
-use crate::llm::{ChatMessage, ContentPart, LlmError, Provider, Role, StreamReply, TokenUsage};
+use crate::llm::{
+    ChatMessage, ContentPart, LlmError, Provider, Role, StreamReply, TokenUsage, ToolSpec,
+};
 use crate::memory::{MemoryHook, MemoryService};
 use crate::prompts::{bounded_compaction, live_system_prompt_with_profile, live_user_prompt};
 use crate::screen_read;

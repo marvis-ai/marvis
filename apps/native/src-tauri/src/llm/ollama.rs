@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 use super::{
     check_status, stream_ndjson, ChatMessage, ContentPart, LlmError, ParsedLine, Provider,
-    StreamReply, TokenUsage, CONNECT_TIMEOUT, VALIDATE_TIMEOUT,
+    StreamReply, TokenUsage, ToolSpec, CONNECT_TIMEOUT, VALIDATE_TIMEOUT,
 };
 
 const CHAT_URL: &str = "http://localhost:11434/api/chat";
@@ -61,6 +61,7 @@ impl OllamaProvider {
                     output: v["eval_count"].as_u64(),
                 },
             ),
+            tool: vec![],
         })
     }
 
@@ -73,8 +74,9 @@ impl OllamaProvider {
 
     /// Wire body: `{model, stream, messages}` — plain string content,
     /// system stays a message, images go in a separate `images` array
-    /// (included only when present).
-    fn request_body(&self, msgs: &[ChatMessage]) -> Value {
+    /// (included only when present). `tools` is accepted now but
+    /// serialized in a later task.
+    fn request_body(&self, msgs: &[ChatMessage], _tools: &[ToolSpec]) -> Value {
         let messages: Vec<Value> = msgs
             .iter()
             .map(|m| {
@@ -107,10 +109,14 @@ impl OllamaProvider {
     async fn stream_chat_inner(
         &self,
         msgs: &[ChatMessage],
+        tools: &[ToolSpec],
         on_token: &mut (dyn FnMut(&str) + Send),
     ) -> Result<StreamReply, LlmError> {
         // No api_key — Ollama is a local daemon with no auth header.
-        let req = self.client.post(CHAT_URL).json(&self.request_body(msgs));
+        let req = self
+            .client
+            .post(CHAT_URL)
+            .json(&self.request_body(msgs, tools));
         stream_ndjson(req, Self::parse_event, on_token).await
     }
 
@@ -137,9 +143,10 @@ impl Provider for OllamaProvider {
     fn stream_chat<'a>(
         &'a self,
         msgs: &'a [ChatMessage],
+        tools: &'a [ToolSpec],
         on_token: &'a mut (dyn FnMut(&str) + Send),
     ) -> Pin<Box<dyn Future<Output = Result<StreamReply, LlmError>> + Send + 'a>> {
-        Box::pin(async move { self.stream_chat_inner(msgs, on_token).await })
+        Box::pin(async move { self.stream_chat_inner(msgs, tools, on_token).await })
     }
 
     fn validate<'a>(&'a self) -> Pin<Box<dyn Future<Output = Result<(), LlmError>> + Send + 'a>> {
@@ -200,10 +207,13 @@ mod tests {
         // Ollama takes plain string content (system stays a message) plus a
         // separate `images` array — included only when images exist.
         let p = OllamaProvider::new(None, "llama3.2".into());
-        let body = p.request_body(&[
-            ChatMessage::text(Role::System, "be brief"),
-            ChatMessage::user_with_image("see", vec![1, 2, 3]),
-        ]);
+        let body = p.request_body(
+            &[
+                ChatMessage::text(Role::System, "be brief"),
+                ChatMessage::user_with_image("see", vec![1, 2, 3]),
+            ],
+            &[],
+        );
         assert_eq!(body["messages"][0]["role"], "system");
         assert_eq!(body["messages"][0]["content"], "be brief");
         assert!(body["messages"][0].get("images").is_none());

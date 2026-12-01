@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 
 use super::{
     check_status, stream_sse, ChatMessage, ContentPart, LlmError, ParsedLine, Provider,
-    StreamReply, TokenUsage, CONNECT_TIMEOUT, VALIDATE_TIMEOUT,
+    StreamReply, TokenUsage, ToolSpec, CONNECT_TIMEOUT, VALIDATE_TIMEOUT,
 };
 
 const RESPONSES_URL: &str = "https://api.openai.com/v1/responses";
@@ -19,7 +19,8 @@ const MODELS_URL: &str = "https://api.openai.com/v1/models";
 ///
 /// Shared with `llm::compat` — an OpenAI-compatible endpoint speaks this
 /// exact body, so the two adapters differ only in URL and auth rules.
-pub(crate) fn chat_request_body(model: &str, msgs: &[ChatMessage]) -> Value {
+/// `tools` is accepted now but serialized in a later task.
+pub(crate) fn chat_request_body(model: &str, msgs: &[ChatMessage], _tools: &[ToolSpec]) -> Value {
     let messages: Vec<Value> = msgs
         .iter()
         .map(|m| {
@@ -34,6 +35,11 @@ pub(crate) fn chat_request_body(model: &str, msgs: &[ChatMessage]) -> Value {
                             "url": format!("data:image/jpeg;base64,{}", B64.encode(bytes))
                         },
                     }),
+                    // Tool parts serialize in Tasks 2-6 — unreachable
+                    // until the agentic loop produces them.
+                    ContentPart::ToolCall(_) | ContentPart::ToolResult(_) => {
+                        json!({"type": "text", "text": ""})
+                    }
                 })
                 .collect();
             json!({"role": m.role.as_str(), "content": content})
@@ -54,7 +60,12 @@ pub(crate) fn chat_request_body(model: &str, msgs: &[ChatMessage]) -> Value {
 /// Responses wire body: `{model, stream, temperature, max_output_tokens,
 /// input}`. Text-only messages use a plain string; image-bearing messages
 /// use `input_text`/`input_image` parts with JPEGs as `data:` URLs.
-pub(crate) fn responses_request_body(model: &str, msgs: &[ChatMessage]) -> Value {
+/// `tools` is accepted now but serialized in a later task.
+pub(crate) fn responses_request_body(
+    model: &str,
+    msgs: &[ChatMessage],
+    _tools: &[ToolSpec],
+) -> Value {
     let input: Vec<Value> = msgs
         .iter()
         .map(|m| {
@@ -72,6 +83,11 @@ pub(crate) fn responses_request_body(model: &str, msgs: &[ChatMessage]) -> Value
                             "type": "input_image",
                             "image_url": format!("data:image/jpeg;base64,{}", B64.encode(bytes))
                         }),
+                        // Tool parts serialize in Tasks 2-6 — unreachable
+                        // until the agentic loop produces them.
+                        ContentPart::ToolCall(_) | ContentPart::ToolResult(_) => {
+                            json!({"type": "input_text", "text": ""})
+                        }
                     })
                     .collect::<Vec<_>>())
             } else {
@@ -81,6 +97,8 @@ pub(crate) fn responses_request_body(model: &str, msgs: &[ChatMessage]) -> Value
                     .filter_map(|p| match p {
                         ContentPart::Text(t) => Some(t.as_str()),
                         ContentPart::ImageJpeg(_) => None,
+                        // Tool parts serialize in Tasks 2-6.
+                        ContentPart::ToolCall(_) | ContentPart::ToolResult(_) => None,
                     })
                     .collect::<String>())
             };
@@ -120,6 +138,7 @@ pub(crate) fn parse_chat_event(line: &str) -> Result<ParsedLine, LlmError> {
             input: u["prompt_tokens"].as_u64(),
             output: u["completion_tokens"].as_u64(),
         }),
+        tool: vec![],
     })
 }
 
@@ -179,7 +198,11 @@ pub(crate) fn parse_responses_event(line: &str) -> Result<ParsedLine, LlmError> 
         .flatten()
         .filter(|s| !s.is_empty())
         .map(String::from);
-    Ok(ParsedLine { token, usage })
+    Ok(ParsedLine {
+        token,
+        usage,
+        tool: vec![],
+    })
 }
 
 /// `api_key` is `None` when the keystore has no entry for this provider;
@@ -218,13 +241,14 @@ impl OpenAiProvider {
         Self::parse_event(line).ok().and_then(|p| p.token)
     }
 
-    fn request_body(&self, msgs: &[ChatMessage]) -> Value {
-        responses_request_body(&self.model, msgs)
+    fn request_body(&self, msgs: &[ChatMessage], tools: &[ToolSpec]) -> Value {
+        responses_request_body(&self.model, msgs, tools)
     }
 
     async fn stream_chat_inner(
         &self,
         msgs: &[ChatMessage],
+        tools: &[ToolSpec],
         on_token: &mut (dyn FnMut(&str) + Send),
     ) -> Result<StreamReply, LlmError> {
         let key = self.api_key.as_deref().ok_or(LlmError::Auth)?;
@@ -232,7 +256,7 @@ impl OpenAiProvider {
             .client
             .post(RESPONSES_URL)
             .bearer_auth(key)
-            .json(&self.request_body(msgs));
+            .json(&self.request_body(msgs, tools));
         stream_sse(req, Self::parse_event, on_token).await
     }
 
@@ -264,9 +288,10 @@ impl Provider for OpenAiProvider {
     fn stream_chat<'a>(
         &'a self,
         msgs: &'a [ChatMessage],
+        tools: &'a [ToolSpec],
         on_token: &'a mut (dyn FnMut(&str) + Send),
     ) -> Pin<Box<dyn Future<Output = Result<StreamReply, LlmError>> + Send + 'a>> {
-        Box::pin(async move { self.stream_chat_inner(msgs, on_token).await })
+        Box::pin(async move { self.stream_chat_inner(msgs, tools, on_token).await })
     }
 
     fn validate<'a>(&'a self) -> Pin<Box<dyn Future<Output = Result<(), LlmError>> + Send + 'a>> {
@@ -389,11 +414,14 @@ mod tests {
     #[test]
     fn openai_body_uses_responses_input() {
         let p = OpenAiProvider::new(None, "gpt-4o".into());
-        let body = p.request_body(&[
-            ChatMessage::text(Role::System, "be brief"),
-            ChatMessage::text(Role::User, "hi"),
-            ChatMessage::text(Role::Assistant, "hello"),
-        ]);
+        let body = p.request_body(
+            &[
+                ChatMessage::text(Role::System, "be brief"),
+                ChatMessage::text(Role::User, "hi"),
+                ChatMessage::text(Role::Assistant, "hello"),
+            ],
+            &[],
+        );
         assert_eq!(body["model"], "gpt-4o");
         assert_eq!(body["stream"], true);
         assert_eq!(body["max_output_tokens"], 2048);
@@ -411,7 +439,7 @@ mod tests {
     #[test]
     fn openai_body_encodes_images_as_responses_input_parts() {
         let p = OpenAiProvider::new(None, "gpt-4o".into());
-        let body = p.request_body(&[ChatMessage::user_with_image("see", vec![1, 2, 3])]);
+        let body = p.request_body(&[ChatMessage::user_with_image("see", vec![1, 2, 3])], &[]);
         assert_eq!(body["input"][0]["content"][0]["type"], "input_text");
         assert_eq!(body["input"][0]["content"][1]["type"], "input_image");
         assert_eq!(

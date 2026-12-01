@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 
 use super::{
     check_status, stream_sse, ChatMessage, ContentPart, LlmError, ParsedLine, Provider, Role,
-    StreamReply, TokenUsage, CONNECT_TIMEOUT, VALIDATE_TIMEOUT,
+    StreamReply, TokenUsage, ToolSpec, CONNECT_TIMEOUT, VALIDATE_TIMEOUT,
 };
 
 const MESSAGES_URL: &str = "https://api.anthropic.com/v1/messages";
@@ -57,6 +57,7 @@ impl AnthropicProvider {
                     .filter(|s| !s.is_empty())
                     .map(String::from),
                 usage: None,
+                tool: vec![],
             }),
             Some("message_start") => Ok(ParsedLine::usage(TokenUsage {
                 input: v["message"]["usage"]["input_tokens"].as_u64(),
@@ -80,8 +81,9 @@ impl AnthropicProvider {
 
     /// Wire body: `{model, max_tokens, stream, system?, messages}` — system
     /// messages are hoisted into the top-level `system` string (Anthropic
-    /// rejects `role:"system"` inside `messages`).
-    fn request_body(&self, msgs: &[ChatMessage]) -> Value {
+    /// rejects `role:"system"` inside `messages`). `tools` is accepted
+    /// now but serialized in a later task.
+    fn request_body(&self, msgs: &[ChatMessage], _tools: &[ToolSpec]) -> Value {
         let system: Vec<String> = msgs
             .iter()
             .filter(|m| m.role == Role::System)
@@ -109,6 +111,11 @@ impl AnthropicProvider {
                                 "data": B64.encode(bytes),
                             },
                         }),
+                        // Tool parts serialize in Tasks 2-6 — unreachable
+                        // until the agentic loop produces them.
+                        ContentPart::ToolCall(_) | ContentPart::ToolResult(_) => {
+                            json!({"type": "text", "text": ""})
+                        }
                     })
                     .collect();
                 json!({"role": m.role.as_str(), "content": content})
@@ -129,6 +136,7 @@ impl AnthropicProvider {
     async fn stream_chat_inner(
         &self,
         msgs: &[ChatMessage],
+        tools: &[ToolSpec],
         on_token: &mut (dyn FnMut(&str) + Send),
     ) -> Result<StreamReply, LlmError> {
         let key = self.api_key.as_deref().ok_or(LlmError::Auth)?;
@@ -137,7 +145,7 @@ impl AnthropicProvider {
             .post(MESSAGES_URL)
             .header("x-api-key", key)
             .header("anthropic-version", ANTHROPIC_VERSION)
-            .json(&self.request_body(msgs));
+            .json(&self.request_body(msgs, tools));
         stream_sse(req, Self::parse_event, on_token).await
     }
 
@@ -170,9 +178,10 @@ impl Provider for AnthropicProvider {
     fn stream_chat<'a>(
         &'a self,
         msgs: &'a [ChatMessage],
+        tools: &'a [ToolSpec],
         on_token: &'a mut (dyn FnMut(&str) + Send),
     ) -> Pin<Box<dyn Future<Output = Result<StreamReply, LlmError>> + Send + 'a>> {
-        Box::pin(async move { self.stream_chat_inner(msgs, on_token).await })
+        Box::pin(async move { self.stream_chat_inner(msgs, tools, on_token).await })
     }
 
     fn validate<'a>(&'a self) -> Pin<Box<dyn Future<Output = Result<(), LlmError>> + Send + 'a>> {
@@ -247,11 +256,14 @@ mod tests {
         // Anthropic rejects role:"system" inside `messages` — the system
         // prompt travels in the top-level `system` string instead.
         let p = AnthropicProvider::new(None, "claude-sonnet-4-5".into());
-        let body = p.request_body(&[
-            ChatMessage::text(Role::System, "be brief"),
-            ChatMessage::text(Role::User, "hi"),
-            ChatMessage::text(Role::Assistant, "hello"),
-        ]);
+        let body = p.request_body(
+            &[
+                ChatMessage::text(Role::System, "be brief"),
+                ChatMessage::text(Role::User, "hi"),
+                ChatMessage::text(Role::Assistant, "hello"),
+            ],
+            &[],
+        );
         assert_eq!(body["system"], "be brief");
         let roles: Vec<&str> = body["messages"]
             .as_array()
@@ -265,7 +277,7 @@ mod tests {
     #[test]
     fn anthropic_body_encodes_images_as_base64_source() {
         let p = AnthropicProvider::new(None, "claude-sonnet-4-5".into());
-        let body = p.request_body(&[ChatMessage::user_with_image("see", vec![1, 2, 3])]);
+        let body = p.request_body(&[ChatMessage::user_with_image("see", vec![1, 2, 3])], &[]);
         assert_eq!(
             body["messages"][0]["content"][1],
             serde_json::json!({

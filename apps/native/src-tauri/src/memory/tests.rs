@@ -3,7 +3,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::llm::{ChatMessage, ContentPart, LlmError, Provider, Role, StreamReply};
+use crate::llm::{ChatMessage, ContentPart, LlmError, Provider, Role, StreamReply, ToolSpec};
 use crate::storage::Memory;
 
 fn assert_request_contains(message: &ChatMessage, expected: &str) {
@@ -13,6 +13,7 @@ fn assert_request_contains(message: &ChatMessage, expected: &str) {
         .find_map(|part| match part {
             ContentPart::Text(text) => Some(text.as_str()),
             ContentPart::ImageJpeg(_) => None,
+            _ => None,
         })
         .unwrap();
     assert!(text.contains(expected), "missing {expected:?} in {text:?}");
@@ -189,7 +190,7 @@ fn extraction_messages_render_the_tail_as_context_only() {
     let messages = extraction_messages(&[], "It's spelled Ailin.", &tail);
     let text = match &messages[1].content[0] {
         ContentPart::Text(t) => t.as_str(),
-        ContentPart::ImageJpeg(_) => panic!("user prompt must be text"),
+        _ => panic!("user prompt must be text"),
     };
     assert!(text.contains("<recent_messages>\nuser: call me Al\nassistant: "));
     // The tail is capped per message — a 400-char reply lands as 300.
@@ -215,7 +216,7 @@ fn extraction_messages_carry_observation_date_and_language_rule() {
     assert_request_contains(&messages[0], "same language and script");
     let text = match &messages[1].content[0] {
         ContentPart::Text(t) => t.as_str(),
-        ContentPart::ImageJpeg(_) => panic!("user prompt must be text"),
+        _ => panic!("user prompt must be text"),
     };
     let date = text
         .split("<observation_date>\n")
@@ -257,6 +258,7 @@ impl Provider for ScriptedProvider {
     fn stream_chat<'a>(
         &'a self,
         _msgs: &'a [ChatMessage],
+        _tools: &'a [ToolSpec],
         _on_token: &'a mut (dyn FnMut(&str) + Send),
     ) -> Pin<Box<dyn Future<Output = Result<StreamReply, LlmError>> + Send + 'a>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
@@ -265,6 +267,7 @@ impl Provider for ScriptedProvider {
                 Some(full) => Ok(StreamReply {
                     full: full.clone(),
                     usage: None,
+                    tool_calls: vec![],
                 }),
                 None => Err(LlmError::Http {
                     status: 500,

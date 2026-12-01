@@ -42,6 +42,7 @@ mock.module('@tauri-apps/api/core', () => ({
   invoke: (command: string) => {
     if (command === 'model_list_available') return Promise.resolve([]);
     if (command === 'model_get_selected') return Promise.resolve(null);
+    if (command === 'tools_status') return Promise.resolve({ tools: [] });
     throw new Error(`Unexpected command: ${command}`);
   },
 }));
@@ -113,6 +114,14 @@ test('section providers.llm lands the Providers tab on its llm sub-tab', async (
   );
   expect(llmPanel().hasAttribute('hidden')).toBe(false);
   expect(agentsPanel().hasAttribute('hidden')).toBe(true);
+});
+
+test('section tools lands the Tools tab', async () => {
+  await act(async () =>
+    root.render(<SettingsMode data={data('tools')} />),
+  );
+  // The nav button shares the label — the pane's h2 is the tell.
+  expect(host.querySelector('h2')?.textContent).toBe('Tools');
 });
 
 test('an empty section keeps the default General tab', async () => {

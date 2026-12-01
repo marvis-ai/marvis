@@ -14,6 +14,7 @@ import {
   ShieldIcon,
   SlidersHorizontalIcon,
   VideoIcon,
+  WrenchIcon,
 } from '@marvis/ui';
 import { AboutTab } from './AboutTab';
 import { BarTab } from './BarTab';
@@ -24,6 +25,7 @@ import { PrivacyTab } from './PrivacyTab';
 import { PresetsTab } from './PresetsTab';
 import { ProvidersTab } from './ProvidersTab';
 import { RecordingTab } from './RecordingTab';
+import { ToolsTab } from './ToolsTab';
 import { cn } from '@/lib/classes';
 import type { PrefsData } from './types';
 
@@ -33,6 +35,7 @@ const TABS = [
   { id: 'recording', label: 'Recording', icon: VideoIcon },
   { id: 'presets', label: 'Presets', icon: MessageSquareTextIcon },
   { id: 'memory', label: 'Memory', icon: BrainIcon },
+  { id: 'tools', label: 'Tools', icon: WrenchIcon },
   { id: 'providers', label: 'Providers', icon: KeyRoundIcon },
   { id: 'hotkeys', label: 'Hotkeys', icon: KeyboardIcon },
   { id: 'privacy', label: 'Privacy & data', icon: ShieldIcon },
@@ -47,7 +50,7 @@ export const SettingsMode = ({ data }: { data: PrefsData }) => {
   const [subSeed, setSubSeed] = useState<'llm' | 'agents' | undefined>();
   useEffect(() => {
     const [root, sub] = data.section.split('.');
-    if (root === 'providers') setTab('providers');
+    if (root === 'providers' || root === 'tools') setTab(root);
     setSubSeed(sub === 'agents' || sub === 'llm' ? sub : undefined);
   }, [data.section]);
 
@@ -93,6 +96,7 @@ export const SettingsMode = ({ data }: { data: PrefsData }) => {
           {tab === 'recording' && <RecordingTab data={data} />}
           {tab === 'presets' && <PresetsTab data={data} />}
           {tab === 'memory' && <MemoryTab data={data} />}
+          {tab === 'tools' && <ToolsTab />}
           {tab === 'providers' && (
             <ProvidersTab
               data={data}

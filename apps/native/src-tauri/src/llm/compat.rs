@@ -653,6 +653,40 @@ mod tests {
         assert_no_more_requests(&mut rx).await;
     }
 
+    fn tool_spec() -> ToolSpec {
+        ToolSpec {
+            name: "clipboard_write".into(),
+            description: "Write text".into(),
+            parameters: serde_json::json!({"type":"object","properties":{"text":{"type":"string"}}}),
+        }
+    }
+
+    #[tokio::test]
+    async fn responses_mode_body_includes_tools() {
+        // Compat delegates the wire body to openai's builders — this
+        // proves `tools` thread through stream_chat_inner →
+        // stream_responses → responses_request_body end to end (the
+        // Responses tools shape is flat {type,name,…}, not the chat
+        // body's nested `function` object).
+        let (base, mut rx) = serve_mode_aware_endpoints(ResponsesFixture::Success).await;
+        let p = CompatProvider::new(None, "m".into(), Some(base), CompatApiMode::Responses);
+        let mut on_token = |_: &str| {};
+        p.stream_chat(&[ChatMessage::text(Role::User, "hi")], &[tool_spec()], &mut on_token)
+            .await
+            .unwrap();
+
+        let first = recv_request(&mut rx).await;
+        assert_eq!(first.path, "/responses");
+        let json: serde_json::Value = serde_json::from_str(&first.body).unwrap();
+        let tools = json["tools"].as_array().expect("responses body carries tools");
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0]["type"], "function");
+        assert_eq!(tools[0]["name"], "clipboard_write");
+        assert_eq!(tools[0]["description"], "Write text");
+        assert_eq!(tools[0]["parameters"]["type"], "object");
+        assert_no_more_requests(&mut rx).await;
+    }
+
     #[test]
     fn base_url_validation_requires_scheme_and_host() {
         for ok in [

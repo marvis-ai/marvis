@@ -15,38 +15,25 @@ use super::{
 const RESPONSES_URL: &str = "https://api.openai.com/v1/responses";
 const MODELS_URL: &str = "https://api.openai.com/v1/models";
 
+/// Largest `tool_calls[].index` accepted for delta events — see
+/// [`bounded_call_index`]. Mirrors Anthropic's block bound: the agentic
+/// loop caps a turn at ~8 tool calls, 16 leaves headroom for parallel
+/// calls, and the accumulator's worst-case slot vector stays tiny.
+const MAX_TOOL_CALL_INDEX: usize = 16;
+
 /// Chat Completions wire body: `{model, stream, temperature, max_tokens,
-/// messages}` with system kept as a message and images as `data:` URLs.
+/// messages, tools?}` with system kept as a message and images as
+/// `data:` URLs. `tools` serializes as
+/// `[{type:"function", function:{name,description,parameters}}]` — the
+/// Chat Completions nesting, NOT the Responses body's flat shape — and
+/// the key stays absent entirely when the caller advertises none.
 ///
 /// Shared with `llm::compat` — an OpenAI-compatible endpoint speaks this
 /// exact body, so the two adapters differ only in URL and auth rules.
-/// `tools` is accepted now but serialized in a later task.
-pub(crate) fn chat_request_body(model: &str, msgs: &[ChatMessage], _tools: &[ToolSpec]) -> Value {
-    let messages: Vec<Value> = msgs
-        .iter()
-        .map(|m| {
-            let content: Vec<Value> = m
-                .content
-                .iter()
-                .map(|p| match p {
-                    ContentPart::Text(t) => json!({"type": "text", "text": t}),
-                    ContentPart::ImageJpeg(bytes) => json!({
-                        "type": "image_url",
-                        "image_url": {
-                            "url": format!("data:image/jpeg;base64,{}", B64.encode(bytes))
-                        },
-                    }),
-                    // Tool parts serialize in Tasks 2-6 — unreachable
-                    // until the agentic loop produces them.
-                    ContentPart::ToolCall(_) | ContentPart::ToolResult(_) => {
-                        json!({"type": "text", "text": ""})
-                    }
-                })
-                .collect();
-            json!({"role": m.role.as_str(), "content": content})
-        })
-        .collect();
-    json!({
+/// The `messages` array comes from [`chat_messages`], which flat-maps
+/// the tool-carrying roles.
+pub(crate) fn chat_request_body(model: &str, msgs: &[ChatMessage], tools: &[ToolSpec]) -> Value {
+    let mut body = json!({
         "model": model,
         "stream": true,
         // The terminal `choices: []` chunk then carries `usage` —
@@ -54,8 +41,170 @@ pub(crate) fn chat_request_body(model: &str, msgs: &[ChatMessage], _tools: &[Too
         "stream_options": {"include_usage": true},
         "temperature": 0.7,
         "max_tokens": 2048,
-        "messages": messages,
-    })
+        "messages": chat_messages(msgs),
+    });
+    if !tools.is_empty() {
+        body["tools"] = json!(tools
+            .iter()
+            .map(|t| json!({
+                "type": "function",
+                "function": {
+                    "name": t.name,
+                    "description": t.description,
+                    "parameters": t.parameters,
+                },
+            }))
+            .collect::<Vec<_>>());
+    }
+    body
+}
+
+/// ChatMessages → the Chat Completions `messages` array. Most turns map
+/// 1:1 to `{role, content:[parts…]}` via [`chat_message`]; the
+/// tool-carrying roles flat-map instead:
+///
+/// - `Role::Assistant` with `ToolCall` parts → ONE
+///   `{role:"assistant", content, tool_calls:[…]}` message. Each call
+///   serializes `{id, type:"function", function:{name, arguments}}`
+///   with `arguments` as a STRING-encoded JSON object — the API
+///   re-parses it, an object would be rejected — and `content` is the
+///   joined text parts or `null` for a calls-only turn (the key must
+///   be present alongside `tool_calls`).
+/// - `Role::Tool` → ONE `{role:"tool", tool_call_id, content}` message
+///   per `ToolResult` (Chat Completions has no batch tool message and
+///   no error flag — `is_error` rides in `content` like the Responses
+///   body's `function_call_output`). Each image-bearing result then
+///   spills a FOLLOWING `{role:"user"}` message pairing a
+///   `[tool <name> image follows]` marker with an `image_url` `data:`
+///   part — tool messages are text-only.
+fn chat_messages(msgs: &[ChatMessage]) -> Vec<Value> {
+    let mut messages = Vec::new();
+    for m in msgs {
+        match m.role {
+            Role::Assistant => {
+                let calls: Vec<Value> = m
+                    .content
+                    .iter()
+                    .filter_map(|p| match p {
+                        ContentPart::ToolCall(c) => Some(json!({
+                            "id": c.id,
+                            "type": "function",
+                            "function": {
+                                "name": c.name,
+                                "arguments": serde_json::to_string(&c.arguments)
+                                    .unwrap_or_else(|_| "{}".into()),
+                            },
+                        })),
+                        _ => None,
+                    })
+                    .collect();
+                if calls.is_empty() {
+                    messages.push(chat_message(m));
+                    continue;
+                }
+                // Calls turn: `content` degrades to a plain string (or
+                // null) — the parts array can't coexist with
+                // `tool_calls`, and non-text parts have no wire shape
+                // here (the loop emits only Text+ToolCall in assistant
+                // position; a stray ImageJpeg drops rather than
+                // inventing a second message).
+                let text: String = m
+                    .content
+                    .iter()
+                    .filter_map(|p| match p {
+                        ContentPart::Text(t) => Some(t.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                let content = if text.is_empty() {
+                    Value::Null
+                } else {
+                    Value::String(text)
+                };
+                messages.push(json!({
+                    "role": "assistant",
+                    "content": content,
+                    "tool_calls": calls,
+                }));
+            }
+            Role::Tool => {
+                for p in &m.content {
+                    if let ContentPart::ToolResult(r) = p {
+                        messages.push(json!({
+                            "role": "tool",
+                            "tool_call_id": r.call_id,
+                            "content": r.content,
+                        }));
+                        if let Some(jpeg) = &r.image_jpeg {
+                            messages.push(json!({
+                                "role": "user",
+                                "content": [
+                                    {"type": "text",
+                                     "text": format!("[tool {} image follows]", r.name)},
+                                    {"type": "image_url",
+                                     "image_url": {"url": format!(
+                                         "data:image/jpeg;base64,{}",
+                                         B64.encode(jpeg)
+                                     )}},
+                                ],
+                            }));
+                        }
+                    }
+                }
+                // Sibling non-ToolResult parts (defensive — the loop
+                // never emits them in tool position) ride ONE trailing
+                // user message rather than dropping silently, the same
+                // rule the Responses body's spill applies.
+                let siblings: Vec<Value> = m
+                    .content
+                    .iter()
+                    .filter_map(|p| match p {
+                        ContentPart::Text(t) => {
+                            Some(json!({"type": "text", "text": t}))
+                        }
+                        ContentPart::ImageJpeg(b) => Some(json!({
+                            "type": "image_url",
+                            "image_url": {"url": format!(
+                                "data:image/jpeg;base64,{}",
+                                B64.encode(b)
+                            )},
+                        })),
+                        _ => None,
+                    })
+                    .collect();
+                if !siblings.is_empty() {
+                    messages.push(json!({"role": "user", "content": siblings}));
+                }
+            }
+            _ => messages.push(chat_message(m)),
+        }
+    }
+    messages
+}
+
+/// The pre-tools 1:1 shape — `{role, content:[parts…]}` with `text` and
+/// `image_url` parts. Reached for System/User turns and for Assistant
+/// turns carrying no tool calls; stray tool parts in those positions
+/// degrade to an empty text part (unreachable in practice — the
+/// tool-carrying roles flat-map in [`chat_messages`] first).
+fn chat_message(m: &ChatMessage) -> Value {
+    let content: Vec<Value> = m
+        .content
+        .iter()
+        .map(|p| match p {
+            ContentPart::Text(t) => json!({"type": "text", "text": t}),
+            ContentPart::ImageJpeg(bytes) => json!({
+                "type": "image_url",
+                "image_url": {
+                    "url": format!("data:image/jpeg;base64,{}", B64.encode(bytes))
+                },
+            }),
+            ContentPart::ToolCall(_) | ContentPart::ToolResult(_) => {
+                json!({"type": "text", "text": ""})
+            }
+        })
+        .collect();
+    json!({"role": m.role.as_str(), "content": content})
 }
 
 /// Responses wire body: `{model, stream, temperature, max_output_tokens,
@@ -210,9 +359,10 @@ fn responses_message_item(role: &str, parts: &[ContentPart]) -> Value {
     json!({"type":"message","role":role,"content":content})
 }
 
-/// One Chat Completions SSE line → a token and/or a usage report
-/// (`include_usage` sends a terminal `choices: []` chunk carrying `usage`).
-/// Kept for compatible endpoints that only implement the legacy wire format.
+/// One Chat Completions SSE line → a token, a usage report, and/or
+/// tool-call delta events (`include_usage` sends a terminal
+/// `choices: []` chunk carrying `usage`). Kept for compatible endpoints
+/// that only implement the legacy wire format.
 pub(crate) fn parse_chat_event(line: &str) -> Result<ParsedLine, LlmError> {
     let Some(data) = line.strip_prefix("data:") else {
         return Ok(ParsedLine::NONE);
@@ -222,7 +372,10 @@ pub(crate) fn parse_chat_event(line: &str) -> Result<ParsedLine, LlmError> {
         return Ok(ParsedLine::NONE);
     }
     let v: Value = serde_json::from_str(data).map_err(|e| super::malformed_stream("openai", e))?;
-    if let Some(err) = v.get("error") {
+    // `error` must be a real object — compatible endpoints that pad
+    // every chunk with `"error": null` would otherwise abort the stream
+    // (same guard parse_responses_event applies).
+    if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
         return Err(super::stream_error(err));
     }
     Ok(ParsedLine {
@@ -234,8 +387,61 @@ pub(crate) fn parse_chat_event(line: &str) -> Result<ParsedLine, LlmError> {
             input: u["prompt_tokens"].as_u64(),
             output: u["completion_tokens"].as_u64(),
         }),
-        tool: vec![],
+        tool: chat_tool_deltas(&v),
     })
+}
+
+/// `choices[0].delta.tool_calls[]` → index-keyed events, one group per
+/// wire entry (a chunk can carry several parallel calls — the
+/// Vec-shaped [`ParsedLine::tool`] holds them all). An entry carrying
+/// `id` or `function.name` opens its slot (`Start` — the first delta of
+/// a call); a string `function.arguments` fragment appends
+/// (`ArgsDelta` — subsequent deltas; a first delta may carry both, so
+/// `Start` is emitted before its fragment and nothing is lost).
+/// `finish_reason:"tool_calls"` needs no explicit `Stop`: the shared
+/// accumulator flushes open slots at stream end. Entries whose `index`
+/// is missing, non-integer, or past [`MAX_TOOL_CALL_INDEX`] are
+/// dropped — see [`bounded_call_index`]. Non-string `arguments` (some
+/// compatible endpoints send the whole object at once) are ignored;
+/// the accumulator degrades malformed fragments to `{}` regardless.
+fn chat_tool_deltas(v: &Value) -> Vec<ToolStreamEvent> {
+    let mut events = Vec::new();
+    let Some(calls) = v["choices"][0]["delta"]["tool_calls"].as_array() else {
+        return events;
+    };
+    for c in calls {
+        let Some(index) = bounded_call_index(c) else {
+            continue;
+        };
+        let id = c["id"].as_str().unwrap_or_default();
+        let name = c["function"]["name"].as_str().unwrap_or_default();
+        if !id.is_empty() || !name.is_empty() {
+            events.push(ToolStreamEvent::Start {
+                index,
+                id: id.to_string(),
+                name: name.to_string(),
+            });
+        }
+        if let Some(args) = c["function"]["arguments"].as_str() {
+            events.push(ToolStreamEvent::ArgsDelta {
+                index,
+                json: args.to_string(),
+            });
+        }
+    }
+    events
+}
+
+/// The tool_call entry's `index` when it names a usable accumulator
+/// slot — `None` (skip the entry) when `index` is missing, non-integer,
+/// or past [`MAX_TOOL_CALL_INDEX`]. Same wire-trust rule as Anthropic's
+/// `bounded_block_index`: `ToolAccumulator::push` resizes its slot
+/// vector to `index + 1` on `Start`, so an unclamped
+/// `index: 4_000_000_000` from a hostile or buggy compatible endpoint
+/// would force a giant allocation for slots the stream never fills.
+fn bounded_call_index(entry: &Value) -> Option<usize> {
+    let index = usize::try_from(entry["index"].as_u64()?).ok()?;
+    (index <= MAX_TOOL_CALL_INDEX).then_some(index)
 }
 
 /// Map a Responses error object, treating the string code `invalid_image`
@@ -685,6 +891,245 @@ mod tests {
         .unwrap();
         assert!(parsed.token.is_none());
         assert!(parsed.tool.is_empty());
+    }
+
+    #[test]
+    fn chat_body_advertises_tools_openai_style() {
+        // Empty tools → the key stays absent entirely (same rule as the
+        // Responses body).
+        let body = chat_request_body("m", &[ChatMessage::text(Role::User, "hi")], &[]);
+        assert!(body.get("tools").is_none());
+
+        let body = chat_request_body("m", &[ChatMessage::text(Role::User, "hi")], &[tool_spec()]);
+        let tools = body["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0]["type"], "function");
+        // Chat Completions nests the spec under `function` — NOT the
+        // Responses body's flat {type,name,description,parameters}.
+        assert_eq!(tools[0]["function"]["name"], "clipboard_write");
+        assert_eq!(tools[0]["function"]["description"], "Write text");
+        assert_eq!(tools[0]["function"]["parameters"]["type"], "object");
+        assert!(tools[0].get("name").is_none());
+    }
+
+    #[test]
+    fn chat_body_serializes_tool_turns() {
+        let msgs = vec![
+            ChatMessage::text(Role::User, "copy this"),
+            ChatMessage {
+                role: Role::Assistant,
+                content: vec![
+                    ContentPart::Text("On it.".into()),
+                    ContentPart::ToolCall(ToolCall {
+                        id: "c1".into(),
+                        name: "clipboard_write".into(),
+                        arguments: json!({"text": "x"}),
+                    }),
+                ],
+            },
+            // A calls-only assistant turn — no Text part at all.
+            ChatMessage {
+                role: Role::Assistant,
+                content: vec![ContentPart::ToolCall(ToolCall {
+                    id: "c2".into(),
+                    name: "screen_capture".into(),
+                    arguments: json!({}),
+                })],
+            },
+            ChatMessage::tool_results(vec![ToolResult {
+                call_id: "c1".into(),
+                name: "clipboard_write".into(),
+                content: "ok".into(),
+                is_error: false,
+                image_jpeg: None,
+            }]),
+        ];
+        let body = chat_request_body("m", &msgs, &[]);
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 4);
+        // Assistant preamble + call → ONE message: joined text content
+        // and tool_calls with STRING-encoded arguments (the API
+        // re-parses them — an object would be rejected).
+        assert_eq!(messages[1]["role"], "assistant");
+        assert_eq!(messages[1]["content"], "On it.");
+        let calls = messages[1]["tool_calls"].as_array().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["id"], "c1");
+        assert_eq!(calls[0]["type"], "function");
+        assert_eq!(calls[0]["function"]["name"], "clipboard_write");
+        let args: Value =
+            serde_json::from_str(calls[0]["function"]["arguments"].as_str().unwrap()).unwrap();
+        assert_eq!(args["text"], "x");
+        // Calls-only turn → content is null, not "" or a parts array.
+        assert!(messages[2]["content"].is_null());
+        assert_eq!(messages[2]["tool_calls"][0]["id"], "c2");
+        // Role::Tool flat-maps to one role:"tool" message per result,
+        // correlated by tool_call_id.
+        assert_eq!(messages[3]["role"], "tool");
+        assert_eq!(messages[3]["tool_call_id"], "c1");
+        assert_eq!(messages[3]["content"], "ok");
+    }
+
+    #[test]
+    fn chat_body_spills_tool_result_images() {
+        // screen_capture result → a role:"tool" message (text-only) plus
+        // a FOLLOWING user message carrying the marker + image_url part.
+        let msgs = vec![ChatMessage::tool_results(vec![ToolResult {
+            call_id: "c2".into(),
+            name: "screen_capture".into(),
+            content: "shot".into(),
+            is_error: false,
+            image_jpeg: Some(vec![1, 2, 3]),
+        }])];
+        let body = chat_request_body("m", &msgs, &[]);
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["role"], "tool");
+        assert_eq!(messages[0]["tool_call_id"], "c2");
+        assert_eq!(messages[1]["role"], "user");
+        let parts = messages[1]["content"].as_array().unwrap();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0]["type"], "text");
+        assert_eq!(parts[0]["text"], "[tool screen_capture image follows]");
+        assert_eq!(parts[1]["type"], "image_url");
+        assert_eq!(
+            parts[1]["image_url"]["url"],
+            "data:image/jpeg;base64,AQID"
+        );
+    }
+
+    #[test]
+    fn chat_parse_emits_index_keyed_tool_deltas() {
+        // First delta per index carries id + function.name → Start;
+        // its (empty) arguments string rides along as a no-op
+        // ArgsDelta — Start must come first so the slot exists.
+        let first = parse_chat_event(
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"clipboard_write","arguments":""}}]}}]}"#,
+        )
+        .unwrap();
+        assert!(first.token.is_none() && first.usage.is_none());
+        assert_eq!(first.tool.len(), 2);
+        match &first.tool[0] {
+            ToolStreamEvent::Start { index, id, name } => {
+                assert_eq!(*index, 0);
+                assert_eq!(id, "call_1");
+                assert_eq!(name, "clipboard_write");
+            }
+            other => panic!("expected ToolStreamEvent::Start, got {other:?}"),
+        }
+        match &first.tool[1] {
+            ToolStreamEvent::ArgsDelta { index, json } => {
+                assert_eq!(*index, 0);
+                assert_eq!(json, "");
+            }
+            other => panic!("expected ToolStreamEvent::ArgsDelta, got {other:?}"),
+        }
+
+        // Subsequent deltas carry only function.arguments fragments →
+        // ArgsDelta; the accumulator appends them to the open slot.
+        let next = parse_chat_event(
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"text\":"}}]}}]}"#,
+        )
+        .unwrap();
+        assert!(next.token.is_none());
+        assert_eq!(next.tool.len(), 1);
+        match &next.tool[0] {
+            ToolStreamEvent::ArgsDelta { index, json } => {
+                assert_eq!(*index, 0);
+                assert_eq!(json, "{\"text\":");
+            }
+            other => panic!("expected ToolStreamEvent::ArgsDelta, got {other:?}"),
+        }
+
+        // A chunk can carry MULTIPLE tool_calls entries (parallel
+        // calls) — ParsedLine.tool holds every event in wire order.
+        let multi = parse_chat_event(
+            r#"data: {"choices":[{"delta":{"tool_calls":[
+                {"index":0,"function":{"arguments":"\"x\"}"}},
+                {"index":1,"id":"call_2","type":"function","function":{"name":"screen_capture","arguments":"{\"w\":"}}
+            ]}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(multi.tool.len(), 3);
+        match &multi.tool[0] {
+            ToolStreamEvent::ArgsDelta { index, json } => {
+                assert_eq!(*index, 0);
+                assert_eq!(json, "\"x\"}");
+            }
+            other => panic!("expected ArgsDelta, got {other:?}"),
+        }
+        match &multi.tool[1] {
+            ToolStreamEvent::Start { index, id, name } => {
+                assert_eq!(*index, 1);
+                assert_eq!(id, "call_2");
+                assert_eq!(name, "screen_capture");
+            }
+            other => panic!("expected Start, got {other:?}"),
+        }
+        match &multi.tool[2] {
+            ToolStreamEvent::ArgsDelta { index, json } => {
+                assert_eq!(*index, 1);
+                assert_eq!(json, "{\"w\":");
+            }
+            other => panic!("expected ArgsDelta, got {other:?}"),
+        }
+
+        // Text and tool deltas can share a chunk — both surfaces yield.
+        let mixed = parse_chat_event(
+            r#"data: {"choices":[{"delta":{"content":"On it.","tool_calls":[{"index":0,"id":"c","function":{"name":"n"}}]}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(mixed.token.as_deref(), Some("On it."));
+        assert_eq!(mixed.tool.len(), 1);
+    }
+
+    #[test]
+    fn chat_parse_tolerates_null_error_padding() {
+        // Some compatible endpoints pad every chunk with "error": null —
+        // only a real error object may abort the stream.
+        let parsed = parse_chat_event(
+            r#"data: {"choices":[{"delta":{"content":"Hi"}}],"error":null}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.token.as_deref(), Some("Hi"));
+    }
+
+    #[test]
+    fn chat_parse_drops_tool_deltas_with_unusable_index() {
+        // tool_calls[].index is wire-controlled and the accumulator
+        // trusts Start.index to size its slot vector — an absurd index
+        // must be dropped at parse time, not allocated downstream.
+        let over = MAX_TOOL_CALL_INDEX + 1;
+        let parsed = parse_chat_event(&format!(
+            r#"data: {{"choices":[{{"delta":{{"tool_calls":[{{"index":{over},"id":"x","function":{{"name":"y"}}}}]}}}}]}}"#
+        ))
+        .unwrap();
+        assert!(parsed.tool.is_empty());
+
+        // Missing index → no slot to correlate to → dropped.
+        let parsed = parse_chat_event(
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"id":"x","function":{"name":"y"}}]}}]}"#,
+        )
+        .unwrap();
+        assert!(parsed.tool.is_empty());
+
+        // A non-integer index is equally unusable.
+        let parsed = parse_chat_event(
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":"0","id":"x","function":{"name":"y"}}]}}]}"#,
+        )
+        .unwrap();
+        assert!(parsed.tool.is_empty());
+
+        // The boundary index itself still parses.
+        let parsed = parse_chat_event(&format!(
+            r#"data: {{"choices":[{{"delta":{{"tool_calls":[{{"index":{MAX_TOOL_CALL_INDEX},"id":"x","function":{{"name":"y"}}}}]}}}}]}}"#
+        ))
+        .unwrap();
+        assert_eq!(parsed.tool.len(), 1);
+        match &parsed.tool[0] {
+            ToolStreamEvent::Start { index, .. } => assert_eq!(*index, MAX_TOOL_CALL_INDEX),
+            other => panic!("expected ToolStreamEvent::Start, got {other:?}"),
+        }
     }
 
     #[test]

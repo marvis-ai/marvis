@@ -235,4 +235,3 @@ pub fn entry_installed_at(root: &Path, entry: &SherpaCatalogEntry) -> bool {
 pub(super) fn entry_bytes(entry: &SherpaCatalogEntry) -> u64 {
     entry.files.iter().map(|f| f.bytes).sum()
 }
-

@@ -47,7 +47,10 @@ pub async fn devin_models(bin: &Path, workdir: &str, env_path: &str) -> Vec<Mode
         return Vec::new();
     }
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(&o.stdout) else {
-        log::warn!("devin models list: unparsable json ({} bytes)", o.stdout.len());
+        log::warn!(
+            "devin models list: unparsable json ({} bytes)",
+            o.stdout.len()
+        );
         return Vec::new();
     };
     let groups = parse_devin_groups(&v);
@@ -81,15 +84,19 @@ pub(crate) fn parse_devin_groups(v: &Value) -> Vec<ModelGroup> {
                     .flatten()
                     .filter_map(|a| a.as_str().map(String::from))
                     .collect();
-                models.extend(f["variants"].as_array().into_iter().flatten().filter_map(
-                    |m| {
-                        m["model_uid"]
-                            .as_str()
-                            .or_else(|| m["id"].as_str())
-                            .or_else(|| m["name"].as_str())
-                            .map(String::from)
-                    },
-                ));
+                models.extend(
+                    f["variants"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|m| {
+                            m["model_uid"]
+                                .as_str()
+                                .or_else(|| m["id"].as_str())
+                                .or_else(|| m["name"].as_str())
+                                .map(String::from)
+                        }),
+                );
                 ModelGroup { label, models }
             })
             .filter(|g| !g.models.is_empty())
@@ -101,7 +108,10 @@ pub(crate) fn parse_devin_groups(v: &Value) -> Vec<ModelGroup> {
         .map(|arr| {
             arr.iter()
                 .filter_map(|m| {
-                    m["id"].as_str().or_else(|| m["name"].as_str()).map(String::from)
+                    m["id"]
+                        .as_str()
+                        .or_else(|| m["name"].as_str())
+                        .map(String::from)
                 })
                 .collect()
         })
@@ -144,8 +154,7 @@ pub async fn opencode_models(bin: &Path, workdir: &str, env_path: &str) -> Vec<S
 /// Curated last-resort list for `codex debug models` failures — the
 /// visible slugs of the 2026-11 catalog probe. Static, so it rots; the
 /// live probe is the real source and this only papers over spawn problems.
-pub(crate) const CODEX_MODELS_FALLBACK: &[&str] =
-    &["gpt-6-luna", "gpt-5.6-terra", "gpt-5.6-luna"];
+pub(crate) const CODEX_MODELS_FALLBACK: &[&str] = &["gpt-6-luna", "gpt-5.6-terra", "gpt-5.6-luna"];
 
 /// `codex debug models` → the raw model catalog as JSON. `visibility:
 /// "hide"` rows are internal/reserve slugs — dropped. `supported_in_api`
@@ -259,8 +268,12 @@ pub(crate) fn parse_pi_models(out: &str) -> Vec<ModelGroup> {
 
 /// Curated last-resort rows for `gemini --list-models` failures — the
 /// verified 2026-11 lineup. Same rot caveat as the other fallbacks.
-pub(crate) const GEMINI_MODELS_FALLBACK: &[&str] =
-    &["auto", "gemini-2.5-pro", "gemini-3.5-flash", "gemini-3.1-flash-lite"];
+pub(crate) const GEMINI_MODELS_FALLBACK: &[&str] = &[
+    "auto",
+    "gemini-2.5-pro",
+    "gemini-3.5-flash",
+    "gemini-3.1-flash-lite",
+];
 
 /// `gemini --list-models` → human-format report: unindented `id (Name)`
 /// entries followed by indented `Description:`/`Context limit:` metadata.

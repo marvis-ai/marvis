@@ -296,7 +296,10 @@ pub(crate) async fn keystore_set_key(
 
 /// Remove a provider key and broadcast `keystore:changed`.
 #[tauri::command]
-pub(crate) fn keystore_remove_key(app: AppHandle, provider: String) -> Result<serde_json::Value, String> {
+pub(crate) fn keystore_remove_key(
+    app: AppHandle,
+    provider: String,
+) -> Result<serde_json::Value, String> {
     if !is_key_management_provider(&provider) {
         return Err(format!("unknown provider {provider:?}"));
     }
@@ -323,7 +326,11 @@ pub(crate) fn keystore_remove_key(app: AppHandle, provider: String) -> Result<se
 /// live-probed; Deepgram only gets non-empty shape validation and reports
 /// that no live provider probe was performed.
 #[tauri::command]
-pub(crate) async fn model_validate_key(app: AppHandle, provider: String, key: String) -> serde_json::Value {
+pub(crate) async fn model_validate_key(
+    app: AppHandle,
+    provider: String,
+    key: String,
+) -> serde_json::Value {
     if provider == "deepgram" {
         return deepgram_validation_payload(&key);
     }
@@ -397,7 +404,9 @@ pub(crate) fn model_set_selected(
     let _ = app.emit("config:changed", &updated);
     log::info!(
         "model_set_selected -> resolved head: {:?}",
-        resolved.as_ref().map(|c| format!("{} model={:?}", c.id, c.model))
+        resolved
+            .as_ref()
+            .map(|c| format!("{} model={:?}", c.id, c.model))
     );
     Ok(match resolved {
         Some(c) => json!({ "provider": c.id, "model": c.model }),
@@ -435,7 +444,11 @@ pub(crate) fn providers_reorder(app: AppHandle, order: Vec<String>) -> Result<Co
 /// slot in `order` and their stored key — they're skipped at ask time
 /// but stay visible (and draggable) in settings.
 #[tauri::command]
-pub(crate) fn provider_set_enabled(app: AppHandle, provider: String, enabled: bool) -> Result<Config, String> {
+pub(crate) fn provider_set_enabled(
+    app: AppHandle,
+    provider: String,
+    enabled: bool,
+) -> Result<Config, String> {
     if ProviderKind::from_str(&provider).is_none() {
         return Err(format!("unknown provider {provider:?}"));
     }
@@ -512,12 +525,18 @@ pub(crate) async fn model_list_available(
         guard.lists.get(&provider).cloned()
     };
     if let Some(list) = cached {
-        log::info!("model_list_available {provider}: cache hit, {} groups", list.len());
+        log::info!(
+            "model_list_available {provider}: cache hit, {} groups",
+            list.len()
+        );
         spawn_model_list_refresh(&app, &provider);
         return list;
     }
     let list = fetch_model_list(&app, &provider).await;
-    log::info!("model_list_available {provider}: fresh fetch -> {} groups", list.len());
+    log::info!(
+        "model_list_available {provider}: fresh fetch -> {} groups",
+        list.len()
+    );
     if !list.is_empty() {
         app.state::<AppState>()
             .model_lists
@@ -557,10 +576,7 @@ pub(crate) fn spawn_model_list_refresh(app: &AppHandle, provider: &str) {
 /// listings wrap as one unlabeled group; devin and pi come back
 /// grouped (families / providers), claude-code always emits its
 /// aliases-then-models groups.
-async fn fetch_model_list(
-    app: &AppHandle,
-    provider: &str,
-) -> Vec<llm::agents::ModelGroup> {
+async fn fetch_model_list(app: &AppHandle, provider: &str) -> Vec<llm::agents::ModelGroup> {
     fn flat(models: Vec<String>) -> Vec<llm::agents::ModelGroup> {
         if models.is_empty() {
             Vec::new()
@@ -674,10 +690,12 @@ async fn fetch_model_list(
                 None => Vec::new(),
             };
             if live.is_empty() {
-                flat(llm::agents::PI_MODELS_FALLBACK
-                    .iter()
-                    .map(|s| s.to_string())
-                    .collect())
+                flat(
+                    llm::agents::PI_MODELS_FALLBACK
+                        .iter()
+                        .map(|s| s.to_string())
+                        .collect(),
+                )
             } else {
                 live
             }
@@ -744,4 +762,3 @@ async fn fetch_model_list(
 // ---------------------------------------------------------------------------
 // Commands — ask
 // ---------------------------------------------------------------------------
-

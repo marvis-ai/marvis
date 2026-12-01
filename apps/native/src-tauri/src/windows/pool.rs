@@ -1076,7 +1076,13 @@ impl WindowPool {
         }
         let Some(r) = window_rect(bar) else { return };
         self.bar_rect = if self.chat_open {
-            derive_pill_rect(r, self.bar_rect.w, BAR_H, self.expand_dir, self.expand_centered)
+            derive_pill_rect(
+                r,
+                self.bar_rect.w,
+                BAR_H,
+                self.expand_dir,
+                self.expand_centered,
+            )
         } else {
             r
         };
@@ -1103,4 +1109,3 @@ impl WindowPool {
         }
     }
 }
-

@@ -60,4 +60,3 @@ pub(crate) async fn permissions_request_mic(app: AppHandle) -> bool {
 pub(crate) fn permissions_open_prefs(section: String) -> Result<(), String> {
     permissions::open_prefs(&section).map_err(|e| e.to_string())
 }
-

@@ -39,7 +39,10 @@ pub(crate) async fn describe_images(
     question: &str,
     cancel: &CancellationToken,
 ) -> Result<Option<StreamReply>, LlmError> {
-    log::info!("screen_read: attachment describe — {} image(s)", images.len());
+    log::info!(
+        "screen_read: attachment describe — {} image(s)",
+        images.len()
+    );
     let prompt = if question.trim().is_empty() {
         attachment_prompt().to_string()
     } else {

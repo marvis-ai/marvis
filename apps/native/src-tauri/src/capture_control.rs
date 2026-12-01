@@ -52,7 +52,6 @@ pub(crate) struct CaptureRestart {
     pub(crate) resolver_id: Option<String>,
 }
 
-
 /// The one capture-start boundary — `enter_main`, the `capture_start`
 /// command, `toggle_capture`, and the picker's start share it (callers
 /// own source construction; `target` is the picker-selected scope or

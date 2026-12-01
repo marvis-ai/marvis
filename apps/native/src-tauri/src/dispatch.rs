@@ -81,7 +81,9 @@ pub(crate) fn hotkey_dispatch(app: &AppHandle) -> impl Fn(hotkey::Action) + Send
 /// `Focus` surfaces the bar; `Ignore` never reaches the dispatch
 /// (filtered inside `init`). While onboarding runs the bar is hidden, so
 /// neither action may surface it.
-pub(crate) fn deeplink_dispatch(app: &AppHandle) -> impl Fn(deeplink::Action) + Send + Sync + 'static {
+pub(crate) fn deeplink_dispatch(
+    app: &AppHandle,
+) -> impl Fn(deeplink::Action) + Send + Sync + 'static {
     let app = app.clone();
     move |action| match action {
         deeplink::Action::Ask(text) => {
@@ -91,9 +93,16 @@ pub(crate) fn deeplink_dispatch(app: &AppHandle) -> impl Fn(deeplink::Action) + 
                 if let Some(bar) = bar {
                     let _ = bar.set_focus();
                 }
-                state
-                    .ask
-                    .send(&app, &state.deps(), &text, false, None, None, None, Vec::new());
+                state.ask.send(
+                    &app,
+                    &state.deps(),
+                    &text,
+                    false,
+                    None,
+                    None,
+                    None,
+                    Vec::new(),
+                );
             } else {
                 // Not ready yet — if the bar is visible (onboarding done,
                 // permission pending) surface its gate card instead of
@@ -128,7 +137,8 @@ pub(crate) fn deeplink_dispatch(app: &AppHandle) -> impl Fn(deeplink::Action) + 
 /// commands, and hotkeys use. Registered once via `app.on_menu_event`
 /// in `setup`: menu events broadcast to EVERY listener, so this must
 /// be the only handler matching `menu.*` ids.
-pub(crate) fn menu_dispatch() -> impl Fn(&AppHandle, tauri::menu::MenuEvent) + Send + Sync + 'static {
+pub(crate) fn menu_dispatch() -> impl Fn(&AppHandle, tauri::menu::MenuEvent) + Send + Sync + 'static
+{
     move |app, event| {
         let id: &str = event.id().as_ref();
         // The four `menu.pos.*` edge ids share one table with the menu
@@ -159,10 +169,7 @@ pub(crate) fn menu_dispatch() -> impl Fn(&AppHandle, tauri::menu::MenuEvent) + S
             }
             menus::MENU_SETTINGS => show_settings(app),
             menus::MENU_SUPPORT => {
-                if let Err(e) = app
-                    .opener()
-                    .open_url(menubar::SUPPORT_MAILTO, None::<&str>)
-                {
+                if let Err(e) = app.opener().open_url(menubar::SUPPORT_MAILTO, None::<&str>) {
                     log::warn!("open support mailto failed: {e}");
                 }
             }

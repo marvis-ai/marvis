@@ -127,4 +127,3 @@ pub(super) fn echo_containment(probe: &str, reference: &str) -> f64 {
         matched as f64 / total as f64
     }
 }
-

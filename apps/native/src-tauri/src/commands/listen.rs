@@ -142,4 +142,3 @@ pub(crate) fn listen_status(app: AppHandle) -> listen::ListenStatus {
     refresh_speech_setup(&app);
     app.state::<AppState>().listen.status()
 }
-

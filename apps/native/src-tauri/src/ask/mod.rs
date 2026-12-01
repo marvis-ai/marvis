@@ -300,8 +300,7 @@ impl Run {
             if payload["state"].as_str() == Some("loading") {
                 self.error = None;
                 if let Some(atts) = payload.get("attachments") {
-                    if let Ok(atts) =
-                        serde_json::from_value::<Vec<MessageAttachment>>(atts.clone())
+                    if let Ok(atts) = serde_json::from_value::<Vec<MessageAttachment>>(atts.clone())
                     {
                         self.attachments = atts;
                     }
@@ -752,8 +751,7 @@ impl AskService {
         // per-session busy gate and the emit fold key on it from t=0.
         // (The pipeline keeps an identical resolution fallback for the
         // direct `send_chain` tests.)
-        let session_id =
-            history::resolve_session(&deps.db, fresh_session, regenerate, listen_id);
+        let session_id = history::resolve_session(&deps.db, fresh_session, regenerate, listen_id);
         // Capture the original incarnation synchronously, before this send is
         // queued. The owned handoff lease prevents production deletion from
         // completing underneath the delayed pipeline; the immutable token
@@ -931,4 +929,3 @@ impl Default for AskService {
         Self::new()
     }
 }
-

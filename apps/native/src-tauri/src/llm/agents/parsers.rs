@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
-use super::{AgentSpec, CLAUDE_SPEC, map_exit_error};
+use super::{map_exit_error, AgentSpec, CLAUDE_SPEC};
 use crate::llm::{LlmError, ParsedLine, TokenUsage};
 
 /// A CLI event parser: one stdout line → zero+ yields. Stateful where a
@@ -28,7 +28,6 @@ pub(crate) fn parser_for_spec(spec: &AgentSpec) -> Box<dyn AgentParser> {
         _ => Box::new(DevinParser), // devin + test fakes: plain text
     }
 }
-
 
 /// Plain-text passthrough: `devin -p` writes the reply to stdout.
 /// Each line re-emits with its newline so formatting survives.
@@ -108,9 +107,7 @@ impl AgentParser for CodexParser {
             return Ok(vec![]);
         };
         match v["type"].as_str() {
-            Some("item.completed")
-                if v["item"]["type"].as_str() == Some("agent_message") =>
-            {
+            Some("item.completed") if v["item"]["type"].as_str() == Some("agent_message") => {
                 Ok(vec![ParsedLine {
                     token: v["item"]["text"].as_str().map(String::from),
                     usage: None,

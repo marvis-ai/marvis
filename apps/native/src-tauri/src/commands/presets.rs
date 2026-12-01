@@ -143,4 +143,3 @@ pub(crate) fn presets_palette_height(app: AppHandle, height: f64) -> Result<(), 
     state.pool.lock().set_palette_height(height);
     Ok(())
 }
-

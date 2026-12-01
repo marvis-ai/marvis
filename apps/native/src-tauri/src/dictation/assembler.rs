@@ -59,4 +59,3 @@ pub(super) fn append_segment(committed: &mut String, segment: &str) {
     }
     committed.push_str(segment);
 }
-

@@ -33,8 +33,7 @@ const MARK_END: &str = "__MARVIS_PATH_END__";
 /// double-quotes identifier collision (`$PATH__MPE__` parses as one
 /// variable name; the marker must not abut the expansion).
 #[cfg(unix)]
-const CAPTURE_SCRIPT: &str =
-    "printf '\\n__MARVIS_PATH_BEGIN__%s__MARVIS_PATH_END__\\n' \"$PATH\"";
+const CAPTURE_SCRIPT: &str = "printf '\\n__MARVIS_PATH_BEGIN__%s__MARVIS_PATH_END__\\n' \"$PATH\"";
 
 /// Worst-case budget for one capture. nvm-heavy rc files measure ~6 s
 /// cold on a real machine; a shell stuck past that is broken anyway and
@@ -115,9 +114,7 @@ async fn capture_login_shell_path() -> Option<String> {
         .kill_on_drop(true)
         .output();
     match tokio::time::timeout(CAPTURE_TIMEOUT, fut).await {
-        Ok(Ok(out)) if out.status.success() => {
-            parse_capture(&String::from_utf8_lossy(&out.stdout))
-        }
+        Ok(Ok(out)) if out.status.success() => parse_capture(&String::from_utf8_lossy(&out.stdout)),
         _ => None,
     }
 }
@@ -171,12 +168,15 @@ mod tests {
         assert_eq!(parse_capture(&format!("{MARK_END}/a{MARK_BEGIN}")), None);
     }
 
+    fn joined_paths(paths: &[&str]) -> std::ffi::OsString {
+        std::env::join_paths(paths.iter().map(std::path::PathBuf::from)).unwrap()
+    }
+
     #[test]
     fn merge_paths_prefers_capture_and_dedups() {
-        let merged = merge_paths(
-            Some("/u/bin:/opt/homebrew/bin:/usr/bin"),
-            Some(OsStr::new("/usr/bin:/bin:/u/bin")),
-        );
+        let captured = joined_paths(&["/u/bin", "/opt/homebrew/bin", "/usr/bin"]);
+        let process = joined_paths(&["/usr/bin", "/bin", "/u/bin"]);
+        let merged = merge_paths(captured.to_str(), Some(process.as_os_str()));
         let dirs: Vec<_> = std::env::split_paths(OsStr::new(&merged)).collect();
         assert_eq!(
             dirs,
@@ -191,8 +191,16 @@ mod tests {
 
     #[test]
     fn merge_paths_falls_back_to_process_path() {
-        let merged = merge_paths(None, Some(OsStr::new("/usr/bin:/bin")));
-        assert_eq!(merged, "/usr/bin:/bin");
+        let process = joined_paths(&["/usr/bin", "/bin"]);
+        let merged = merge_paths(None, Some(process.as_os_str()));
+        let dirs: Vec<_> = std::env::split_paths(OsStr::new(&merged)).collect();
+        assert_eq!(
+            dirs,
+            vec![
+                std::path::PathBuf::from("/usr/bin"),
+                std::path::PathBuf::from("/bin"),
+            ]
+        );
     }
 
     #[cfg(unix)]

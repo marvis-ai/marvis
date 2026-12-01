@@ -1,6 +1,6 @@
-use super::*;
 use super::catalog::*;
 use super::download::*;
+use super::*;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct SherpaDownloadProgress {
@@ -299,10 +299,7 @@ impl SherpaModelManager {
         // the once-per-run mark must roll back so the next refresh can
         // still heal this entry this run.
         if self.start_download(next).is_err() {
-            self.state
-                .lock()
-                .punct_attempted
-                .retain(|id| *id != next);
+            self.state.lock().punct_attempted.retain(|id| *id != next);
         }
     }
     pub async fn cancel_download(&self) -> Result<(), VoiceDownloadError> {

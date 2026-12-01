@@ -159,13 +159,34 @@ fn audio_export_command_is_registered_and_guarded() {
 
 #[test]
 fn suggested_name_sanitizes_separators_controls_and_caps() {
-    assert_eq!(sanitize_suggested_name("a/b\\c.md", "marvis-export.md"), "abc.md");
-    assert_eq!(sanitize_suggested_name("n\u{0}ame.md", "marvis-export.md"), "name.md");
-    assert_eq!(sanitize_suggested_name("   ", "marvis-export.md"), "marvis-export.md");
-    assert_eq!(sanitize_suggested_name("", "marvis-export.md"), "marvis-export.md");
-    assert_eq!(sanitize_suggested_name(&"x".repeat(200), "marvis-export.md").len(), 80);
-    assert_eq!(sanitize_suggested_name("notes.md", "marvis-export.md"), "notes.md");
-    assert_eq!(sanitize_suggested_name(" /\\ ", "marvis-export.wav"), "marvis-export.wav");
+    assert_eq!(
+        sanitize_suggested_name("a/b\\c.md", "marvis-export.md"),
+        "abc.md"
+    );
+    assert_eq!(
+        sanitize_suggested_name("n\u{0}ame.md", "marvis-export.md"),
+        "name.md"
+    );
+    assert_eq!(
+        sanitize_suggested_name("   ", "marvis-export.md"),
+        "marvis-export.md"
+    );
+    assert_eq!(
+        sanitize_suggested_name("", "marvis-export.md"),
+        "marvis-export.md"
+    );
+    assert_eq!(
+        sanitize_suggested_name(&"x".repeat(200), "marvis-export.md").len(),
+        80
+    );
+    assert_eq!(
+        sanitize_suggested_name("notes.md", "marvis-export.md"),
+        "notes.md"
+    );
+    assert_eq!(
+        sanitize_suggested_name(" /\\ ", "marvis-export.wav"),
+        "marvis-export.wav"
+    );
 }
 
 /// The punctuation auto-install chain: a completed sherpa download
@@ -260,7 +281,10 @@ fn speech_starts_share_a_lifecycle_lock() {
     assert!(source.contains("speech_lifecycle: tokio::sync::Mutex<()>"));
     for (source, signature) in [
         (include_str!("commands/listen.rs"), "async fn listen_start"),
-        (include_str!("commands/dictation.rs"), "async fn dictation_start"),
+        (
+            include_str!("commands/dictation.rs"),
+            "async fn dictation_start",
+        ),
     ] {
         let body = source
             .split(signature)
@@ -385,7 +409,10 @@ fn windows_self_protects_only_while_capturing() {
         "WDA_NONE",
         "pub(crate) fn protection_engaged()",
     ] {
-        assert!(backend.contains(needle), "windows backend must keep {needle}");
+        assert!(
+            backend.contains(needle),
+            "windows backend must keep {needle}"
+        );
     }
     let pool = include_str!("windows/build.rs");
     assert!(
@@ -849,10 +876,9 @@ fn ask_attachment_contract_is_registered() {
     let ask = include_str!("ask/mod.rs");
     assert!(source.contains("attachments: Option<Vec<ask::AskAttachmentInput>>"));
     assert!(ask.contains(concat!("pub struct AskAttachment", "Input")));
-    let parsed: crate::ask::AskAttachmentInput = serde_json::from_value(
-        json!({"name": "a.png", "jpegBase64": "AA=="}),
-    )
-    .expect("jpegBase64 must deserialize");
+    let parsed: crate::ask::AskAttachmentInput =
+        serde_json::from_value(json!({"name": "a.png", "jpegBase64": "AA=="}))
+            .expect("jpegBase64 must deserialize");
     assert_eq!(parsed.name, "a.png");
     assert_eq!(parsed.jpeg_base64, "AA==");
 }

@@ -29,18 +29,14 @@ impl ImageFallback<'_> {
         let Some(vis) = self.vision else {
             return Err(LlmError::NoModel);
         };
-        let reply = match crate::screen_read::describe_images(
-            &*vis.provider,
-            images,
-            question,
-            cancel,
-        )
-        .await
-        {
-            Ok(Some(reply)) => reply,
-            Ok(None) => return Ok(false),
-            Err(e) => return Err(e),
-        };
+        let reply =
+            match crate::screen_read::describe_images(&*vis.provider, images, question, cancel)
+                .await
+            {
+                Ok(Some(reply)) => reply,
+                Ok(None) => return Ok(false),
+                Err(e) => return Err(e),
+            };
         if let Some(u) = reply.usage {
             usage.add(&u);
         }
@@ -81,9 +77,11 @@ pub(super) fn text_only_history(history: &[ChatMessage]) -> Vec<ChatMessage> {
 /// Any image parts in the history tail — a text-only model rejects
 /// them the same way it rejects the current turn's attachments.
 pub(super) fn history_has_images(history: &[ChatMessage]) -> bool {
-    history
-        .iter()
-        .any(|m| m.content.iter().any(|p| matches!(p, ContentPart::ImageJpeg(_))))
+    history.iter().any(|m| {
+        m.content
+            .iter()
+            .any(|p| matches!(p, ContentPart::ImageJpeg(_)))
+    })
 }
 
 /// One candidate's full attempt: stream, and on a
@@ -273,9 +271,9 @@ pub(super) fn build_messages(
     let request = live_user_prompt(text, listen_history, attached);
     let mut user = ChatMessage::user_with_images(request, images.to_vec());
     if let Some(frame) = frame {
-        user.content.push(ContentPart::ImageJpeg(frame.jpeg.clone()));
+        user.content
+            .push(ContentPart::ImageJpeg(frame.jpeg.clone()));
     }
     msgs.push(user);
     msgs
 }
-

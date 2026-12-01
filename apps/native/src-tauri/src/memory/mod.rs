@@ -206,12 +206,13 @@ impl MemoryService {
         // message — pronoun/correction context. A read hiccup degrades
         // to no tail, not a skipped extraction.
         let tail = match (session_id, message_id) {
-            (Some(sid), Some(mid)) => db
-                .message_tail(sid, mid, MAX_TAIL_MESSAGES)
-                .unwrap_or_else(|error| {
-                    log::warn!("memory tail read failed: {error}");
-                    Vec::new()
-                }),
+            (Some(sid), Some(mid)) => {
+                db.message_tail(sid, mid, MAX_TAIL_MESSAGES)
+                    .unwrap_or_else(|error| {
+                        log::warn!("memory tail read failed: {error}");
+                        Vec::new()
+                    })
+            }
             _ => Vec::new(),
         };
         let messages = extraction_messages(&existing, source_text, &tail);

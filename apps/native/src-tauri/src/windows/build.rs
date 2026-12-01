@@ -229,4 +229,3 @@ pub(super) fn build_prefs_window(app: &AppHandle) -> anyhow::Result<WebviewWindo
     });
     Ok(win)
 }
-

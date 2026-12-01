@@ -216,6 +216,12 @@ pub struct Deps<'a> {
     pub config: Arc<Mutex<Config>>,
     pub keystore: &'a Mutex<Keystore>,
     pub pool: &'a Mutex<WindowPool>,
+    /// The login-shell PATH capture when it has completed — cli
+    /// resolution and agent spawns degrade to the process PATH while
+    /// it is still in flight (a send raced the startup capture), so a
+    /// fast first ask behaves exactly like a terminal-launched dev
+    /// build in the worst case.
+    pub user_path: Option<&'a str>,
 }
 
 /// One send's inputs — what `send`/`send_screen_only`/`retry` hand to
@@ -294,8 +300,7 @@ impl Run {
             if payload["state"].as_str() == Some("loading") {
                 self.error = None;
                 if let Some(atts) = payload.get("attachments") {
-                    if let Ok(atts) =
-                        serde_json::from_value::<Vec<MessageAttachment>>(atts.clone())
+                    if let Ok(atts) = serde_json::from_value::<Vec<MessageAttachment>>(atts.clone())
                     {
                         self.attachments = atts;
                     }
@@ -712,7 +717,7 @@ impl AskService {
                 Arc::new(move || config.lock().memory.enabled)
             };
             (
-                crate::provider_candidates(&cfg, &ks),
+                crate::provider_candidates(&cfg, &ks, deps.user_path),
                 crate::vision_candidate(&cfg, &ks),
                 cfg.app.main_language.clone(),
                 instruction,
@@ -746,8 +751,7 @@ impl AskService {
         // per-session busy gate and the emit fold key on it from t=0.
         // (The pipeline keeps an identical resolution fallback for the
         // direct `send_chain` tests.)
-        let session_id =
-            history::resolve_session(&deps.db, fresh_session, regenerate, listen_id);
+        let session_id = history::resolve_session(&deps.db, fresh_session, regenerate, listen_id);
         // Capture the original incarnation synchronously, before this send is
         // queued. The owned handoff lease prevents production deletion from
         // completing underneath the delayed pipeline; the immutable token
@@ -925,4 +929,3 @@ impl Default for AskService {
         Self::new()
     }
 }
-

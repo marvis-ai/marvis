@@ -7,8 +7,8 @@ use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use serde_json::{json, Value};
 
 use super::{
-    check_status, stream_sse, ChatMessage, CONNECT_TIMEOUT, ContentPart, LlmError, ParsedLine,
-    Provider, Role, StreamReply, TokenUsage, VALIDATE_TIMEOUT,
+    check_status, stream_sse, ChatMessage, ContentPart, LlmError, ParsedLine, Provider, Role,
+    StreamReply, TokenUsage, CONNECT_TIMEOUT, VALIDATE_TIMEOUT,
 };
 
 const MESSAGES_URL: &str = "https://api.anthropic.com/v1/messages";

@@ -64,6 +64,7 @@ mod presets;
 mod prompts;
 mod screen_read;
 mod session_lifecycle;
+mod shellenv;
 mod sherpa_models;
 mod state;
 mod storage;
@@ -88,22 +89,22 @@ use capture::controller::{CaptureLifecycle, StartDecision, StopDecision};
 use capture::{
     primary_display_source, CaptureSource, FrameSource, PickCandidate, PlatformCapture, RingBuffer,
 };
+pub(crate) use capture_control::*;
+pub(crate) use chrome::*;
+pub(crate) use commands::*;
 use config::Config;
+pub(crate) use crashlog::*;
 use dictation::{DictationEvent, DictationService};
+pub(crate) use dispatch::*;
+pub(crate) use gate::*;
 use hotkey::RegisteredHotkeys;
 use keystore::Keystore;
 use listen::{ListenEvent, ListenService};
 use llm::{make_provider, ProviderKind};
 use session_lifecycle::SessionLifecycle;
+pub(crate) use state::*;
 use storage::{Db, Memory, Message, Session, Summary, Transcript};
 use windows::WindowPool;
-pub(crate) use capture_control::*;
-pub(crate) use chrome::*;
-pub(crate) use commands::*;
-pub(crate) use crashlog::*;
-pub(crate) use dispatch::*;
-pub(crate) use gate::*;
-pub(crate) use state::*;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -221,6 +222,7 @@ pub fn run() {
                 sherpa_models,
                 voice_enroll: voiceprint::VoiceEnroll::new(),
                 model_lists: Mutex::new(Default::default()),
+                user_path: Arc::new(tokio::sync::OnceCell::new()),
             });
             // Warm the cli model-list cache — the picker listings spawn
             // binaries and return hundreds of rows, so the first prefs

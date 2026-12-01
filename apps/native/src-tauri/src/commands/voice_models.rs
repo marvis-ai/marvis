@@ -1,7 +1,9 @@
 use crate::*;
 
 #[tauri::command]
-pub(crate) fn voice_models_catalog(state: State<'_, AppState>) -> Vec<voice_models::VoiceModelCatalogPayload> {
+pub(crate) fn voice_models_catalog(
+    state: State<'_, AppState>,
+) -> Vec<voice_models::VoiceModelCatalogPayload> {
     state.voice_models.catalog_payload()
 }
 
@@ -118,4 +120,3 @@ pub(crate) fn sherpa_remove_model(
 // ---------------------------------------------------------------------------
 // Commands — voice enrollment
 // ---------------------------------------------------------------------------
-

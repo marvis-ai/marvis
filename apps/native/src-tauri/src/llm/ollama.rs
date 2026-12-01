@@ -8,8 +8,8 @@ use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use serde_json::{json, Value};
 
 use super::{
-    check_status, stream_ndjson, ChatMessage, CONNECT_TIMEOUT, ContentPart, LlmError, ParsedLine,
-    Provider, StreamReply, TokenUsage, VALIDATE_TIMEOUT,
+    check_status, stream_ndjson, ChatMessage, ContentPart, LlmError, ParsedLine, Provider,
+    StreamReply, TokenUsage, CONNECT_TIMEOUT, VALIDATE_TIMEOUT,
 };
 
 const CHAT_URL: &str = "http://localhost:11434/api/chat";
@@ -55,11 +55,12 @@ impl OllamaProvider {
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .map(String::from),
-            usage: (v.get("prompt_eval_count").is_some() || v.get("eval_count").is_some())
-                .then(|| TokenUsage {
+            usage: (v.get("prompt_eval_count").is_some() || v.get("eval_count").is_some()).then(
+                || TokenUsage {
                     input: v["prompt_eval_count"].as_u64(),
                     output: v["eval_count"].as_u64(),
-                }),
+                },
+            ),
         })
     }
 

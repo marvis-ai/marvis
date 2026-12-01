@@ -124,13 +124,28 @@ mod tests {
 
     #[test]
     fn lerp_endpoints_and_midpoint() {
-        let a = Rect { x: 0.0, y: 10.0, w: 100.0, h: 50.0 };
-        let b = Rect { x: 100.0, y: 30.0, w: 200.0, h: 90.0 };
+        let a = Rect {
+            x: 0.0,
+            y: 10.0,
+            w: 100.0,
+            h: 50.0,
+        };
+        let b = Rect {
+            x: 100.0,
+            y: 30.0,
+            w: 200.0,
+            h: 90.0,
+        };
         assert_eq!(lerp(a, b, 0.0), a);
         assert_eq!(lerp(a, b, 1.0), b);
         assert_eq!(
             lerp(a, b, 0.5),
-            Rect { x: 50.0, y: 20.0, w: 150.0, h: 70.0 }
+            Rect {
+                x: 50.0,
+                y: 20.0,
+                w: 150.0,
+                h: 70.0
+            }
         );
     }
 }

@@ -155,8 +155,17 @@ pub(crate) fn effort_check(kind: ProviderKind, effort: &str) -> Result<(), Strin
 }
 
 /// The agent's binary: `entry.command` when it exists on disk, else a
-/// PATH search for `spec.bin`. `None` = not installed.
-pub fn resolve_binary(entry: &AgentEntry, spec: &AgentSpec) -> Option<PathBuf> {
+/// PATH search for `spec.bin`. `None` = not installed. `search_path` is
+/// the caller's effective PATH — production callers pass the login-shell
+/// capture (`AppState::user_path`), because a GUI-launched app's own
+/// process PATH carries only the bare system dirs and every cli install
+/// lives outside them; `None` falls back to the process PATH (tests and
+/// terminal-launched dev builds, where it is already complete).
+pub fn resolve_binary(
+    entry: &AgentEntry,
+    spec: &AgentSpec,
+    search_path: Option<&str>,
+) -> Option<PathBuf> {
     let configured = PathBuf::from(entry.command.trim());
     if !entry.command.trim().is_empty() && configured.is_file() {
         return Some(configured);
@@ -165,11 +174,19 @@ pub fn resolve_binary(entry: &AgentEntry, spec: &AgentSpec) -> Option<PathBuf> {
     if Path::new(bin).is_file() {
         return Some(PathBuf::from(bin)); // spec bin is already a path (tests)
     }
-    std::env::var_os("PATH").and_then(|paths| {
-        std::env::split_paths(&paths)
-            .map(|dir| dir.join(bin))
-            .find(|p| p.is_file())
-    })
+    // The env-owned PATH must outlive the split_paths iterator — bind
+    // it before the match rather than borrowing a temporary.
+    let process_path;
+    let path = match search_path {
+        Some(p) => std::ffi::OsStr::new(p),
+        None => {
+            process_path = std::env::var_os("PATH")?;
+            process_path.as_os_str()
+        }
+    };
+    std::env::split_paths(path)
+        .map(|dir| dir.join(bin))
+        .find(|p| p.is_file())
 }
 
 fn message_text(m: &ChatMessage) -> String {
@@ -520,7 +537,10 @@ const IMAGE_UNSUPPORTED_PATTERNS: &[&str] = &[
 ];
 
 /// One CLI agent adapter. `bin` is the resolved path at construction —
-/// a missing binary can't produce a provider at all.
+/// a missing binary can't produce a provider at all. `env_path` is the
+/// login-shell PATH the spawn carries: several clis are shell shims
+/// that exec `node` by name, so even an absolute-resolved binary dies
+/// when the child inherits the GUI app's bare system PATH.
 pub struct AgentProvider {
     spec: &'static AgentSpec,
     bin: PathBuf,
@@ -528,6 +548,7 @@ pub struct AgentProvider {
     effort: String,
     entry: AgentEntry,
     workdir: String,
+    env_path: Option<String>,
 }
 
 impl AgentProvider {
@@ -541,6 +562,7 @@ impl AgentProvider {
             effort: String::new(),
             entry: AgentEntry::default(),
             workdir: "/tmp".into(),
+            env_path: None,
         }
     }
 
@@ -551,6 +573,7 @@ impl AgentProvider {
         effort: String,
         entry: AgentEntry,
         workdir: String,
+        env_path: Option<String>,
     ) -> Self {
         Self {
             spec,
@@ -559,6 +582,17 @@ impl AgentProvider {
             effort,
             entry,
             workdir,
+            env_path,
+        }
+    }
+
+    /// The PATH override every spawn of this provider carries — the
+    /// captured login-shell PATH when known. Set unconditionally per
+    /// command rather than merged into `env_overrides` (which is the
+    /// system-prompt channel's surface, not the child env's).
+    fn apply_env_path(&self, cmd: &mut tokio::process::Command) {
+        if let Some(path) = &self.env_path {
+            cmd.env("PATH", path);
         }
     }
 
@@ -598,7 +632,12 @@ impl AgentProvider {
                 ]);
                 if !images.files.is_empty() {
                     args.push("--image".into());
-                    args.extend(images.files.iter().map(|f| f.to_string_lossy().into_owned()));
+                    args.extend(
+                        images
+                            .files
+                            .iter()
+                            .map(|f| f.to_string_lossy().into_owned()),
+                    );
                 }
                 if !model.is_empty() {
                     args.extend(["-m".into(), model.into()]);
@@ -607,10 +646,7 @@ impl AgentProvider {
                     // No --effort flag: the config override is the
                     // documented surface; the value parses as TOML so
                     // it must carry its own quotes.
-                    args.extend([
-                        "-c".into(),
-                        format!("model_reasoning_effort=\"{effort}\""),
-                    ]);
+                    args.extend(["-c".into(), format!("model_reasoning_effort=\"{effort}\"")]);
                 }
             }
             "opencode" => {
@@ -644,7 +680,10 @@ impl AgentProvider {
                     "stream-json".into(),
                 ]);
                 if let Some(dir) = images.files.first().and_then(|f| f.parent()) {
-                    args.extend(["--include-directories".into(), dir.to_string_lossy().into_owned()]);
+                    args.extend([
+                        "--include-directories".into(),
+                        dir.to_string_lossy().into_owned(),
+                    ]);
                 }
                 if !model.is_empty() {
                     args.extend(["-m".into(), model.into()]);
@@ -740,8 +779,8 @@ impl AgentProvider {
             }
             PromptVia::Stdin => None,
         });
-        let system_file = PromptFileGuard(
-            match (self.spec.system_prompt, system.trim().is_empty()) {
+        let system_file =
+            PromptFileGuard(match (self.spec.system_prompt, system.trim().is_empty()) {
                 (SystemPromptDelivery::GeminiFile, false) => {
                     let path = temp_path("system");
                     write_private_file(&path, &system)
@@ -750,26 +789,29 @@ impl AgentProvider {
                     Some(path)
                 }
                 _ => None,
-            },
-        );
+            });
 
         // stdin stays closed for TempFile agents (devin reads the prompt
         // file, not stdin — an open write end makes it wait for EOF).
         let mut cmd = tokio::process::Command::new(&self.bin);
         cmd.args(self.argv(
             prompt_file.0.as_deref(),
-            &ImageArgs { files: &image_files, stream_json_input: claude_inline },
+            &ImageArgs {
+                files: &image_files,
+                stream_json_input: claude_inline,
+            },
         ))
-            .envs(self.env_overrides(system_file.0.as_deref()))
-            .current_dir(Path::new(&self.workdir))
-            .stdin(if self.spec.prompt_via == PromptVia::Stdin {
-                std::process::Stdio::piped()
-            } else {
-                std::process::Stdio::null()
-            })
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true);
+        .envs(self.env_overrides(system_file.0.as_deref()))
+        .current_dir(Path::new(&self.workdir))
+        .stdin(if self.spec.prompt_via == PromptVia::Stdin {
+            std::process::Stdio::piped()
+        } else {
+            std::process::Stdio::null()
+        })
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+        self.apply_env_path(&mut cmd);
         let mut child = cmd
             .spawn()
             .map_err(|e| LlmError::Cli(format!("{}: {e}", self.bin.display())))?;
@@ -828,8 +870,8 @@ impl AgentProvider {
         let mut parser = parser_for_spec(self.spec);
         let mut full = String::new();
         let mut usage = TokenUsage::default();
-        let screen_embedded_reply = self.spec.system_prompt == SystemPromptDelivery::Embedded
-            && !system.trim().is_empty();
+        let screen_embedded_reply =
+            self.spec.system_prompt == SystemPromptDelivery::Embedded && !system.trim().is_empty();
         while let Ok(Some(line)) = lines.next_line().await {
             for parsed in parser.line(&line).map_err(map_parser_error)?.into_iter() {
                 if let Some(t) = parsed.token {
@@ -895,12 +937,13 @@ impl AgentProvider {
     }
 
     async fn validate_inner(&self) -> Result<(), LlmError> {
-        let out = tokio::process::Command::new(&self.bin)
-            .args(self.spec.probe_args)
+        let mut cmd = tokio::process::Command::new(&self.bin);
+        cmd.args(self.spec.probe_args)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true)
-            .output();
+            .kill_on_drop(true);
+        self.apply_env_path(&mut cmd);
+        let out = cmd.output();
         match tokio::time::timeout(super::VALIDATE_TIMEOUT, out).await {
             Ok(Ok(o)) if o.status.success() => Ok(()),
             Ok(Ok(o)) => Err(map_exit_error(
@@ -959,17 +1002,27 @@ fn map_exit_error(code: Option<i32>, stderr: &str, stdout: &str, spec: &AgentSpe
 
 /// Build the adapter for a cli `ProviderKind`. `None` when the binary
 /// can't be resolved — `provider_candidates` treats it as unusable.
+/// `search_path` serves double duty: it is the PATH the resolution
+/// searches AND the env the provider's spawns carry (the shim problem
+/// — see `AgentProvider::env_path`), so both sides always agree.
 pub fn make_agent_provider(
     kind: ProviderKind,
     model: String,
     effort: String,
     entry: AgentEntry,
     workdir: String,
+    search_path: Option<&str>,
 ) -> Option<Box<dyn Provider>> {
     let spec = spec_for(kind)?;
-    let bin = resolve_binary(&entry, spec)?;
+    let bin = resolve_binary(&entry, spec, search_path)?;
     Some(Box::new(AgentProvider::new(
-        spec, bin, model, effort, entry, workdir,
+        spec,
+        bin,
+        model,
+        effort,
+        entry,
+        workdir,
+        search_path.map(String::from),
     )))
 }
 
@@ -1063,7 +1116,14 @@ mod tests {
         // Privacy contract: the system prompt carries the memory profile
         // and session digest — argv is visible to local process inspection,
         // so no agent may receive it (or any system delivery flag) there.
-        for spec in [&CLAUDE_SPEC, &CODEX_SPEC, &OPENCODE_SPEC, &GEMINI_SPEC, &DEVIN_SPEC, &PI_SPEC] {
+        for spec in [
+            &CLAUDE_SPEC,
+            &CODEX_SPEC,
+            &OPENCODE_SPEC,
+            &GEMINI_SPEC,
+            &DEVIN_SPEC,
+            &PI_SPEC,
+        ] {
             let p = AgentProvider::for_test(spec, "/bin/cat".into());
             let args = p.argv(None, &ImageArgs::default());
             assert!(
@@ -1087,7 +1147,8 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn claude_system_prompt_embeds_in_stdin_never_argv() {
-        let dir = std::env::temp_dir().join(format!("marvis-claude-channel-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("marvis-claude-channel-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let bin = dir.join("fake-claude");
         std::fs::write(
@@ -1129,7 +1190,8 @@ mod tests {
         // mechanism used to force the spawn cwd into a throwaway temp dir,
         // so the configured workdir never took effect. Embedded delivery
         // needs no workspace — the child must start in `self.workdir`.
-        let dir = std::env::temp_dir().join(format!("marvis-opencode-channel-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("marvis-opencode-channel-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let bin = dir.join("fake-opencode");
         let script = format!(
@@ -1152,7 +1214,8 @@ printf '%s\n' '{{"type":"text","part":{{"id":"p1","text":"ok"}}}}'
             workdir: work.to_string_lossy().to_string(),
             ..AgentProvider::for_test(&OPENCODE_SPEC, bin)
         };
-        let system = "# Marvis Live Copilot\nYou are Marvis, a live-meeting copilot developed by Marvis.";
+        let system =
+            "# Marvis Live Copilot\nYou are Marvis, a live-meeting copilot developed by Marvis.";
         let msgs = [
             ChatMessage::text(Role::System, system),
             ChatMessage::text(Role::User, "Who are you?"),
@@ -1214,7 +1277,7 @@ printf '%s\n' '{{"type":"text","part":{{"id":"p1","text":"ok"}}}}'
             ..Default::default()
         };
         assert_eq!(
-            resolve_binary(&entry, spec).as_deref(),
+            resolve_binary(&entry, spec, None).as_deref(),
             Some(fake.as_path())
         );
         std::fs::remove_file(&fake).unwrap();
@@ -1225,9 +1288,31 @@ printf '%s\n' '{{"type":"text","part":{{"id":"p1","text":"ok"}}}}'
             ..Default::default()
         };
         assert_ne!(
-            resolve_binary(&entry, spec).as_deref(),
+            resolve_binary(&entry, spec, None).as_deref(),
             Some(std::path::Path::new("/definitely/missing/devin"))
         );
+    }
+
+    #[test]
+    fn resolve_binary_searches_the_explicit_search_path() {
+        // The production case: the binary sits in a dir the process
+        // PATH lacks (a gui app's bare system PATH) and only the
+        // login-shell capture can find it.
+        let dir = std::env::temp_dir().join(format!("marvis-resolve-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("devin");
+        std::fs::write(&bin, "#!/bin/sh\nexit 0\n").unwrap();
+        let spec = spec_for(ProviderKind::Devin).unwrap();
+        let entry = AgentEntry::default();
+        let search = dir.to_string_lossy().to_string();
+        assert_eq!(
+            resolve_binary(&entry, spec, Some(&search)).as_deref(),
+            Some(bin.as_path())
+        );
+        // An empty search path finds nothing — no accidental process
+        // PATH fallback when the caller passes one explicitly.
+        assert!(resolve_binary(&entry, spec, Some("")).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(unix)]
@@ -1269,8 +1354,61 @@ printf '%s\n' '{{"type":"text","part":{{"id":"p1","text":"ok"}}}}'
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn spawned_agent_child_carries_the_env_path_override() {
+        // The shim fix: shimmed clis (codex/pi) exec `node` by name off
+        // the CHILD's PATH — the captured login-shell PATH must reach
+        // the spawn env, not just the resolution step.
+        let dir = std::env::temp_dir().join(format!("marvis-envpath-agent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("fake-agent");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\n/bin/cat >/dev/null\nprintf '%s\n' \"$PATH\"\n",
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let spec = AgentSpec {
+            bin: bin.to_str().unwrap().to_owned().leak(),
+            probe_args: &["--version"],
+            prompt_via: PromptVia::Stdin,
+            auth_hint: "",
+            system_prompt: SystemPromptDelivery::Embedded,
+            effort: EffortKind::None,
+        };
+        let spec: &'static AgentSpec = Box::leak(Box::new(spec));
+        let sentinel = "/marvis-test-envpath-9e3f/bin";
+        let p = AgentProvider::new(
+            spec,
+            bin.clone(),
+            String::new(),
+            String::new(),
+            AgentEntry::default(),
+            "/tmp".into(),
+            Some(sentinel.to_string()),
+        );
+        let mut tokens = Vec::new();
+        let reply = p
+            .stream_chat(&[ChatMessage::text(Role::User, "hi")], &mut |t: &str| {
+                tokens.push(t.to_string())
+            })
+            .await
+            .unwrap();
+        // The override replaces the child PATH wholesale — the reply is
+        // exactly it (plus the printf newline).
+        assert_eq!(
+            reply.full.trim_end(),
+            sentinel,
+            "child PATH should be the override verbatim"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn gemini_system_prompt_uses_private_temp_file_not_stdin() {
-        let dir = std::env::temp_dir().join(format!("marvis-gemini-channel-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("marvis-gemini-channel-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let bin = dir.join("fake-gemini");
         let script = format!(
@@ -1303,7 +1441,12 @@ You are Marvis, a live-meeting copilot developed by Marvis.";
         let copied = std::fs::read_to_string(dir.join("captured-system")).unwrap();
         let stdin = std::fs::read_to_string(dir.join("captured-stdin")).unwrap();
         assert_eq!(copied, system);
-        assert_eq!(std::fs::read_to_string(dir.join("captured-mode")).unwrap().trim(), "600");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("captured-mode"))
+                .unwrap()
+                .trim(),
+            "600"
+        );
         assert!(!stdin.contains("Marvis Live Copilot"));
         assert!(!Path::new(&system_file).exists());
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1315,9 +1458,13 @@ You are Marvis, a live-meeting copilot developed by Marvis.";
         let dir = std::env::temp_dir().join(format!("marvis-devin-normal-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let bin = dir.join("fake-devin");
-        std::fs::write(&bin, "#!/bin/sh
+        std::fs::write(
+            &bin,
+            "#!/bin/sh
 printf 'ordinary answer\n'
-").unwrap();
+",
+        )
+        .unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         let p = AgentProvider::for_test(&DEVIN_SPEC, bin);
@@ -1335,10 +1482,16 @@ You are Marvis, a live-meeting copilot developed by Marvis. You help the user un
             .stream_chat(&msgs, &mut |token: &str| tokens.push(token.to_string()))
             .await
             .unwrap();
-        assert_eq!(reply.full, "ordinary answer
-");
-        assert_eq!(tokens, ["ordinary answer
-"]);
+        assert_eq!(
+            reply.full,
+            "ordinary answer
+"
+        );
+        assert_eq!(
+            tokens,
+            ["ordinary answer
+"]
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1347,8 +1500,7 @@ You are Marvis, a live-meeting copilot developed by Marvis. You help the user un
     async fn temp_prompt_file_reaped_when_agent_errors() {
         // Missing binary — `cmd.spawn()` errors before `wait()`, an
         // early `?` exit the prompt-file guard must still reap.
-        let bin =
-            std::env::temp_dir().join(format!("marvis-missing-agent-{}", std::process::id()));
+        let bin = std::env::temp_dir().join(format!("marvis-missing-agent-{}", std::process::id()));
         let spec = AgentSpec {
             bin: bin.to_str().unwrap().to_owned().leak(),
             probe_args: &["--version"],
@@ -1421,8 +1573,14 @@ You are Marvis, a live-meeting copilot developed by Marvis. You help the user un
         assert_eq!(reply.full, "answer\n");
         let prompt = std::fs::read_to_string(dir.join("captured-prompt")).unwrap();
         assert!(prompt.contains("[image 1]"), "marker missing: {prompt}");
-        assert!(prompt.contains("<image_files>"), "manifest missing: {prompt}");
-        assert!(prompt.contains("- image 1: @/"), "manifest path missing: {prompt}");
+        assert!(
+            prompt.contains("<image_files>"),
+            "manifest missing: {prompt}"
+        );
+        assert!(
+            prompt.contains("- image 1: @/"),
+            "manifest path missing: {prompt}"
+        );
         // Temp dir reaped after the run — settle-polled: a foreign
         // in-flight dir at the check instant is reaped within ms, while
         // a real leak of ours would persist (same idiom as
@@ -1454,7 +1612,10 @@ You are Marvis, a live-meeting copilot developed by Marvis. You help the user un
         for (i, f) in files.iter().enumerate() {
             let mode = std::fs::metadata(f).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600, "image-{} mode", i + 1);
-            assert_eq!(f.file_name().unwrap(), format!("image-{}.jpg", i + 1).as_str());
+            assert_eq!(
+                f.file_name().unwrap(),
+                format!("image-{}.jpg", i + 1).as_str()
+            );
         }
         assert_eq!(std::fs::read(&files[0]).unwrap(), vec![1u8, 2]);
         drop(guard);
@@ -1475,13 +1636,21 @@ You are Marvis, a live-meeting copilot developed by Marvis. You help the user un
         assert_eq!(v["type"], "user");
         assert_eq!(v["message"]["role"], "user");
         let content = v["message"]["content"].as_array().unwrap();
-        let types: Vec<&str> = content.iter().map(|b| b["type"].as_str().unwrap()).collect();
+        let types: Vec<&str> = content
+            .iter()
+            .map(|b| b["type"].as_str().unwrap())
+            .collect();
         assert_eq!(types, ["text", "image"]);
-        assert!(content[0]["text"].as_str().unwrap().contains("User:\nwhat is this?"));
+        assert!(content[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("User:\nwhat is this?"));
         assert_eq!(content[1]["source"]["type"], "base64");
         assert_eq!(content[1]["source"]["media_type"], "image/jpeg");
         use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
-        let bytes = B64.decode(content[1]["source"]["data"].as_str().unwrap()).unwrap();
+        let bytes = B64
+            .decode(content[1]["source"]["data"].as_str().unwrap())
+            .unwrap();
         assert_eq!(bytes, vec![1u8, 2, 3]);
     }
 
@@ -1531,7 +1700,11 @@ You are Marvis, a live-meeting copilot developed by Marvis. You help the user un
         let stdin = std::fs::read_to_string(dir.join("captured-stdin")).unwrap();
         let v: Value = serde_json::from_str(stdin.trim()).unwrap();
         assert_eq!(v["type"], "user");
-        assert!(v["message"]["content"].as_array().unwrap().iter().any(|b| b["type"] == "image"));
+        assert!(v["message"]["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["type"] == "image"));
         let mut leaked = Vec::new();
         for _ in 0..100 {
             leaked = image_dirs()
@@ -1543,7 +1716,10 @@ You are Marvis, a live-meeting copilot developed by Marvis. You help the user un
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
-        assert!(leaked.is_empty(), "claude must not write image temp files: {leaked:?}");
+        assert!(
+            leaked.is_empty(),
+            "claude must not write image temp files: {leaked:?}"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1593,14 +1769,23 @@ You are Marvis, a live-meeting copilot developed by Marvis. You help the user un
             PathBuf::from("/tmp/marvis-agent-images-x/image-1.jpg"),
             PathBuf::from("/tmp/marvis-agent-images-x/image-2.jpg"),
         ];
-        let images = ImageArgs { files: &files, stream_json_input: false };
+        let images = ImageArgs {
+            files: &files,
+            stream_json_input: false,
+        };
 
         let codex = AgentProvider::for_test(&CODEX_SPEC, "/bin/cat".into());
         let args = codex.argv(None, &images);
-        let pos = args.iter().position(|a| a == "--image").expect("--image missing");
+        let pos = args
+            .iter()
+            .position(|a| a == "--image")
+            .expect("--image missing");
         assert_eq!(
             &args[pos + 1..pos + 3],
-            [files[0].to_string_lossy().as_ref(), files[1].to_string_lossy().as_ref()]
+            [
+                files[0].to_string_lossy().as_ref(),
+                files[1].to_string_lossy().as_ref()
+            ]
         );
 
         let opencode = AgentProvider::for_test(&OPENCODE_SPEC, "/bin/cat".into());
@@ -1611,12 +1796,19 @@ You are Marvis, a live-meeting copilot developed by Marvis. You help the user un
 
         let pi = AgentProvider::for_test(&PI_SPEC, "/bin/cat".into());
         let args = pi.argv(None, &images);
-        assert!(args.iter().any(|a| a == "@/tmp/marvis-agent-images-x/image-1.jpg"));
-        assert!(args.iter().any(|a| a == "@/tmp/marvis-agent-images-x/image-2.jpg"));
+        assert!(args
+            .iter()
+            .any(|a| a == "@/tmp/marvis-agent-images-x/image-1.jpg"));
+        assert!(args
+            .iter()
+            .any(|a| a == "@/tmp/marvis-agent-images-x/image-2.jpg"));
 
         let gemini = AgentProvider::for_test(&GEMINI_SPEC, "/bin/cat".into());
         let args = gemini.argv(None, &images);
-        let pos = args.iter().position(|a| a == "--include-directories").expect("include-directories missing");
+        let pos = args
+            .iter()
+            .position(|a| a == "--include-directories")
+            .expect("include-directories missing");
         assert_eq!(args[pos + 1], "/tmp/marvis-agent-images-x");
         assert!(args.windows(2).any(|w| w == ["-p", ""]));
 
@@ -1624,7 +1816,10 @@ You are Marvis, a live-meeting copilot developed by Marvis. You help the user un
         let none = ImageArgs::default();
         assert!(!codex.argv(None, &none).iter().any(|a| a == "--image"));
         assert!(!pi.argv(None, &none).iter().any(|a| a.starts_with('@')));
-        assert!(!gemini.argv(None, &none).iter().any(|a| a == "--include-directories"));
+        assert!(!gemini
+            .argv(None, &none)
+            .iter()
+            .any(|a| a == "--include-directories"));
     }
 
     #[test]
@@ -1667,7 +1862,10 @@ You are Marvis, a live-meeting copilot developed by Marvis. You help the user un
     #[test]
     fn codex_items_and_usage() {
         let mut p = CodexParser;
-        assert!(p.line(r#"{"type":"thread.started","thread_id":"t1"}"#).unwrap().is_empty());
+        assert!(p
+            .line(r#"{"type":"thread.started","thread_id":"t1"}"#)
+            .unwrap()
+            .is_empty());
         assert!(p.line(r#"{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"done deal"}}"#)
             .unwrap()[0]
             .token
@@ -1696,8 +1894,13 @@ You are Marvis, a live-meeting copilot developed by Marvis. You help the user un
             .line(r#"{"type":"text","part":{"id":"p2","text":"new part"}}"#)
             .unwrap();
         assert_eq!(c[0].token.as_deref(), Some("new part"));
-        assert!(p.line(r#"{"type":"tool_use","part":{"tool":"bash"}}"#).unwrap().is_empty());
-        assert!(p.line(r#"{"type":"error","error":{"data":{"message":"nope"}}}"#).is_err());
+        assert!(p
+            .line(r#"{"type":"tool_use","part":{"tool":"bash"}}"#)
+            .unwrap()
+            .is_empty());
+        assert!(p
+            .line(r#"{"type":"error","error":{"data":{"message":"nope"}}}"#)
+            .is_err());
     }
 
     #[test]
@@ -1785,7 +1988,9 @@ garbage line with no structure at all
             vec!["openrouter/openai/gpt-4.1".to_string()]
         );
         assert!(parse_pi_models("").is_empty());
-        assert!(parse_pi_models("provider  model  context  max-out  thinking  images\n").is_empty());
+        assert!(
+            parse_pi_models("provider  model  context  max-out  thinking  images\n").is_empty()
+        );
     }
 
     #[test]
@@ -2030,7 +2235,7 @@ gemini-3.1-flash-lite (gemini-3.1-flash-lite)
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(
-            opencode_models(&bin, "/tmp").await,
+            opencode_models(&bin, "/tmp", "/usr/bin:/bin").await,
             vec!["a/m1".to_string(), "b/m2".to_string()]
         );
         std::fs::remove_dir_all(&dir).unwrap();
@@ -2136,8 +2341,7 @@ gemini-3.1-flash-lite (gemini-3.1-flash-lite)
     async fn clean_exit_with_no_output_is_a_cli_error() {
         // exit 0 + empty stdout would otherwise persist an empty
         // assistant reply — it must fail so the chain moves on.
-        let dir =
-            std::env::temp_dir().join(format!("marvis-fake-quiet-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("marvis-fake-quiet-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let bin = dir.join("fake-agent");
         std::fs::write(&bin, "#!/bin/sh\ncat >/dev/null\nexit 0\n").unwrap();
@@ -2168,7 +2372,10 @@ gemini-3.1-flash-lite (gemini-3.1-flash-lite)
             effort: "high".into(),
             ..AgentProvider::for_test(&CLAUDE_SPEC, "/bin/cat".into())
         };
-        assert!(p.argv(None, &ImageArgs::default()).windows(2).any(|w| w == ["--effort", "high"]));
+        assert!(p
+            .argv(None, &ImageArgs::default())
+            .windows(2)
+            .any(|w| w == ["--effort", "high"]));
 
         let p = AgentProvider {
             effort: "xhigh".into(),
@@ -2185,21 +2392,30 @@ gemini-3.1-flash-lite (gemini-3.1-flash-lite)
             effort: "high".into(),
             ..AgentProvider::for_test(&OPENCODE_SPEC, "/bin/cat".into())
         };
-        assert!(p.argv(None, &ImageArgs::default()).windows(2).any(|w| w == ["-m", "m#high"]));
+        assert!(p
+            .argv(None, &ImageArgs::default())
+            .windows(2)
+            .any(|w| w == ["-m", "m#high"]));
 
         // …and drops it entirely when no model is configured.
         let p = AgentProvider {
             effort: "high".into(),
             ..AgentProvider::for_test(&OPENCODE_SPEC, "/bin/cat".into())
         };
-        assert!(!p.argv(None, &ImageArgs::default()).iter().any(|a| a.contains('#')));
+        assert!(!p
+            .argv(None, &ImageArgs::default())
+            .iter()
+            .any(|a| a.contains('#')));
 
         // pi renders effort as --thinking.
         let p = AgentProvider {
             effort: "high".into(),
             ..AgentProvider::for_test(&PI_SPEC, "/bin/cat".into())
         };
-        assert!(p.argv(None, &ImageArgs::default()).windows(2).any(|w| w == ["--thinking", "high"]));
+        assert!(p
+            .argv(None, &ImageArgs::default())
+            .windows(2)
+            .any(|w| w == ["--thinking", "high"]));
 
         // EffortKind::None specs never emit effort args.
         for spec in [&GEMINI_SPEC, &DEVIN_SPEC] {

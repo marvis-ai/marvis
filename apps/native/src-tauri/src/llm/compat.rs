@@ -503,26 +503,50 @@ mod tests {
     #[test]
     fn api_mode_parses_only_the_three_supported_values() {
         assert_eq!(CompatApiMode::from_config("auto"), CompatApiMode::Auto);
-        assert_eq!(CompatApiMode::from_config("responses"), CompatApiMode::Responses);
+        assert_eq!(
+            CompatApiMode::from_config("responses"),
+            CompatApiMode::Responses
+        );
         assert_eq!(CompatApiMode::from_config("chat"), CompatApiMode::Chat);
         assert_eq!(CompatApiMode::from_config("bogus"), CompatApiMode::Auto);
     }
 
     #[test]
     fn responses_unsupported_only_matches_initial_route_failures() {
-        assert!(responses_unsupported(&LlmError::Http { status: 404, message: "not found".into() }));
-        assert!(responses_unsupported(&LlmError::Http { status: 405, message: "method".into() }));
-        assert!(responses_unsupported(&LlmError::Http { status: 501, message: "unimplemented".into() }));
-        assert!(responses_unsupported(&LlmError::Http { status: 400, message: "unknown endpoint /responses".into() }));
-        assert!(!responses_unsupported(&LlmError::Http { status: 400, message: "unsupported model".into() }));
-        assert!(!responses_unsupported(&LlmError::Http { status: 401, message: "unauthorized".into() }));
+        assert!(responses_unsupported(&LlmError::Http {
+            status: 404,
+            message: "not found".into()
+        }));
+        assert!(responses_unsupported(&LlmError::Http {
+            status: 405,
+            message: "method".into()
+        }));
+        assert!(responses_unsupported(&LlmError::Http {
+            status: 501,
+            message: "unimplemented".into()
+        }));
+        assert!(responses_unsupported(&LlmError::Http {
+            status: 400,
+            message: "unknown endpoint /responses".into()
+        }));
+        assert!(!responses_unsupported(&LlmError::Http {
+            status: 400,
+            message: "unsupported model".into()
+        }));
+        assert!(!responses_unsupported(&LlmError::Http {
+            status: 401,
+            message: "unauthorized".into()
+        }));
     }
 
     #[test]
     fn openrouter_is_pinned_to_responses() {
         let p = CompatProvider::openrouter(Some("sk-or-x".into()), "m".into());
         assert_eq!(p.api_mode, CompatApiMode::Responses);
-        assert_eq!(p.url("responses").unwrap(), "https://openrouter.ai/api/v1/responses");
+        assert_eq!(
+            p.url("responses").unwrap(),
+            "https://openrouter.ai/api/v1/responses"
+        );
     }
 
     #[tokio::test]

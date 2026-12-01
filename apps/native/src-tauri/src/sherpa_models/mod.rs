@@ -29,4 +29,3 @@ use crate::voice_models::{DownloadErrorPayload, VoiceDownloadError};
 const EV_SHERPA_DOWNLOAD_PROGRESS: &str = "sherpa:download-progress";
 const EV_SHERPA_DOWNLOAD_ERROR: &str = "sherpa:download-error";
 const SIZE_TOLERANCE_PERCENT: u64 = 10;
-

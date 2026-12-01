@@ -106,15 +106,14 @@ async fn title_session(
         ChatMessage::text(Role::User, question),
     ];
     let mut sink = |_: &str| {};
-    let reply = match tokio::time::timeout(TITLE_TIMEOUT, provider.stream_chat(&msgs, &mut sink))
-        .await
-    {
-        Ok(r) => r,
-        Err(_) => {
-            log::warn!("ask: title generation timed out");
-            return;
-        }
-    };
+    let reply =
+        match tokio::time::timeout(TITLE_TIMEOUT, provider.stream_chat(&msgs, &mut sink)).await {
+            Ok(r) => r,
+            Err(_) => {
+                log::warn!("ask: title generation timed out");
+                return;
+            }
+        };
     let title = match reply {
         Ok(r) => clean_title(&r.full),
         Err(e) => {

@@ -133,4 +133,3 @@ pub(crate) fn dictation_status(app: AppHandle) -> dictation::DictationStatus {
     refresh_speech_setup(&app);
     app.state::<AppState>().dictation.status()
 }
-

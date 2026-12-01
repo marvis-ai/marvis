@@ -153,4 +153,3 @@ const DEFAULT_WORK: Rect = Rect {
 };
 /// Card-morph/snap animation duration (spec: ~200 ms; ~180 ms reads well).
 const ANIM_DUR: std::time::Duration = std::time::Duration::from_millis(180);
-

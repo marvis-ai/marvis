@@ -11,8 +11,8 @@ use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use serde_json::{json, Value};
 
 use super::{
-    check_status, stream_sse, ChatMessage, CONNECT_TIMEOUT, ContentPart, LlmError, ParsedLine,
-    Provider, Role, StreamReply, TokenUsage, VALIDATE_TIMEOUT,
+    check_status, stream_sse, ChatMessage, ContentPart, LlmError, ParsedLine, Provider, Role,
+    StreamReply, TokenUsage, CONNECT_TIMEOUT, VALIDATE_TIMEOUT,
 };
 
 const MODELS_URL: &str = "https://generativelanguage.googleapis.com/v1beta/models";
@@ -215,9 +215,7 @@ mod tests {
         // usageMetadata-only trailing chunks and promptFeedback carry no
         // candidate text.
         assert_eq!(
-            GeminiProvider::parse_stream_line(
-                r#"data: {"usageMetadata":{"totalTokenCount":10}}"#
-            ),
+            GeminiProvider::parse_stream_line(r#"data: {"usageMetadata":{"totalTokenCount":10}}"#),
             None
         );
         assert_eq!(GeminiProvider::parse_stream_line("data:"), None);
@@ -230,10 +228,7 @@ mod tests {
             r#"data: {"error":{"code":400,"message":"bad request","status":"INVALID_ARGUMENT"}}"#,
         )
         .unwrap_err();
-        assert!(
-            matches!(err, LlmError::Http { status: 400, .. }),
-            "{err:?}"
-        );
+        assert!(matches!(err, LlmError::Http { status: 400, .. }), "{err:?}");
     }
 
     #[test]

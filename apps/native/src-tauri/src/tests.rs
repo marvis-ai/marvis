@@ -159,13 +159,34 @@ fn audio_export_command_is_registered_and_guarded() {
 
 #[test]
 fn suggested_name_sanitizes_separators_controls_and_caps() {
-    assert_eq!(sanitize_suggested_name("a/b\\c.md", "marvis-export.md"), "abc.md");
-    assert_eq!(sanitize_suggested_name("n\u{0}ame.md", "marvis-export.md"), "name.md");
-    assert_eq!(sanitize_suggested_name("   ", "marvis-export.md"), "marvis-export.md");
-    assert_eq!(sanitize_suggested_name("", "marvis-export.md"), "marvis-export.md");
-    assert_eq!(sanitize_suggested_name(&"x".repeat(200), "marvis-export.md").len(), 80);
-    assert_eq!(sanitize_suggested_name("notes.md", "marvis-export.md"), "notes.md");
-    assert_eq!(sanitize_suggested_name(" /\\ ", "marvis-export.wav"), "marvis-export.wav");
+    assert_eq!(
+        sanitize_suggested_name("a/b\\c.md", "marvis-export.md"),
+        "abc.md"
+    );
+    assert_eq!(
+        sanitize_suggested_name("n\u{0}ame.md", "marvis-export.md"),
+        "name.md"
+    );
+    assert_eq!(
+        sanitize_suggested_name("   ", "marvis-export.md"),
+        "marvis-export.md"
+    );
+    assert_eq!(
+        sanitize_suggested_name("", "marvis-export.md"),
+        "marvis-export.md"
+    );
+    assert_eq!(
+        sanitize_suggested_name(&"x".repeat(200), "marvis-export.md").len(),
+        80
+    );
+    assert_eq!(
+        sanitize_suggested_name("notes.md", "marvis-export.md"),
+        "notes.md"
+    );
+    assert_eq!(
+        sanitize_suggested_name(" /\\ ", "marvis-export.wav"),
+        "marvis-export.wav"
+    );
 }
 
 /// The punctuation auto-install chain: a completed sherpa download
@@ -260,7 +281,10 @@ fn speech_starts_share_a_lifecycle_lock() {
     assert!(source.contains("speech_lifecycle: tokio::sync::Mutex<()>"));
     for (source, signature) in [
         (include_str!("commands/listen.rs"), "async fn listen_start"),
-        (include_str!("commands/dictation.rs"), "async fn dictation_start"),
+        (
+            include_str!("commands/dictation.rs"),
+            "async fn dictation_start",
+        ),
     ] {
         let body = source
             .split(signature)
@@ -385,7 +409,10 @@ fn windows_self_protects_only_while_capturing() {
         "WDA_NONE",
         "pub(crate) fn protection_engaged()",
     ] {
-        assert!(backend.contains(needle), "windows backend must keep {needle}");
+        assert!(
+            backend.contains(needle),
+            "windows backend must keep {needle}"
+        );
     }
     let pool = include_str!("windows/build.rs");
     assert!(
@@ -598,7 +625,7 @@ fn deepgram_is_key_only_and_never_enters_llm_chain() {
         ks.set_key("deepgram", "dg-test-key").unwrap();
     }
     let (cfg, ks) = (state.config.lock(), state.keystore.lock());
-    assert!(provider_candidates(&cfg, &ks)
+    assert!(provider_candidates(&cfg, &ks, None)
         .iter()
         .all(|c| c.id != "deepgram"));
     assert_eq!(
@@ -630,7 +657,7 @@ fn provider_chain_respects_order_enablement_and_usability() {
         cfg.providers.disabled = vec!["gemini".into()];
     }
     let (cfg, ks) = (state.config.lock(), state.keystore.lock());
-    let chain = provider_candidates(&cfg, &ks);
+    let chain = provider_candidates(&cfg, &ks, None);
     let ids: Vec<&str> = chain.iter().map(|c| c.id.as_str()).collect();
     // openai (keyed) first; gemini disabled; anthropic/openrouter
     // dropped (no key); ollama/compatible dropped (no model set:
@@ -667,7 +694,7 @@ fn provider_chain_falls_back_past_unusable_providers() {
         cfg.providers.disabled = vec!["gemini".into()];
     }
     let (cfg, ks) = (state.config.lock(), state.keystore.lock());
-    let chain = provider_candidates(&cfg, &ks);
+    let chain = provider_candidates(&cfg, &ks, None);
     let ids: Vec<&str> = chain.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(ids, vec!["anthropic"]);
     assert_eq!(chain[0].model, "claude-sonnet-4-5");
@@ -701,7 +728,7 @@ fn provider_chain_keeps_keyless_providers_with_models() {
         cfg.compat.base_url = "http://localhost:8000/v1".into();
     }
     let (cfg, ks) = (state.config.lock(), state.keystore.lock());
-    let ids: Vec<String> = provider_candidates(&cfg, &ks)
+    let ids: Vec<String> = provider_candidates(&cfg, &ks, None)
         .into_iter()
         .map(|c| c.id)
         .collect();
@@ -732,7 +759,39 @@ fn provider_chain_requires_a_base_url_for_compatible() {
             .insert("compatible".into(), "llama-3.3-70b".into());
     }
     let (cfg, ks) = (state.config.lock(), state.keystore.lock());
-    let ids: Vec<String> = provider_candidates(&cfg, &ks)
+    let ids: Vec<String> = provider_candidates(&cfg, &ks, None)
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
+    assert_eq!(ids, Vec::<String>::new());
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// The production gui-app case: a cli whose binary lives OUTSIDE the
+/// process PATH joins the chain when the login-shell capture
+/// (`user_path`) covers it — and stays out when nothing covers it.
+#[test]
+fn provider_chain_resolves_cli_agents_through_user_path() {
+    let tmp = tmp_dir();
+    // A fake `claude` binary in a dir no process PATH contains.
+    let bin_dir = tmp.join("login-shell-only-bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    std::fs::write(bin_dir.join("claude"), "#!/bin/sh\nexit 0\n").unwrap();
+    let state = AppState::for_test(&tmp);
+    {
+        let mut cfg = state.config.lock();
+        cfg.providers.order = vec!["claude-code".into(), "openai".into()];
+    }
+    let (cfg, ks) = (state.config.lock(), state.keystore.lock());
+    let search = bin_dir.to_string_lossy().to_string();
+    let ids: Vec<String> = provider_candidates(&cfg, &ks, Some(&search))
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
+    assert_eq!(ids, vec!["claude-code"]);
+    // A capture that covers nothing (the gui app's bare reality before
+    // shellenv) drops the cli — same binary, same config.
+    let ids: Vec<String> = provider_candidates(&cfg, &ks, Some(""))
         .into_iter()
         .map(|c| c.id)
         .collect();
@@ -817,10 +876,9 @@ fn ask_attachment_contract_is_registered() {
     let ask = include_str!("ask/mod.rs");
     assert!(source.contains("attachments: Option<Vec<ask::AskAttachmentInput>>"));
     assert!(ask.contains(concat!("pub struct AskAttachment", "Input")));
-    let parsed: crate::ask::AskAttachmentInput = serde_json::from_value(
-        json!({"name": "a.png", "jpegBase64": "AA=="}),
-    )
-    .expect("jpegBase64 must deserialize");
+    let parsed: crate::ask::AskAttachmentInput =
+        serde_json::from_value(json!({"name": "a.png", "jpegBase64": "AA=="}))
+            .expect("jpegBase64 must deserialize");
     assert_eq!(parsed.name, "a.png");
     assert_eq!(parsed.jpeg_base64, "AA==");
 }

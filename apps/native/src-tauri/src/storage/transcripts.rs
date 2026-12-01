@@ -1,5 +1,5 @@
-use super::*;
 use super::types::*;
+use super::*;
 
 impl Db {
     /// Append a finalized listen turn; returns the new row id.
@@ -170,5 +170,3 @@ impl Db {
         .transpose()
     }
 }
-
-

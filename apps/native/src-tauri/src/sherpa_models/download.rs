@@ -1,5 +1,5 @@
-use super::*;
 use super::catalog::*;
+use super::*;
 
 pub(super) struct TempFileGuard<'a> {
     path: &'a Path,
@@ -162,4 +162,3 @@ pub(super) fn emit_error(app: &Option<AppHandle>, model: &'static str, error: &V
         );
     }
 }
-

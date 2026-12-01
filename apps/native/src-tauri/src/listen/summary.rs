@@ -1,5 +1,5 @@
-use super::*;
 use super::turns::*;
+use super::*;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ListenSummary {
@@ -199,6 +199,10 @@ fn schedule_summary(context: &Arc<SessionContext>) {
                 .and_then(|runtime| {
                     runtime
                         .block_on(async {
+                            let user_path = context
+                                .user_path
+                                .get_or_init(crate::shellenv::effective_path)
+                                .await;
                             tokio::time::timeout(
                                 SUMMARY_TIMEOUT,
                                 generate_summary(
@@ -206,6 +210,7 @@ fn schedule_summary(context: &Arc<SessionContext>) {
                                     context.session_id,
                                     &context.config,
                                     &context.keystore,
+                                    Some(user_path.as_str()),
                                 ),
                             )
                             .await
@@ -275,8 +280,9 @@ pub async fn generate_summary(
     session_id: i64,
     config: &Config,
     keystore: &Keystore,
+    user_path: Option<&str>,
 ) -> anyhow::Result<ListenSummary> {
-    let candidates = crate::provider_candidates(config, keystore);
+    let candidates = crate::provider_candidates(config, keystore, user_path);
     let previous = match db.summary_latest(session_id) {
         Ok(summary) => summary.map(|summary| ListenSummary {
             tldr: summary.tldr,

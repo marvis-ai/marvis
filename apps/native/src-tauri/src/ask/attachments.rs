@@ -46,7 +46,10 @@ pub(super) fn attachment_filename() -> String {
 /// owner-only Unix permissions (same 0600 as keys.json/marvis.db — the
 /// 0700 root is the real gate, this is the standing convention). A
 /// partial failure unlinks what it wrote — callers see all-or-nothing.
-pub(super) fn write_attachment_files(root: &Path, jpegs: &[Vec<u8>]) -> std::io::Result<Vec<PathBuf>> {
+pub(super) fn write_attachment_files(
+    root: &Path,
+    jpegs: &[Vec<u8>],
+) -> std::io::Result<Vec<PathBuf>> {
     std::fs::create_dir_all(root)?;
     let mut paths = Vec::with_capacity(jpegs.len());
     for jpeg in jpegs {
@@ -87,12 +90,10 @@ pub(super) async fn persist_attachments(
     let user_images = jpegs.clone();
     let root_owned = root.to_path_buf();
     // Blocking fs off the async executor (same rule as the one-shot shot).
-    let paths = tokio::task::spawn_blocking(move || {
-        write_attachment_files(&root_owned, &jpegs)
-    })
-    .await
-    .map_err(|e| e.to_string())
-    .and_then(|r| r.map_err(|e| format!("Couldn't save an attachment: {e}")))?;
+    let paths = tokio::task::spawn_blocking(move || write_attachment_files(&root_owned, &jpegs))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r.map_err(|e| format!("Couldn't save an attachment: {e}")))?;
     // Positions continue past the row's existing attachments — a
     // retry's fresh screenshot appends rather than colliding at 0.
     let offset = db
@@ -164,9 +165,5 @@ pub(super) fn attachment_error(
 ) -> LlmError {
     emit(EV_ERROR, json!({ "message": message }));
     emit(EV_STATE, json!({"state": "idle"}));
-    LlmError::Http {
-        status: 0,
-        message,
-    }
+    LlmError::Http { status: 0, message }
 }
-

@@ -1,9 +1,9 @@
-use super::*;
 use super::attachments::*;
 use super::history::*;
 use super::screen::*;
 use super::stream::*;
 use super::title::*;
+use super::*;
 use crate::session_lifecycle::{SessionHandoff, SessionLifecycle};
 
 /// The per-run fields `send_chain` consumes — resolved by `kick`
@@ -118,9 +118,7 @@ fn session_token_matches(db: &Db, session_id: Option<i64>, expected_token: Optio
     }
 }
 
-fn incarnation_error(
-    emit: &(dyn Fn(&str, serde_json::Value) + Send + Sync),
-) -> LlmError {
+fn incarnation_error(emit: &(dyn Fn(&str, serde_json::Value) + Send + Sync)) -> LlmError {
     let message = "The Ask session changed while the request was running";
     emit(EV_ERROR, json!({"message": message}));
     emit(EV_STATE, json!({"state": "idle"}));
@@ -295,12 +293,8 @@ pub(crate) async fn send_chain(
     // Read the digest after history/regenerate processing. The helper keeps
     // this post-history state authoritative for prompt injection while only
     // planning when its token still matches the pre-history snapshot.
-    let (compaction, compact_plan) = compaction_after_history(
-        db,
-        session_id,
-        pre_history_token.clone(),
-        &history_rows,
-    );
+    let (compaction, compact_plan) =
+        compaction_after_history(db, session_id, pre_history_token.clone(), &history_rows);
     // The digest check alone is not enough: the rows themselves came from the
     // earlier snapshot. Retire the run before converting or sending them when
     // the session was deleted/recreated during history work.
@@ -389,9 +383,7 @@ pub(crate) async fn send_chain(
                 // The row claims images it never got — remove it so
                 // history never silently loses the attachments. The cleanup
                 // is incarnation-bound too; a recreated id is untouchable.
-                if let (Some(sid), Some(token)) =
-                    (session_id, pre_history_token.as_deref())
-                {
+                if let (Some(sid), Some(token)) = (session_id, pre_history_token.as_deref()) {
                     match db.message_delete_for_session(sid, token, &[mid]) {
                         Ok(Some(_)) | Ok(None) => {}
                         Err(e) => log::warn!("ask: attachment-failure row cleanup failed: {e}"),
@@ -412,7 +404,10 @@ pub(crate) async fn send_chain(
         Err(msg) => {
             // The persisted row never painted — `loading` first so the
             // card still shows the question under the error toast.
-            emit(EV_STATE, make_loading(text, preset_id, &run_attachments, 0, re_asked));
+            emit(
+                EV_STATE,
+                make_loading(text, preset_id, &run_attachments, 0, re_asked),
+            );
             emit(EV_ERROR, json!({ "message": msg }));
             emit(EV_STATE, json!({"state": "idle"}));
             return Err(LlmError::Http {
@@ -477,7 +472,9 @@ pub(crate) async fn send_chain(
                         run_attachments.extend(meta);
                     }
                     Err(message) => {
-                        log::warn!("ask: screenshot persist failed ({message}); sending unpersisted");
+                        log::warn!(
+                            "ask: screenshot persist failed ({message}); sending unpersisted"
+                        );
                         user_images.push(jpeg);
                     }
                 }
@@ -523,7 +520,11 @@ pub(crate) async fn send_chain(
         if !session_token_matches(db, session_id, pre_history_token.as_deref()) {
             return Err(incarnation_error(emit));
         }
-        log::info!("send_chain attempt {i}: provider={} model={:?}", cand.id, cand.model);
+        log::info!(
+            "send_chain attempt {i}: provider={} model={:?}",
+            cand.id,
+            cand.model
+        );
         match stream_candidate(
             &*cand.provider,
             emit,
@@ -620,4 +621,3 @@ pub(crate) async fn send_chain(
     emit(EV_STATE, json!({"state": "idle"}));
     Err(e)
 }
-

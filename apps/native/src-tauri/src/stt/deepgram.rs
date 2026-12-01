@@ -410,7 +410,11 @@ mod tests {
             let (stream, _) = listener.accept().await.unwrap();
             let mut socket = accept_async(stream).await.unwrap();
             socket
-                .send(Message::Text(payload("hello", true).replacen("{", "{\"start\":0.25,", 1).into()))
+                .send(Message::Text(
+                    payload("hello", true)
+                        .replacen("{", "{\"start\":0.25,", 1)
+                        .into(),
+                ))
                 .await
                 .unwrap();
             socket.send(Message::Close(None)).await.unwrap();

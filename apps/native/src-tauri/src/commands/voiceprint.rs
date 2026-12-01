@@ -12,7 +12,9 @@ pub(crate) fn voice_enroll_start(state: State<'_, AppState>) -> Result<(), Strin
 
 /// Stop returns the saved take's seconds so the UI can confirm "Ns saved".
 #[tauri::command]
-pub(crate) fn voice_enroll_stop(state: State<'_, AppState>) -> Result<voiceprint::VoiceEnrollResult, String> {
+pub(crate) fn voice_enroll_stop(
+    state: State<'_, AppState>,
+) -> Result<voiceprint::VoiceEnrollResult, String> {
     state.voice_enroll.stop()
 }
 
@@ -29,4 +31,3 @@ pub(crate) fn voiceprint_remove(state: State<'_, AppState>) -> Result<(), String
 // ---------------------------------------------------------------------------
 // Commands — windows
 // ---------------------------------------------------------------------------
-

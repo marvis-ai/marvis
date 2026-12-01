@@ -74,6 +74,7 @@ pub(crate) async fn listen_start(app: AppHandle) -> Result<listen::ListenStatus,
     let keystore = state.keystore.lock().clone();
     let db = Arc::clone(&state.db);
     let bundled_whisper = state.bundled_whisper.clone();
+    let user_path = Arc::clone(&state.user_path);
     let app_for_emit = app.clone();
     let emit = Arc::new(move |event| emit_listen_event(&app_for_emit, event));
     let app_for_start = app.clone();
@@ -87,6 +88,7 @@ pub(crate) async fn listen_start(app: AppHandle) -> Result<listen::ListenStatus,
             &config,
             mic_allowed,
             bundled_whisper.as_deref(),
+            user_path,
             emit,
         )
     })
@@ -140,4 +142,3 @@ pub(crate) fn listen_status(app: AppHandle) -> listen::ListenStatus {
     refresh_speech_setup(&app);
     app.state::<AppState>().listen.status()
 }
-

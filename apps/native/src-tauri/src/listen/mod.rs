@@ -136,6 +136,11 @@ struct SessionContext {
     session_id: i64,
     config: Config,
     keystore: Keystore,
+    /// Shared login-shell PATH capture — the summary worker resolves it
+    /// lazily on its own runtime minutes after construction, so a slow
+    /// shell never delays the recording start and the summary's cli
+    /// resolution is still exact.
+    user_path: Arc<tokio::sync::OnceCell<String>>,
     persisted_turns: Arc<AtomicUsize>,
     summary_schedule: Mutex<SummarySchedule>,
     /// The session's retained recording (`None` when the WAV couldn't be
@@ -181,6 +186,7 @@ impl ListenService {
         self.state.lock().clone()
     }
 
+    #[allow(clippy::too_many_arguments)] // start needs the whole session environment at once
     pub fn start(
         &self,
         db: Arc<Db>,
@@ -188,6 +194,7 @@ impl ListenService {
         config: &Config,
         mic_allowed: bool,
         bundled_whisper: Option<&std::path::Path>,
+        user_path: Arc<tokio::sync::OnceCell<String>>,
         emit: Arc<dyn Fn(ListenEvent) + Send + Sync>,
     ) -> anyhow::Result<()> {
         self.stop();
@@ -272,6 +279,7 @@ impl ListenService {
             session_id,
             config: config.clone(),
             keystore: keystore.clone(),
+            user_path,
             persisted_turns: Arc::new(AtomicUsize::new(existing.len())),
             summary_schedule: Mutex::new(SummarySchedule::default()),
             recorder: Arc::new(Mutex::new(recorder.map(|(recorder, _)| recorder))),

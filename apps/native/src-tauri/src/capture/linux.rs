@@ -180,8 +180,7 @@ pub(crate) fn primary_display_source() -> Result<(Source, u32, u32)> {
 /// dialog on this thread and resolve to a ready [`Source`]. `Ok(None)`
 /// is a user cancel — a silent no-op, matching the other pickers.
 pub(crate) fn portal_pick_blocking() -> Result<Option<(Source, u32, u32, &'static str, String)>> {
-    let Some((session, fd, node_id, w, h, kind)) = pollster::block_on(portal_session(true))?
-    else {
+    let Some((session, fd, node_id, w, h, kind)) = pollster::block_on(portal_session(true))? else {
         return Ok(None);
     };
     let label = if kind == "window" { "Window" } else { "Screen" }.to_string();
@@ -236,7 +235,10 @@ fn enum_format_pod() -> Result<Vec<u8>> {
                 width: 320,
                 height: 240,
             },
-            Rectangle { width: 1, height: 1 },
+            Rectangle {
+                width: 1,
+                height: 1
+            },
             Rectangle {
                 width: 8192,
                 height: 8192,
@@ -255,8 +257,9 @@ fn enum_format_pod() -> Result<Vec<u8>> {
             }
         ),
     );
-    let (cursor, _len) = PodSerializer::serialize(Cursor::new(Vec::<u8>::new()), &Value::Object(obj))
-        .map_err(|e| anyhow!("EnumFormat pod serialize failed: {e:?}"))?;
+    let (cursor, _len) =
+        PodSerializer::serialize(Cursor::new(Vec::<u8>::new()), &Value::Object(obj))
+            .map_err(|e| anyhow!("EnumFormat pod serialize failed: {e:?}"))?;
     Ok(cursor.into_inner())
 }
 
@@ -335,8 +338,8 @@ fn pw_run(
 ) -> Result<()> {
     let thread_loop = unsafe { ThreadLoopBox::new(Some("marvis-capture"), None) }
         .map_err(|e| anyhow!("pw_thread_loop_new: {e}"))?;
-    let context = ContextBox::new(thread_loop.loop_(), None)
-        .map_err(|e| anyhow!("pw_context_new: {e}"))?;
+    let context =
+        ContextBox::new(thread_loop.loop_(), None).map_err(|e| anyhow!("pw_context_new: {e}"))?;
     let core = context
         // `connect_fd` takes ownership — hand it a clone so `source`'s
         // fd stays paired with its live portal session.

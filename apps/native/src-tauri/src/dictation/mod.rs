@@ -401,4 +401,3 @@ impl DictationService {
         anyhow::anyhow!(message)
     }
 }
-

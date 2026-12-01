@@ -182,9 +182,10 @@ Properties:
   the arguments.
 - `ask_tool_respond` command → `{run, call_id, decision}` with
   `decision ∈ {allow_once, always, deny}`.
-- `ask:state` gains `pending_tool` so a webview reload mid-approval can
-  resync the card; pending approvals also answer a dedicated
-  `ask_tool_pending` query (the `*_status` resync pattern — an emit can
+- Resync rides the existing `ask_runs` snapshot: each run entry gains
+  `pending_tools: [{call_id, tool, summary}]`, so a webview reload
+  mid-approval re-renders the card from the same query every other
+  live-tail resync already uses (the `*_status` pattern — an emit can
   land before the listener registers).
 - Stop / new send / cancel resolves every pending oneshot as `deny`.
 - `always` writes the tool name into `[tools] allowed` in `config.toml`
@@ -259,7 +260,7 @@ and text-only models get the existing multimodal fallback path.
 
 - **Approval card** in the ask card: tool name, arg summary, and
   `Allow once / Always allow / Deny`. Pending state survives resync via
-  `pending_tool`.
+  `ask_runs`' `pending_tools` entries.
 - **Settings → Tools**: built-in tool toggles (writes `[tools] disabled`
   or per-tool flags), MCP server list editor (add/remove/edit →
   `config.toml`), `allowed` grants list with revoke.
@@ -274,7 +275,7 @@ and text-only models get the existing multimodal fallback path.
 | MCP spawn/JSON-RPC failure | Error `ToolResult`; server marked dead until respawn |
 | Provider ignores `tools` | Model answers text-only — today's behavior |
 | Approval pending + stop/new send | Pending oneshots resolve `deny`; run ends normally |
-| Webview reload mid-approval | `ask_tool_pending`/`pending_tool` resync re-renders the card |
+| Webview reload mid-approval | `ask_runs` `pending_tools` resync re-renders the card |
 | `always` grant write fails | Downgrades to `allow_once` for this run; `log::warn` |
 | `insert_text` unsupported on OS | `is_error` "not supported on this platform" |
 
@@ -309,7 +310,7 @@ and text-only models get the existing multimodal fallback path.
     scripted approval decisions, cap enforcement, deny → `is_error`
     feedback, preset narrowing.
 - **Webview** (`bun test` under `src/__tests__/`): approval card
-  render + decision wiring, `pending_tool` resync, Settings tools
+  render + decision wiring, `pending_tools` resync, Settings tools
   section, preset tool picker.
 - **Manual QA**: real MCP server round-trip, grant → revoke, deny →
   model fallback, `insert_text` per OS.
@@ -317,10 +318,11 @@ and text-only models get the existing multimodal fallback path.
 ## Milestones (for the implementation plan)
 
 1. `llm` tool types + `Provider::stream_chat` signature + adapter
-   translations (all six HTTP providers).
+   translations (all six HTTP providers). — *plan: ask-tools-core tasks 1–6*
 2. `tools` registry + eight built-ins + `ask/tools` loop + approval
-   events/commands + webview card.
-3. MCP client + `[[mcp.servers]]` config + Settings section.
-4. Preset `tools` allowlist + preset-editor picker.
+   events/commands + webview card + Settings → Tools tab + grants
+   persistence. — *plan: ask-tools-core tasks 7–13*
+3. MCP client + `[[mcp.servers]]` config + Settings section. — *follow-up plan*
+4. Preset `tools` allowlist + preset-editor picker. — *follow-up plan*
 5. Cross-cutting: grants persistence, resync, docs (README/ROADMAP
-   status flips).
+   status flips). — *folded into plan 2 (ask-tools-core tasks 7, 10, 13)*

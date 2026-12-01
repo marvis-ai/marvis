@@ -405,6 +405,7 @@
             &config,
             false,
             None,
+            Arc::new(tokio::sync::OnceCell::new()),
             Arc::new(move |event| captured.lock().unwrap().push(event)),
         );
 
@@ -465,6 +466,7 @@
             &config,
             false,
             None,
+            Arc::new(tokio::sync::OnceCell::new()),
             Arc::new(|_| {}),
         );
         service.stop();
@@ -496,7 +498,7 @@
         let config = Config::default();
         let service = ListenService::new();
         assert!(service
-            .start(db, &keystore, &config, false, None, Arc::new(|_| {}))
+            .start(db, &keystore, &config, false, None, Arc::new(tokio::sync::OnceCell::new()), Arc::new(|_| {}))
             .is_err());
         assert_eq!(service.status().state, "error");
         (service, root, keystore, config)

@@ -216,6 +216,12 @@ pub struct Deps<'a> {
     pub config: Arc<Mutex<Config>>,
     pub keystore: &'a Mutex<Keystore>,
     pub pool: &'a Mutex<WindowPool>,
+    /// The login-shell PATH capture when it has completed — cli
+    /// resolution and agent spawns degrade to the process PATH while
+    /// it is still in flight (a send raced the startup capture), so a
+    /// fast first ask behaves exactly like a terminal-launched dev
+    /// build in the worst case.
+    pub user_path: Option<&'a str>,
 }
 
 /// One send's inputs — what `send`/`send_screen_only`/`retry` hand to
@@ -712,7 +718,7 @@ impl AskService {
                 Arc::new(move || config.lock().memory.enabled)
             };
             (
-                crate::provider_candidates(&cfg, &ks),
+                crate::provider_candidates(&cfg, &ks, deps.user_path),
                 crate::vision_candidate(&cfg, &ks),
                 cfg.app.main_language.clone(),
                 instruction,

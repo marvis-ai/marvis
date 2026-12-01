@@ -27,7 +27,8 @@ pub(crate) async fn agents_status(
     state: State<'_, AppState>,
 ) -> Result<Vec<AgentStatus>, String> {
     let cfg = state.config.lock().clone();
-    let rows = probe_all(&cfg).await;
+    let user_path = state.user_path().await.to_string();
+    let rows = probe_all(&cfg, &user_path).await;
     refresh_model_lists(&app, &rows);
     Ok(rows)
 }
@@ -51,8 +52,13 @@ fn refresh_model_lists(app: &AppHandle, rows: &[AgentStatus]) {
 pub(crate) fn spawn_agents_refresh(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let cfg = app.state::<AppState>().config.lock().clone();
-        let rows = probe_all(&cfg).await;
+        let state = app.state::<AppState>();
+        let cfg = state.config.lock().clone();
+        // Awaiting the capture here is what starts it at boot — the
+        // `OnceCell` init overlaps window setup, so the PATH is almost
+        // always ready long before the first ask or prefs open.
+        let user_path = state.user_path().await.to_string();
+        let rows = probe_all(&cfg, &user_path).await;
         let _ = app.emit("agents:status", &rows);
         refresh_model_lists(&app, &rows);
     });
@@ -61,15 +67,15 @@ pub(crate) fn spawn_agents_refresh(app: &AppHandle) {
 /// `<bin> --version`-ish probe for every cli spec, in parallel —
 /// `join_all` keeps the spec order. `config` is cloned out by the caller
 /// so no state lock crosses the spawns.
-async fn probe_all(cfg: &Config) -> Vec<AgentStatus> {
+async fn probe_all(cfg: &Config, user_path: &str) -> Vec<AgentStatus> {
     let futs = ProviderKind::ALL.iter().filter(|k| k.is_cli()).map(|kind| {
         let spec = llm::agents::spec_for(*kind).expect("cli kinds have specs");
         let entry = cfg.agents.entry_for(kind.as_str());
         let workdir = cfg.agents.workdir_for(kind.as_str());
         async move {
-            let bin = llm::agents::resolve_binary(&entry, spec);
+            let bin = llm::agents::resolve_binary(&entry, spec, Some(user_path));
             let version = match &bin {
-                Some(bin) => probe_version(bin, spec.probe_args).await,
+                Some(bin) => probe_version(bin, spec.probe_args, user_path).await,
                 None => String::new(),
             };
             AgentStatus {
@@ -88,9 +94,12 @@ async fn probe_all(cfg: &Config) -> Vec<AgentStatus> {
 }
 
 /// `<bin> --version`-ish probe → first non-empty stdout line, bounded.
-async fn probe_version(bin: &std::path::Path, args: &[&str]) -> String {
+/// Carries the captured PATH for the same reason the ask-time spawn
+/// does — a shimmed binary (codex/pi) execs `node` by name.
+async fn probe_version(bin: &std::path::Path, args: &[&str], user_path: &str) -> String {
     let fut = tokio::process::Command::new(bin)
         .args(args)
+        .env("PATH", user_path)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true)

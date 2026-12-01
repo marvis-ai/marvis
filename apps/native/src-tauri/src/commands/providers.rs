@@ -107,7 +107,14 @@ pub(crate) struct ProviderCandidate {
 /// `compat.base_url` for `compatible`, no resolvable model. The first
 /// entry is what `model_get_selected` reports; the ask pipeline walks the
 /// rest on failure.
-pub(crate) fn provider_candidates(cfg: &Config, ks: &Keystore) -> Vec<ProviderCandidate> {
+/// `user_path` is the login-shell PATH capture when available — cli
+/// resolution searches it and the built providers carry it into their
+/// spawns; `None` (startup race, tests) degrades to the process PATH.
+pub(crate) fn provider_candidates(
+    cfg: &Config,
+    ks: &Keystore,
+    user_path: Option<&str>,
+) -> Vec<ProviderCandidate> {
     cfg.providers
         .order
         .iter()
@@ -123,9 +130,8 @@ pub(crate) fn provider_candidates(cfg: &Config, ks: &Keystore) -> Vec<ProviderCa
                 // must resolve or the candidate can't answer.
                 let entry = cfg.agents.entry_for(id);
                 let spec = llm::agents::spec_for(kind)?;
-                if llm::agents::resolve_binary(&entry, spec).is_none() {
-                    return None; // CLI not installed — never head the chain
-                }
+                // CLI not installed — never head the chain.
+                llm::agents::resolve_binary(&entry, spec, user_path)?;
                 let workdir = cfg.agents.workdir_for(id);
                 let effort = cfg.providers.effort_for(id);
                 return llm::agents::make_agent_provider(
@@ -134,6 +140,7 @@ pub(crate) fn provider_candidates(cfg: &Config, ks: &Keystore) -> Vec<ProviderCa
                     effort,
                     entry,
                     workdir,
+                    user_path,
                 )
                 .map(|provider| ProviderCandidate {
                     id: id.clone(),
@@ -351,7 +358,8 @@ pub(crate) async fn model_validate_key(app: AppHandle, provider: String, key: St
 pub(crate) fn model_get_selected(state: State<'_, AppState>) -> serde_json::Value {
     let cfg = state.config.lock();
     let ks = state.keystore.lock();
-    match provider_candidates(&cfg, &ks).into_iter().next() {
+    let user_path = state.user_path.get().map(String::as_str);
+    match provider_candidates(&cfg, &ks, user_path).into_iter().next() {
         Some(c) => json!({ "provider": c.id, "model": c.model }),
         None => serde_json::Value::Null,
     }
@@ -382,7 +390,8 @@ pub(crate) fn model_set_selected(
             return Err(e.to_string());
         }
         let ks = state.keystore.lock();
-        let resolved = provider_candidates(&cfg, &ks).into_iter().next();
+        let user_path = state.user_path.get().map(String::as_str);
+        let resolved = provider_candidates(&cfg, &ks, user_path).into_iter().next();
         (cfg.clone(), resolved)
     };
     let _ = app.emit("config:changed", &updated);
@@ -595,49 +604,52 @@ async fn fetch_model_list(
         }
         Some(ProviderKind::Devin) => {
             let state = app.state::<AppState>();
+            let user_path = state.user_path().await.to_string();
             let (bin, workdir) = {
                 let cfg = state.config.lock();
                 let entry = cfg.agents.entry_for("devin");
                 (
                     llm::agents::spec_for(ProviderKind::Devin)
-                        .and_then(|s| llm::agents::resolve_binary(&entry, s)),
+                        .and_then(|s| llm::agents::resolve_binary(&entry, s, Some(&user_path))),
                     cfg.agents.workdir_for("devin"),
                 )
             };
             match bin {
-                Some(bin) => llm::agents::devin_models(&bin, &workdir).await,
+                Some(bin) => llm::agents::devin_models(&bin, &workdir, &user_path).await,
                 None => Vec::new(),
             }
         }
         Some(ProviderKind::Opencode) => {
             let state = app.state::<AppState>();
+            let user_path = state.user_path().await.to_string();
             let (bin, workdir) = {
                 let cfg = state.config.lock();
                 let entry = cfg.agents.entry_for("opencode");
                 (
                     llm::agents::spec_for(ProviderKind::Opencode)
-                        .and_then(|s| llm::agents::resolve_binary(&entry, s)),
+                        .and_then(|s| llm::agents::resolve_binary(&entry, s, Some(&user_path))),
                     cfg.agents.workdir_for("opencode"),
                 )
             };
             match bin {
-                Some(bin) => flat(llm::agents::opencode_models(&bin, &workdir).await),
+                Some(bin) => flat(llm::agents::opencode_models(&bin, &workdir, &user_path).await),
                 None => Vec::new(),
             }
         }
         Some(ProviderKind::Codex) => {
             let state = app.state::<AppState>();
+            let user_path = state.user_path().await.to_string();
             let (bin, workdir) = {
                 let cfg = state.config.lock();
                 let entry = cfg.agents.entry_for("codex");
                 (
                     llm::agents::spec_for(ProviderKind::Codex)
-                        .and_then(|s| llm::agents::resolve_binary(&entry, s)),
+                        .and_then(|s| llm::agents::resolve_binary(&entry, s, Some(&user_path))),
                     cfg.agents.workdir_for("codex"),
                 )
             };
             let live = match bin {
-                Some(bin) => llm::agents::codex_models(&bin, &workdir).await,
+                Some(bin) => llm::agents::codex_models(&bin, &workdir, &user_path).await,
                 None => Vec::new(),
             };
             flat(llm::agents::or_fallback(
@@ -647,17 +659,18 @@ async fn fetch_model_list(
         }
         Some(ProviderKind::Pi) => {
             let state = app.state::<AppState>();
+            let user_path = state.user_path().await.to_string();
             let (bin, workdir) = {
                 let cfg = state.config.lock();
                 let entry = cfg.agents.entry_for("pi");
                 (
                     llm::agents::spec_for(ProviderKind::Pi)
-                        .and_then(|s| llm::agents::resolve_binary(&entry, s)),
+                        .and_then(|s| llm::agents::resolve_binary(&entry, s, Some(&user_path))),
                     cfg.agents.workdir_for("pi"),
                 )
             };
             let live = match bin {
-                Some(bin) => llm::agents::pi_models(&bin, &workdir).await,
+                Some(bin) => llm::agents::pi_models(&bin, &workdir, &user_path).await,
                 None => Vec::new(),
             };
             if live.is_empty() {
@@ -671,17 +684,18 @@ async fn fetch_model_list(
         }
         Some(ProviderKind::GeminiCli) => {
             let state = app.state::<AppState>();
+            let user_path = state.user_path().await.to_string();
             let (bin, workdir) = {
                 let cfg = state.config.lock();
                 let entry = cfg.agents.entry_for("gemini-cli");
                 (
                     llm::agents::spec_for(ProviderKind::GeminiCli)
-                        .and_then(|s| llm::agents::resolve_binary(&entry, s)),
+                        .and_then(|s| llm::agents::resolve_binary(&entry, s, Some(&user_path))),
                     cfg.agents.workdir_for("gemini-cli"),
                 )
             };
             let live = match bin {
-                Some(bin) => llm::agents::gemini_models(&bin, &workdir).await,
+                Some(bin) => llm::agents::gemini_models(&bin, &workdir, &user_path).await,
                 None => Vec::new(),
             };
             flat(llm::agents::or_fallback(

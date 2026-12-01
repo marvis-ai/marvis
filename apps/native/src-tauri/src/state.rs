@@ -107,6 +107,14 @@ pub struct AppState {
     /// spawn binaries and return hundreds of rows, so the picker reads
     /// the cache and a deduped refresh keeps it fresh.
     pub(crate) model_lists: Mutex<ModelListsCache>,
+    /// The login-shell PATH capture (`shellenv`) — resolved once per
+    /// app run on first use, then shared by every cli resolution and
+    /// agent spawn. `Arc`d because the listen summary worker runs on
+    /// its own thread+runtime and resolves it there (a recording start
+    /// must never block on a slow shell). Async consumers await it;
+    /// sync ones (`Deps`) read `get()` and degrade to the process PATH
+    /// in the few-seconds startup window before it completes.
+    pub(crate) user_path: std::sync::Arc<tokio::sync::OnceCell<String>>,
 }
 
 impl AppState {
@@ -130,7 +138,17 @@ impl AppState {
                 .is_some_and(PlatformCapture::is_running),
             keystore: &self.keystore,
             pool: &self.pool,
+            user_path: self.user_path.get().map(String::as_str),
         }
+    }
+
+    /// The captured login-shell PATH, initializing it on first use.
+    /// Async consumers (probes, model listings) always await it so
+    /// detection is exact; the startup agents refresh is what warms it.
+    pub(crate) async fn user_path(&self) -> &str {
+        self.user_path
+            .get_or_init(crate::shellenv::effective_path)
+            .await
     }
 
     /// `app.onboarding_done` — the wizard-completion flag that both the
@@ -200,6 +218,7 @@ impl AppState {
             ),
             voice_enroll: voiceprint::VoiceEnroll::new(),
             model_lists: Mutex::new(Default::default()),
+            user_path: std::sync::Arc::new(tokio::sync::OnceCell::new()),
         }
     }
 }

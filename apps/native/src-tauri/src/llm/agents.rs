@@ -155,8 +155,13 @@ pub(crate) fn effort_check(kind: ProviderKind, effort: &str) -> Result<(), Strin
 }
 
 /// The agent's binary: `entry.command` when it exists on disk, else a
-/// PATH search for `spec.bin`. `None` = not installed.
-pub fn resolve_binary(entry: &AgentEntry, spec: &AgentSpec) -> Option<PathBuf> {
+/// PATH search for `spec.bin`. `None` = not installed. `search_path` is
+/// the caller's effective PATH — production callers pass the login-shell
+/// capture (`AppState::user_path`), because a GUI-launched app's own
+/// process PATH carries only the bare system dirs and every cli install
+/// lives outside them; `None` falls back to the process PATH (tests and
+/// terminal-launched dev builds, where it is already complete).
+pub fn resolve_binary(entry: &AgentEntry, spec: &AgentSpec, search_path: Option<&str>) -> Option<PathBuf> {
     let configured = PathBuf::from(entry.command.trim());
     if !entry.command.trim().is_empty() && configured.is_file() {
         return Some(configured);
@@ -165,11 +170,19 @@ pub fn resolve_binary(entry: &AgentEntry, spec: &AgentSpec) -> Option<PathBuf> {
     if Path::new(bin).is_file() {
         return Some(PathBuf::from(bin)); // spec bin is already a path (tests)
     }
-    std::env::var_os("PATH").and_then(|paths| {
-        std::env::split_paths(&paths)
-            .map(|dir| dir.join(bin))
-            .find(|p| p.is_file())
-    })
+    // The env-owned PATH must outlive the split_paths iterator — bind
+    // it before the match rather than borrowing a temporary.
+    let process_path;
+    let path = match search_path {
+        Some(p) => std::ffi::OsStr::new(p),
+        None => {
+            process_path = std::env::var_os("PATH")?;
+            process_path.as_os_str()
+        }
+    };
+    std::env::split_paths(path)
+        .map(|dir| dir.join(bin))
+        .find(|p| p.is_file())
 }
 
 fn message_text(m: &ChatMessage) -> String {
@@ -520,7 +533,10 @@ const IMAGE_UNSUPPORTED_PATTERNS: &[&str] = &[
 ];
 
 /// One CLI agent adapter. `bin` is the resolved path at construction —
-/// a missing binary can't produce a provider at all.
+/// a missing binary can't produce a provider at all. `env_path` is the
+/// login-shell PATH the spawn carries: several clis are shell shims
+/// that exec `node` by name, so even an absolute-resolved binary dies
+/// when the child inherits the GUI app's bare system PATH.
 pub struct AgentProvider {
     spec: &'static AgentSpec,
     bin: PathBuf,
@@ -528,6 +544,7 @@ pub struct AgentProvider {
     effort: String,
     entry: AgentEntry,
     workdir: String,
+    env_path: Option<String>,
 }
 
 impl AgentProvider {
@@ -541,6 +558,7 @@ impl AgentProvider {
             effort: String::new(),
             entry: AgentEntry::default(),
             workdir: "/tmp".into(),
+            env_path: None,
         }
     }
 
@@ -551,6 +569,7 @@ impl AgentProvider {
         effort: String,
         entry: AgentEntry,
         workdir: String,
+        env_path: Option<String>,
     ) -> Self {
         Self {
             spec,
@@ -559,6 +578,17 @@ impl AgentProvider {
             effort,
             entry,
             workdir,
+            env_path,
+        }
+    }
+
+    /// The PATH override every spawn of this provider carries — the
+    /// captured login-shell PATH when known. Set unconditionally per
+    /// command rather than merged into `env_overrides` (which is the
+    /// system-prompt channel's surface, not the child env's).
+    fn apply_env_path(&self, cmd: &mut tokio::process::Command) {
+        if let Some(path) = &self.env_path {
+            cmd.env("PATH", path);
         }
     }
 
@@ -770,6 +800,7 @@ impl AgentProvider {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
+        self.apply_env_path(&mut cmd);
         let mut child = cmd
             .spawn()
             .map_err(|e| LlmError::Cli(format!("{}: {e}", self.bin.display())))?;
@@ -895,12 +926,13 @@ impl AgentProvider {
     }
 
     async fn validate_inner(&self) -> Result<(), LlmError> {
-        let out = tokio::process::Command::new(&self.bin)
-            .args(self.spec.probe_args)
+        let mut cmd = tokio::process::Command::new(&self.bin);
+        cmd.args(self.spec.probe_args)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true)
-            .output();
+            .kill_on_drop(true);
+        self.apply_env_path(&mut cmd);
+        let out = cmd.output();
         match tokio::time::timeout(super::VALIDATE_TIMEOUT, out).await {
             Ok(Ok(o)) if o.status.success() => Ok(()),
             Ok(Ok(o)) => Err(map_exit_error(
@@ -959,17 +991,27 @@ fn map_exit_error(code: Option<i32>, stderr: &str, stdout: &str, spec: &AgentSpe
 
 /// Build the adapter for a cli `ProviderKind`. `None` when the binary
 /// can't be resolved — `provider_candidates` treats it as unusable.
+/// `search_path` serves double duty: it is the PATH the resolution
+/// searches AND the env the provider's spawns carry (the shim problem
+/// — see `AgentProvider::env_path`), so both sides always agree.
 pub fn make_agent_provider(
     kind: ProviderKind,
     model: String,
     effort: String,
     entry: AgentEntry,
     workdir: String,
+    search_path: Option<&str>,
 ) -> Option<Box<dyn Provider>> {
     let spec = spec_for(kind)?;
-    let bin = resolve_binary(&entry, spec)?;
+    let bin = resolve_binary(&entry, spec, search_path)?;
     Some(Box::new(AgentProvider::new(
-        spec, bin, model, effort, entry, workdir,
+        spec,
+        bin,
+        model,
+        effort,
+        entry,
+        workdir,
+        search_path.map(String::from),
     )))
 }
 
@@ -1214,7 +1256,7 @@ printf '%s\n' '{{"type":"text","part":{{"id":"p1","text":"ok"}}}}'
             ..Default::default()
         };
         assert_eq!(
-            resolve_binary(&entry, spec).as_deref(),
+            resolve_binary(&entry, spec, None).as_deref(),
             Some(fake.as_path())
         );
         std::fs::remove_file(&fake).unwrap();
@@ -1225,9 +1267,31 @@ printf '%s\n' '{{"type":"text","part":{{"id":"p1","text":"ok"}}}}'
             ..Default::default()
         };
         assert_ne!(
-            resolve_binary(&entry, spec).as_deref(),
+            resolve_binary(&entry, spec, None).as_deref(),
             Some(std::path::Path::new("/definitely/missing/devin"))
         );
+    }
+
+    #[test]
+    fn resolve_binary_searches_the_explicit_search_path() {
+        // The production case: the binary sits in a dir the process
+        // PATH lacks (a gui app's bare system PATH) and only the
+        // login-shell capture can find it.
+        let dir = std::env::temp_dir().join(format!("marvis-resolve-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("devin");
+        std::fs::write(&bin, "#!/bin/sh\nexit 0\n").unwrap();
+        let spec = spec_for(ProviderKind::Devin).unwrap();
+        let entry = AgentEntry::default();
+        let search = dir.to_string_lossy().to_string();
+        assert_eq!(
+            resolve_binary(&entry, spec, Some(&search)).as_deref(),
+            Some(bin.as_path())
+        );
+        // An empty search path finds nothing — no accidental process
+        // PATH fallback when the caller passes one explicitly.
+        assert!(resolve_binary(&entry, spec, Some("")).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(unix)]
@@ -1264,6 +1328,55 @@ printf '%s\n' '{{"type":"text","part":{{"id":"p1","text":"ok"}}}}'
         assert_eq!(tokens, ["line one\n", "line two\n"]);
         assert_eq!(reply.full, "line one\nline two\n");
         assert!(reply.usage.is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn spawned_agent_child_carries_the_env_path_override() {
+        // The shim fix: shimmed clis (codex/pi) exec `node` by name off
+        // the CHILD's PATH — the captured login-shell PATH must reach
+        // the spawn env, not just the resolution step.
+        let dir =
+            std::env::temp_dir().join(format!("marvis-envpath-agent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("fake-agent");
+        std::fs::write(&bin, "#!/bin/sh\ncat >/dev/null\nprintf '%s\n' \"$PATH\"\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let spec = AgentSpec {
+            bin: bin.to_str().unwrap().to_owned().leak(),
+            probe_args: &["--version"],
+            prompt_via: PromptVia::Stdin,
+            auth_hint: "",
+            system_prompt: SystemPromptDelivery::Embedded,
+            effort: EffortKind::None,
+        };
+        let spec: &'static AgentSpec = Box::leak(Box::new(spec));
+        let sentinel = "/marvis-test-envpath-9e3f/bin";
+        let p = AgentProvider::new(
+            spec,
+            bin.clone(),
+            String::new(),
+            String::new(),
+            AgentEntry::default(),
+            "/tmp".into(),
+            Some(sentinel.to_string()),
+        );
+        let mut tokens = Vec::new();
+        let reply = p
+            .stream_chat(&[ChatMessage::text(Role::User, "hi")], &mut |t: &str| {
+                tokens.push(t.to_string())
+            })
+            .await
+            .unwrap();
+        // The override replaces the child PATH wholesale — the reply is
+        // exactly it (plus the printf newline).
+        assert_eq!(
+            reply.full.trim_end(),
+            sentinel,
+            "child PATH should be the override verbatim"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2030,7 +2143,7 @@ gemini-3.1-flash-lite (gemini-3.1-flash-lite)
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(
-            opencode_models(&bin, "/tmp").await,
+            opencode_models(&bin, "/tmp", "/usr/bin:/bin").await,
             vec!["a/m1".to_string(), "b/m2".to_string()]
         );
         std::fs::remove_dir_all(&dir).unwrap();

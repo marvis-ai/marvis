@@ -598,7 +598,7 @@ fn deepgram_is_key_only_and_never_enters_llm_chain() {
         ks.set_key("deepgram", "dg-test-key").unwrap();
     }
     let (cfg, ks) = (state.config.lock(), state.keystore.lock());
-    assert!(provider_candidates(&cfg, &ks)
+    assert!(provider_candidates(&cfg, &ks, None)
         .iter()
         .all(|c| c.id != "deepgram"));
     assert_eq!(
@@ -630,7 +630,7 @@ fn provider_chain_respects_order_enablement_and_usability() {
         cfg.providers.disabled = vec!["gemini".into()];
     }
     let (cfg, ks) = (state.config.lock(), state.keystore.lock());
-    let chain = provider_candidates(&cfg, &ks);
+    let chain = provider_candidates(&cfg, &ks, None);
     let ids: Vec<&str> = chain.iter().map(|c| c.id.as_str()).collect();
     // openai (keyed) first; gemini disabled; anthropic/openrouter
     // dropped (no key); ollama/compatible dropped (no model set:
@@ -667,7 +667,7 @@ fn provider_chain_falls_back_past_unusable_providers() {
         cfg.providers.disabled = vec!["gemini".into()];
     }
     let (cfg, ks) = (state.config.lock(), state.keystore.lock());
-    let chain = provider_candidates(&cfg, &ks);
+    let chain = provider_candidates(&cfg, &ks, None);
     let ids: Vec<&str> = chain.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(ids, vec!["anthropic"]);
     assert_eq!(chain[0].model, "claude-sonnet-4-5");
@@ -701,7 +701,7 @@ fn provider_chain_keeps_keyless_providers_with_models() {
         cfg.compat.base_url = "http://localhost:8000/v1".into();
     }
     let (cfg, ks) = (state.config.lock(), state.keystore.lock());
-    let ids: Vec<String> = provider_candidates(&cfg, &ks)
+    let ids: Vec<String> = provider_candidates(&cfg, &ks, None)
         .into_iter()
         .map(|c| c.id)
         .collect();
@@ -732,7 +732,39 @@ fn provider_chain_requires_a_base_url_for_compatible() {
             .insert("compatible".into(), "llama-3.3-70b".into());
     }
     let (cfg, ks) = (state.config.lock(), state.keystore.lock());
-    let ids: Vec<String> = provider_candidates(&cfg, &ks)
+    let ids: Vec<String> = provider_candidates(&cfg, &ks, None)
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
+    assert_eq!(ids, Vec::<String>::new());
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// The production gui-app case: a cli whose binary lives OUTSIDE the
+/// process PATH joins the chain when the login-shell capture
+/// (`user_path`) covers it — and stays out when nothing covers it.
+#[test]
+fn provider_chain_resolves_cli_agents_through_user_path() {
+    let tmp = tmp_dir();
+    // A fake `claude` binary in a dir no process PATH contains.
+    let bin_dir = tmp.join("login-shell-only-bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    std::fs::write(bin_dir.join("claude"), "#!/bin/sh\nexit 0\n").unwrap();
+    let state = AppState::for_test(&tmp);
+    {
+        let mut cfg = state.config.lock();
+        cfg.providers.order = vec!["claude-code".into(), "openai".into()];
+    }
+    let (cfg, ks) = (state.config.lock(), state.keystore.lock());
+    let search = bin_dir.to_string_lossy().to_string();
+    let ids: Vec<String> = provider_candidates(&cfg, &ks, Some(&search))
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
+    assert_eq!(ids, vec!["claude-code"]);
+    // A capture that covers nothing (the gui app's bare reality before
+    // shellenv) drops the cli — same binary, same config.
+    let ids: Vec<String> = provider_candidates(&cfg, &ks, Some(""))
         .into_iter()
         .map(|c| c.id)
         .collect();

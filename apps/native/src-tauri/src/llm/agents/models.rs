@@ -2,6 +2,9 @@
 //! parse its output into [`ModelGroup`]s, fall back to the curated
 //! static rows on any failure (the every-failure-is-[] contract the
 //! picker depends on). Independent of the ask-time spawn harness.
+//! Every probe carries `env_path` (the login-shell capture) into the
+//! child's PATH — shimmed clis exec `node` by name even when the
+//! binary itself resolved absolute.
 
 use std::future::Future;
 use std::path::Path;
@@ -22,9 +25,10 @@ pub(crate) struct ModelGroup {
 /// `devin models list --format json` → family-grouped model ids for the
 /// Settings listbox. Any failure → empty (the every-failure-is-[]
 /// contract `model_list_available` already keeps for Ollama/compatible).
-pub async fn devin_models(bin: &Path, workdir: &str) -> Vec<ModelGroup> {
+pub async fn devin_models(bin: &Path, workdir: &str, env_path: &str) -> Vec<ModelGroup> {
     let fut = tokio::process::Command::new(bin)
         .args(["models", "list", "--format", "json"])
+        .env("PATH", env_path)
         .current_dir(workdir)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -114,9 +118,10 @@ pub(crate) fn parse_devin_groups(v: &Value) -> Vec<ModelGroup> {
 
 /// `opencode models` → plain `provider/model` lines (confirmed against
 /// the installed binary). Any failure → empty, matching devin_models.
-pub async fn opencode_models(bin: &Path, workdir: &str) -> Vec<String> {
+pub async fn opencode_models(bin: &Path, workdir: &str, env_path: &str) -> Vec<String> {
     let fut = tokio::process::Command::new(bin)
         .args(["models"])
+        .env("PATH", env_path)
         .current_dir(workdir)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
@@ -146,9 +151,10 @@ pub(crate) const CODEX_MODELS_FALLBACK: &[&str] =
 /// "hide"` rows are internal/reserve slugs — dropped. `supported_in_api`
 /// is deliberately ignored: a ChatGPT-authed session can use rows the API
 /// cannot. Any failure → empty, matching opencode_models.
-pub async fn codex_models(bin: &Path, workdir: &str) -> Vec<String> {
+pub async fn codex_models(bin: &Path, workdir: &str, env_path: &str) -> Vec<String> {
     let fut = tokio::process::Command::new(bin)
         .args(["debug", "models"])
+        .env("PATH", env_path)
         .current_dir(workdir)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
@@ -210,9 +216,10 @@ pub(crate) const PI_MODELS_FALLBACK: &[&str] = &[
 /// after the provider prefix, so stripping the tilde degrades resolution
 /// to a fuzzy substring match that can bind the wrong row once dated and
 /// alias rows overlap. Any failure → empty.
-pub async fn pi_models(bin: &Path, workdir: &str) -> Vec<ModelGroup> {
+pub async fn pi_models(bin: &Path, workdir: &str, env_path: &str) -> Vec<ModelGroup> {
     let fut = tokio::process::Command::new(bin)
         .args(["--list-models"])
+        .env("PATH", env_path)
         .current_dir(workdir)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
@@ -258,9 +265,10 @@ pub(crate) const GEMINI_MODELS_FALLBACK: &[&str] =
 /// `gemini --list-models` → human-format report: unindented `id (Name)`
 /// entries followed by indented `Description:`/`Context limit:` metadata.
 /// Any failure → empty, matching opencode_models.
-pub async fn gemini_models(bin: &Path, workdir: &str) -> Vec<String> {
+pub async fn gemini_models(bin: &Path, workdir: &str, env_path: &str) -> Vec<String> {
     let fut = tokio::process::Command::new(bin)
         .args(["--list-models"])
+        .env("PATH", env_path)
         .current_dir(workdir)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())

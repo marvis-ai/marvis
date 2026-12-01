@@ -73,13 +73,24 @@ pub(crate) fn chat_request_body(model: &str, msgs: &[ChatMessage], tools: &[Tool
 /// - `Role::Tool` → ONE `{role:"tool", tool_call_id, content}` message
 ///   per `ToolResult` (Chat Completions has no batch tool message and
 ///   no error flag — `is_error` rides in `content` like the Responses
-///   body's `function_call_output`). Each image-bearing result then
-///   spills a FOLLOWING `{role:"user"}` message pairing a
-///   `[tool <name> image follows]` marker with an `image_url` `data:`
-///   part — tool messages are text-only.
+///   body's `function_call_output`). Each image-bearing result spills
+///   a `{role:"user"}` message pairing a `[tool <name> image follows]`
+///   marker with an `image_url` `data:` part — tool messages are
+///   text-only — but spills BUFFER until the run of consecutive
+///   `Role::Tool` messages ends: Chat Completions requires every
+///   `role:"tool"` response to immediately follow the assistant
+///   `tool_calls` turn, so a `user` message inside the run splits the
+///   tool block and strict endpoints reject the request.
 fn chat_messages(msgs: &[ChatMessage]) -> Vec<Value> {
     let mut messages = Vec::new();
+    // `role:"user"` spill/sibling messages produced inside a tool run —
+    // flushed when the run ends (next non-Tool message or end of
+    // input), still ahead of that message's own wire entries.
+    let mut spills: Vec<Value> = Vec::new();
     for m in msgs {
+        if m.role != Role::Tool {
+            messages.append(&mut spills);
+        }
         match m.role {
             Role::Assistant => {
                 let calls: Vec<Value> = m
@@ -136,7 +147,7 @@ fn chat_messages(msgs: &[ChatMessage]) -> Vec<Value> {
                             "content": r.content,
                         }));
                         if let Some(jpeg) = &r.image_jpeg {
-                            messages.push(json!({
+                            spills.push(json!({
                                 "role": "user",
                                 "content": [
                                     {"type": "text",
@@ -152,9 +163,9 @@ fn chat_messages(msgs: &[ChatMessage]) -> Vec<Value> {
                     }
                 }
                 // Sibling non-ToolResult parts (defensive — the loop
-                // never emits them in tool position) ride ONE trailing
-                // user message rather than dropping silently, the same
-                // rule the Responses body's spill applies.
+                // never emits them in tool position) ride ONE user
+                // message buffered with the spills — a `role:"user"`
+                // here would split the tool run just the same.
                 let siblings: Vec<Value> = m
                     .content
                     .iter()
@@ -173,12 +184,13 @@ fn chat_messages(msgs: &[ChatMessage]) -> Vec<Value> {
                     })
                     .collect();
                 if !siblings.is_empty() {
-                    messages.push(json!({"role": "user", "content": siblings}));
+                    spills.push(json!({"role": "user", "content": siblings}));
                 }
             }
             _ => messages.push(chat_message(m)),
         }
     }
+    messages.append(&mut spills);
     messages
 }
 
@@ -215,7 +227,12 @@ fn chat_message(m: &ChatMessage) -> Value {
 /// plain turns keep the single `message` shape via
 /// [`responses_message_item`]. `function_call_output.output` is
 /// text-only, so an image-bearing result (screen_capture) spills its JPEG
-/// into a sibling user `message` item as `input_image` parts.
+/// into a sibling user `message` item as `input_image` parts — buffered
+/// until the run of consecutive `Role::Tool` messages ends so the
+/// `function_call_output` items of the whole run stay contiguous (the
+/// same ordering rule [`chat_messages`] applies to `role:"tool"`
+/// messages; strict Responses-compatible proxies enforce it after
+/// translating to chat completions).
 ///
 /// Shared with `llm::compat` — a compatible endpoint in Responses mode
 /// speaks this exact body.
@@ -225,7 +242,14 @@ pub(crate) fn responses_request_body(
     tools: &[ToolSpec],
 ) -> Value {
     let mut input: Vec<Value> = Vec::new();
+    // Spill user `message` items produced inside a tool run — flushed
+    // when the run ends (next non-Tool message or end of input), still
+    // ahead of that message's own items.
+    let mut spills: Vec<Value> = Vec::new();
     for m in msgs {
+        if m.role != Role::Tool {
+            input.append(&mut spills);
+        }
         match m.role {
             Role::Assistant => {
                 // Text parts → one assistant message item; each ToolCall
@@ -268,8 +292,9 @@ pub(crate) fn responses_request_body(
                 }
                 // Spill: image-bearing results (screen_capture) can't
                 // ride function_call_output — emit ONE user message
-                // item after the outputs carrying input_text markers +
-                // input_image parts for each spilled jpeg.
+                // item carrying input_text markers + input_image parts
+                // for each spilled jpeg. It buffers with the run's
+                // other spills so no user item splits the outputs.
                 let mut spill_parts: Vec<Value> = Vec::new();
                 for p in &m.content {
                     if let ContentPart::ToolResult(r) = p {
@@ -304,12 +329,13 @@ pub(crate) fn responses_request_body(
                     }
                 }
                 if !spill_parts.is_empty() {
-                    input.push(json!({"type":"message","role":"user","content":spill_parts}));
+                    spills.push(json!({"type":"message","role":"user","content":spill_parts}));
                 }
             }
             _ => input.push(responses_message_item(m.role.as_str(), &m.content)),
         }
     }
+    input.append(&mut spills);
     let mut body = json!({
         "model": model, "stream": true, "temperature": 0.7,
         "max_output_tokens": 2048, "input": input,
@@ -866,6 +892,50 @@ mod tests {
     }
 
     #[test]
+    fn responses_body_buffers_spills_past_the_tool_output_run() {
+        // Two consecutive tool rounds: the first round's image spill
+        // must not split the second round's function_call_output items
+        // — the outputs of the whole run stay contiguous, then the
+        // spill user message, then the next turn (same ordering rule
+        // chat_messages applies to role:"tool" messages).
+        let msgs = vec![
+            ChatMessage::tool_results(vec![ToolResult {
+                call_id: "c1".into(),
+                name: "screen_capture".into(),
+                content: "shot".into(),
+                is_error: false,
+                image_jpeg: Some(vec![1, 2, 3]),
+            }]),
+            ChatMessage::tool_results(vec![ToolResult {
+                call_id: "c2".into(),
+                name: "clipboard_write".into(),
+                content: "ok".into(),
+                is_error: false,
+                image_jpeg: None,
+            }]),
+            ChatMessage::text(Role::User, "next"),
+        ];
+        let body = responses_request_body("m", &msgs, &[]);
+        let input = body["input"].as_array().unwrap();
+        assert_eq!(input.len(), 4);
+        assert_eq!(input[0]["type"], "function_call_output");
+        assert_eq!(input[0]["call_id"], "c1");
+        assert_eq!(input[1]["type"], "function_call_output");
+        assert_eq!(input[1]["call_id"], "c2");
+        // The spill user message lands after BOTH outputs, ahead of
+        // the follow-up user turn.
+        assert_eq!(input[2]["type"], "message");
+        assert_eq!(input[2]["role"], "user");
+        assert!(input[2]["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["type"] == "input_image"));
+        assert_eq!(input[3]["type"], "message");
+        assert_eq!(input[3]["content"], "next");
+    }
+
+    #[test]
     fn responses_parse_emits_complete_tool_call() {
         let parsed = OpenAiProvider::parse_event(
             r#"data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"c1","name":"clipboard_write","arguments":"{\"text\":\"hi\"}"}}"#,
@@ -995,6 +1065,116 @@ mod tests {
         assert_eq!(
             parts[1]["image_url"]["url"],
             "data:image/jpeg;base64,AQID"
+        );
+    }
+
+    #[test]
+    fn chat_body_buffers_image_spills_past_the_whole_tool_run() {
+        // Parallel results where the FIRST carries an image, plus a
+        // second consecutive Role::Tool message extending the run: the
+        // spill user message must not split the tool block — every
+        // role:"tool" response immediately follows the assistant
+        // tool_calls turn (strict endpoints reject a user message
+        // inside the run).
+        let msgs = vec![
+            ChatMessage {
+                role: Role::Assistant,
+                content: vec![
+                    ContentPart::ToolCall(ToolCall {
+                        id: "c1".into(),
+                        name: "screen_capture".into(),
+                        arguments: json!({}),
+                    }),
+                    ContentPart::ToolCall(ToolCall {
+                        id: "c2".into(),
+                        name: "clipboard_write".into(),
+                        arguments: json!({"text": "x"}),
+                    }),
+                ],
+            },
+            ChatMessage::tool_results(vec![
+                ToolResult {
+                    call_id: "c1".into(),
+                    name: "screen_capture".into(),
+                    content: "shot".into(),
+                    is_error: false,
+                    image_jpeg: Some(vec![1, 2, 3]),
+                },
+                ToolResult {
+                    call_id: "c2".into(),
+                    name: "clipboard_write".into(),
+                    content: "ok".into(),
+                    is_error: false,
+                    image_jpeg: None,
+                },
+            ]),
+            // A second consecutive tool message extends the run — the
+            // first run's spill must outlive it too.
+            ChatMessage::tool_results(vec![ToolResult {
+                call_id: "c3".into(),
+                name: "notify".into(),
+                content: "done".into(),
+                is_error: false,
+                image_jpeg: None,
+            }]),
+            ChatMessage::text(Role::User, "what next?"),
+        ];
+        let body = chat_request_body("m", &msgs, &[]);
+        let messages = body["messages"].as_array().unwrap();
+        let roles: Vec<&str> = messages
+            .iter()
+            .map(|m| m["role"].as_str().unwrap())
+            .collect();
+        assert_eq!(roles, ["assistant", "tool", "tool", "tool", "user", "user"]);
+        assert_eq!(messages[1]["tool_call_id"], "c1");
+        assert_eq!(messages[2]["tool_call_id"], "c2");
+        assert_eq!(messages[3]["tool_call_id"], "c3");
+        // The spill lands after the LAST tool message, before the
+        // follow-up user turn.
+        assert_eq!(
+            messages[4]["content"][0]["text"],
+            "[tool screen_capture image follows]"
+        );
+        assert_eq!(messages[4]["content"][1]["type"], "image_url");
+        assert_eq!(messages[5]["content"][0]["text"], "what next?");
+
+        // Reverse order — image result LAST — holds the same invariant.
+        let msgs = vec![
+            ChatMessage {
+                role: Role::Assistant,
+                content: vec![ContentPart::ToolCall(ToolCall {
+                    id: "c1".into(),
+                    name: "clipboard_write".into(),
+                    arguments: json!({"text": "x"}),
+                })],
+            },
+            ChatMessage::tool_results(vec![
+                ToolResult {
+                    call_id: "c1".into(),
+                    name: "clipboard_write".into(),
+                    content: "ok".into(),
+                    is_error: false,
+                    image_jpeg: None,
+                },
+                ToolResult {
+                    call_id: "c2".into(),
+                    name: "screen_capture".into(),
+                    content: "shot".into(),
+                    is_error: false,
+                    image_jpeg: Some(vec![4, 5, 6]),
+                },
+            ]),
+        ];
+        let body = chat_request_body("m", &msgs, &[]);
+        let messages = body["messages"].as_array().unwrap();
+        let roles: Vec<&str> = messages
+            .iter()
+            .map(|m| m["role"].as_str().unwrap())
+            .collect();
+        assert_eq!(roles, ["assistant", "tool", "tool", "user"]);
+        assert_eq!(
+            messages[3]["content"][0]["text"],
+            "[tool screen_capture image follows]"
         );
     }
 

@@ -7,8 +7,9 @@ use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use serde_json::{json, Value};
 
 use super::{
-    check_status, stream_sse, ChatMessage, ContentPart, LlmError, ParsedLine, Provider,
-    StreamReply, TokenUsage, ToolSpec, CONNECT_TIMEOUT, VALIDATE_TIMEOUT,
+    check_status, stream_sse, ChatMessage, ContentPart, LlmError, ParsedLine, Provider, Role,
+    StreamReply, TokenUsage, ToolCall, ToolSpec, ToolStreamEvent, CONNECT_TIMEOUT,
+    VALIDATE_TIMEOUT,
 };
 
 const RESPONSES_URL: &str = "https://api.openai.com/v1/responses";
@@ -58,60 +59,155 @@ pub(crate) fn chat_request_body(model: &str, msgs: &[ChatMessage], _tools: &[Too
 }
 
 /// Responses wire body: `{model, stream, temperature, max_output_tokens,
-/// input}`. Text-only messages use a plain string; image-bearing messages
-/// use `input_text`/`input_image` parts with JPEGs as `data:` URLs.
-/// `tools` is accepted now but serialized in a later task.
+/// input}` plus `tools` when the caller advertises any. One ChatMessage
+/// can yield several `input` items — assistant tool calls become top-level
+/// `function_call` items and tool results `function_call_output` items
+/// (the Responses contract keeps them out of `message` items), while
+/// plain turns keep the single `message` shape via
+/// [`responses_message_item`]. `function_call_output.output` is
+/// text-only, so an image-bearing result (screen_capture) spills its JPEG
+/// into a sibling user `message` item as `input_image` parts.
+///
+/// Shared with `llm::compat` — a compatible endpoint in Responses mode
+/// speaks this exact body.
 pub(crate) fn responses_request_body(
     model: &str,
     msgs: &[ChatMessage],
-    _tools: &[ToolSpec],
+    tools: &[ToolSpec],
 ) -> Value {
-    let input: Vec<Value> = msgs
-        .iter()
-        .map(|m| {
-            let has_images = m
-                .content
-                .iter()
-                .any(|p| matches!(p, ContentPart::ImageJpeg(_)));
-            let content = if has_images {
-                json!(m
-                    .content
-                    .iter()
-                    .map(|p| match p {
-                        ContentPart::Text(t) => json!({"type": "input_text", "text": t}),
-                        ContentPart::ImageJpeg(bytes) => json!({
-                            "type": "input_image",
-                            "image_url": format!("data:image/jpeg;base64,{}", B64.encode(bytes))
-                        }),
-                        // Tool parts serialize in Tasks 2-6 — unreachable
-                        // until the agentic loop produces them.
-                        ContentPart::ToolCall(_) | ContentPart::ToolResult(_) => {
-                            json!({"type": "input_text", "text": ""})
-                        }
-                    })
-                    .collect::<Vec<_>>())
-            } else {
-                json!(m
+    let mut input: Vec<Value> = Vec::new();
+    for m in msgs {
+        match m.role {
+            Role::Assistant => {
+                // Text parts → one assistant message item; each ToolCall
+                // part → its own function_call item (Responses contract).
+                let text: String = m
                     .content
                     .iter()
                     .filter_map(|p| match p {
                         ContentPart::Text(t) => Some(t.as_str()),
-                        ContentPart::ImageJpeg(_) => None,
-                        // Tool parts serialize in Tasks 2-6.
-                        ContentPart::ToolCall(_) | ContentPart::ToolResult(_) => None,
+                        _ => None,
                     })
-                    .collect::<String>())
-            };
-            json!({"type": "message", "role": m.role.as_str(), "content": content})
-        })
-        .collect();
-    json!({
-        "model": model,
-        "stream": true,
-        "temperature": 0.7,
-        "max_output_tokens": 2048,
-        "input": input,
-    })
+                    .collect();
+                if !text.is_empty() {
+                    input.push(json!({"type":"message","role":"assistant","content":text}));
+                }
+                for p in &m.content {
+                    if let ContentPart::ToolCall(c) = p {
+                        input.push(json!({
+                            "type": "function_call",
+                            "call_id": c.id,
+                            "name": c.name,
+                            "arguments": serde_json::to_string(&c.arguments)
+                                .unwrap_or_else(|_| "{}".into()),
+                        }));
+                    }
+                }
+            }
+            Role::Tool => {
+                for p in &m.content {
+                    if let ContentPart::ToolResult(r) = p {
+                        input.push(json!({
+                            "type": "function_call_output",
+                            "call_id": r.call_id,
+                            // function_call_output.output is text-only —
+                            // an image_jpeg result spills into the user
+                            // message pushed below.
+                            "output": r.content,
+                        }));
+                    }
+                }
+                // Spill: image-bearing results (screen_capture) can't
+                // ride function_call_output — emit ONE user message
+                // item after the outputs carrying input_text markers +
+                // input_image parts for each spilled jpeg.
+                let mut spill_parts: Vec<Value> = Vec::new();
+                for p in &m.content {
+                    if let ContentPart::ToolResult(r) = p {
+                        if r.image_jpeg.is_some() {
+                            spill_parts.push(json!({
+                                "type": "input_text",
+                                "text": format!("[tool {:?} image follows]", r.name),
+                            }));
+                        }
+                    }
+                }
+                for p in &m.content {
+                    if let ContentPart::ToolResult(r) = p {
+                        if let Some(jpeg) = &r.image_jpeg {
+                            spill_parts.push(json!({
+                                "type": "input_image",
+                                "image_url": format!("data:image/jpeg;base64,{}", B64.encode(jpeg)),
+                            }));
+                        }
+                    }
+                }
+                // Sibling non-ToolResult parts (defensive — the loop
+                // never emits them today).
+                for p in &m.content {
+                    match p {
+                        ContentPart::Text(t) => spill_parts.push(json!({"type":"input_text","text":t})),
+                        ContentPart::ImageJpeg(b) => spill_parts.push(json!({
+                            "type": "input_image",
+                            "image_url": format!("data:image/jpeg;base64,{}", B64.encode(b)),
+                        })),
+                        _ => {}
+                    }
+                }
+                if !spill_parts.is_empty() {
+                    input.push(json!({"type":"message","role":"user","content":spill_parts}));
+                }
+            }
+            _ => input.push(responses_message_item(m.role.as_str(), &m.content)),
+        }
+    }
+    let mut body = json!({
+        "model": model, "stream": true, "temperature": 0.7,
+        "max_output_tokens": 2048, "input": input,
+    });
+    if !tools.is_empty() {
+        body["tools"] = json!(tools
+            .iter()
+            .map(|t| json!({
+                "type": "function", "name": t.name,
+                "description": t.description, "parameters": t.parameters,
+            }))
+            .collect::<Vec<_>>());
+    }
+    body
+}
+
+/// One `message` input item — text-only joins into a plain string;
+/// image-bearing becomes `input_text`/`input_image` parts (unchanged
+/// from the pre-tools inline map).
+fn responses_message_item(role: &str, parts: &[ContentPart]) -> Value {
+    let has_images = parts
+        .iter()
+        .any(|p| matches!(p, ContentPart::ImageJpeg(_)));
+    let content = if has_images {
+        json!(parts
+            .iter()
+            .map(|p| match p {
+                ContentPart::Text(t) => json!({"type":"input_text","text":t}),
+                ContentPart::ImageJpeg(bytes) => json!({
+                    "type":"input_image",
+                    "image_url": format!("data:image/jpeg;base64,{}", B64.encode(bytes))
+                }),
+                // Unreachable until tool parts exist in user/assistant
+                // positions — Tasks 2-6 own real serialization.
+                _ => json!({"type":"input_text","text":""}),
+            })
+            .collect::<Vec<_>>())
+    } else {
+        json!(parts
+            .iter()
+            .filter_map(|p| match p {
+                ContentPart::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect::<String>())
+    };
+    json!({"type":"message","role":role,"content":content})
 }
 
 /// One Chat Completions SSE line → a token and/or a usage report
@@ -180,6 +276,34 @@ pub(crate) fn parse_responses_event(line: &str) -> Result<ParsedLine, LlmError> 
     }
     if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
         return Err(responses_stream_error(err));
+    }
+
+    // A finished `function_call` output item carries the WHOLE call —
+    // id, name, and the arguments JSON string — so it maps to a single
+    // `Complete` event (no index-keyed Start/Delta/Stop dance; the
+    // accumulator appends it directly). Argument deltas streamed via
+    // `response.function_call_arguments.delta` are ignored: the done
+    // item is authoritative. Other item kinds (message, reasoning, …)
+    // complete routinely and yield nothing — text already streamed via
+    // the delta events, usage rides on `response.completed`.
+    if v["type"].as_str() == Some("response.output_item.done") {
+        let item = &v["item"];
+        if item["type"].as_str() == Some("function_call") {
+            let arguments = item["arguments"]
+                .as_str()
+                .and_then(|s| serde_json::from_str(s).ok())
+                .unwrap_or_else(|| serde_json::json!({}));
+            return Ok(ParsedLine {
+                token: None,
+                usage: None,
+                tool: vec![ToolStreamEvent::Complete(ToolCall {
+                    id: item["call_id"].as_str().unwrap_or("").to_string(),
+                    name: item["name"].as_str().unwrap_or("").to_string(),
+                    arguments,
+                })],
+            });
+        }
+        return Ok(ParsedLine::NONE);
     }
 
     let usage = v["response"]
@@ -302,7 +426,7 @@ impl Provider for OpenAiProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::llm::Role;
+    use crate::llm::{Role, ToolResult};
 
     #[test]
     fn openai_parses_usage_chunk() {
@@ -446,6 +570,121 @@ mod tests {
             body["input"][0]["content"][1]["image_url"],
             "data:image/jpeg;base64,AQID"
         );
+    }
+
+    fn tool_spec() -> ToolSpec {
+        ToolSpec {
+            name: "clipboard_write".into(),
+            description: "Write text".into(),
+            parameters: json!({"type":"object","properties":{"text":{"type":"string"}}}),
+        }
+    }
+
+    #[test]
+    fn responses_body_includes_function_tools() {
+        let p = OpenAiProvider::new(None, "gpt-4o".into());
+        let body = p.request_body(&[ChatMessage::text(Role::User, "hi")], &[tool_spec()]);
+        let tools = body["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0]["type"], "function");
+        assert_eq!(tools[0]["name"], "clipboard_write");
+        assert_eq!(tools[0]["description"], "Write text");
+        assert_eq!(tools[0]["parameters"]["type"], "object");
+        // The empty-tools case keeps the key absent entirely — covered by
+        // openai_body_uses_responses_input's `tools` assertion.
+    }
+
+    #[test]
+    fn responses_body_serializes_tool_turns() {
+        let msgs = vec![
+            ChatMessage::text(Role::User, "copy this"),
+            ChatMessage {
+                role: Role::Assistant,
+                content: vec![
+                    ContentPart::Text("On it.".into()),
+                    ContentPart::ToolCall(ToolCall {
+                        id: "c1".into(),
+                        name: "clipboard_write".into(),
+                        arguments: json!({"text": "x"}),
+                    }),
+                ],
+            },
+            ChatMessage::tool_results(vec![ToolResult {
+                call_id: "c1".into(),
+                name: "clipboard_write".into(),
+                content: "ok".into(),
+                is_error: false,
+                image_jpeg: None,
+            }]),
+        ];
+        let body = responses_request_body("m", &msgs, &[]);
+        let input = body["input"].as_array().unwrap();
+        // Assistant preamble stays a message item; the call is its own
+        // function_call item with STRING-encoded arguments (Responses
+        // contract — arguments is a JSON string, not an object).
+        assert!(input.iter().any(|i| i["type"] == "message"
+            && i["role"] == "assistant"
+            && i["content"] == "On it."));
+        let call = input
+            .iter()
+            .find(|i| i["type"] == "function_call" && i["call_id"] == "c1")
+            .expect("function_call item for c1");
+        let args: Value = serde_json::from_str(call["arguments"].as_str().unwrap()).unwrap();
+        assert_eq!(args["text"], "x");
+        assert!(input
+            .iter()
+            .any(|i| i["type"] == "function_call_output" && i["output"] == "ok"));
+    }
+
+    #[test]
+    fn responses_body_spills_tool_result_images() {
+        // screen_capture result → function_call_output (text) + user
+        // message item carrying input_image
+        let msgs = vec![ChatMessage::tool_results(vec![ToolResult {
+            call_id: "c2".into(),
+            name: "screen_capture".into(),
+            content: "shot".into(),
+            is_error: false,
+            image_jpeg: Some(vec![1, 2, 3]),
+        }])];
+        let body = responses_request_body("m", &msgs, &[]);
+        let input = body["input"].as_array().unwrap();
+        assert!(input.iter().any(|i| i["type"] == "function_call_output"));
+        assert!(input.iter().any(|i| i["type"] == "message"
+            && i["role"] == "user"
+            && i["content"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["type"] == "input_image")));
+    }
+
+    #[test]
+    fn responses_parse_emits_complete_tool_call() {
+        let parsed = OpenAiProvider::parse_event(
+            r#"data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"c1","name":"clipboard_write","arguments":"{\"text\":\"hi\"}"}}"#,
+        )
+        .unwrap();
+        assert!(parsed.token.is_none());
+        assert!(parsed.usage.is_none());
+        assert_eq!(parsed.tool.len(), 1);
+        match &parsed.tool[0] {
+            ToolStreamEvent::Complete(call) => {
+                assert_eq!(call.id, "c1");
+                assert_eq!(call.name, "clipboard_write");
+                assert_eq!(call.arguments["text"], "hi");
+            }
+            other => panic!("expected ToolStreamEvent::Complete, got {other:?}"),
+        }
+
+        // Other item kinds complete routinely — no tool event, and the
+        // early return must not swallow anything either.
+        let parsed = OpenAiProvider::parse_event(
+            r#"data: {"type":"response.output_item.done","item":{"type":"message","role":"assistant"}}"#,
+        )
+        .unwrap();
+        assert!(parsed.token.is_none());
+        assert!(parsed.tool.is_empty());
     }
 
     #[test]

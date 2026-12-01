@@ -309,6 +309,7 @@ pub fn run() {
             ask_stop,
             ask_send_screen_only,
             ask_runs,
+            ask_tool_respond,
             listen_start,
             listen_stop,
             listen_pause,

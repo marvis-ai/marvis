@@ -85,6 +85,7 @@ mod pipeline;
 mod screen;
 mod stream;
 mod title;
+pub(crate) mod tools;
 
 pub(crate) use self::compact::CompactService;
 use self::compact::{compaction_plan, CompactHook, CompactionPlan};
@@ -124,6 +125,10 @@ const EV_STATE: &str = "ask:state";
 const EV_CHUNK: &str = "ask:chunk";
 const EV_DONE: &str = "ask:done";
 const EV_ERROR: &str = "ask:error";
+/// A tool call needs the user's decision — the approval card's
+/// request (`{call_id, tool, summary}` plus the usual run/session
+/// tags); `ask_tool_respond` answers it.
+const EV_ASK_TOOL: &str = "ask:tool";
 /// A generated session title landed — the history list re-reads to swap
 /// its first-question fallback.
 const EV_SESSIONS_CHANGED: &str = "sessions:changed";
@@ -213,8 +218,9 @@ pub struct Deps<'a> {
     /// Serialized session compaction — detached jobs outlive this borrow.
     pub compact: Arc<CompactService>,
     /// The tool registry — `Arc`'d like `memory`/`compact` because tool
-    /// execution happens inside the spawned stream task.
-    #[allow(dead_code)] // reserved — the agentic loop reads it (Task 10)
+    /// execution happens inside the spawned stream task. `kick` reads
+    /// it for the advertised spec set; the per-run `ToolRunConfig`
+    /// carries the share into the loop.
     pub tools: Arc<crate::tools::ToolRegistry>,
     /// The live config share — `kick` snapshots it for the chain AND
     /// hands the memory hook a closure re-reading `[memory].enabled`
@@ -343,6 +349,12 @@ pub struct AskService {
     /// webview's dead-packet filter. Global and monotonic, so the
     /// webview's newest-seen bound works across sessions.
     generation: AtomicU64,
+    /// Pending tool approvals by `tools::pending_key(run, call_id)` —
+    /// `ask_tool_respond` resolves through the oneshot; `ask_runs`
+    /// resyncs the card metadata (never the sender). Leaf lock:
+    /// `resolve_call`/`ask_tool_respond`/`runs_payload` take it alone,
+    /// never while holding `runs`.
+    pub(crate) pending_tools: Arc<Mutex<HashMap<String, tools::PendingApproval>>>,
 }
 
 impl AskService {
@@ -351,6 +363,7 @@ impl AskService {
             runs: Mutex::new(HashMap::new()),
             orphan_error: Mutex::new(None),
             generation: AtomicU64::new(0),
+            pending_tools: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -359,21 +372,62 @@ impl AskService {
     /// carries `session_id`/`run` so the webview folds a live tail
     /// only onto the session it is showing.
     pub fn runs_payload(&self) -> Vec<serde_json::Value> {
-        let mut out: Vec<_> = self
+        // Two phases on purpose: snapshot each run's fold under `runs`,
+        // drop the guard, THEN read `pending_tools` per gen — the
+        // pending map is a leaf lock and never nests inside `runs`.
+        let runs: Vec<(
+            Option<i64>,
+            u64,
+            AskState,
+            String,
+            String,
+            Option<serde_json::Value>,
+            Vec<MessageAttachment>,
+        )> = self
             .runs
             .lock()
             .iter()
             .map(|(sid, run)| {
-                json!({
-                    "session_id": sid,
-                    "run": run.gen,
-                    "state": run.state.as_str(),
-                    "question": run.question,
-                    "response": run.response,
-                    "error": run.error,
-                    "attachments": run.attachments,
-                })
+                (
+                    *sid,
+                    run.gen,
+                    run.state,
+                    run.question.clone(),
+                    run.response.clone(),
+                    run.error.clone(),
+                    run.attachments.clone(),
+                )
             })
+            .collect();
+        let mut out: Vec<_> = runs
+            .into_iter()
+            .map(
+                |(sid, gen, state, question, response, error, attachments)| {
+                    json!({
+                        "session_id": sid,
+                        "run": gen,
+                        "state": state.as_str(),
+                        "question": question,
+                        "response": response,
+                        "error": error,
+                        "attachments": attachments,
+                        // Tool approvals still waiting on the user — the
+                        // card resyncs them on remount (the `ask:tool`
+                        // emit can race the webview's listener). Each entry
+                        // carries its own session_id like every `ask:*`
+                        // packet does.
+                        "pending_tools": self.pending_tools.lock().values()
+                            .filter(|p| p.run == gen)
+                            .map(|p| json!({
+                                "call_id": p.call_id,
+                                "tool": p.tool,
+                                "summary": p.summary,
+                                "session_id": p.session_id,
+                            }))
+                            .collect::<Vec<_>>(),
+                    })
+                },
+            )
             .collect();
         if let Some(error) = self.orphan_error.lock().clone() {
             out.push(json!({
@@ -681,7 +735,7 @@ impl AskService {
         // fall back TO, so the card links straight to settings. The
         // fallback image describer (`[vision]`), the armed preset's resolution, and
         // its `{lang}` substitution all read under the same lock.
-        let (candidates, vision, language, instruction, preset_hit, memory) = {
+        let (candidates, vision, language, instruction, preset_hit, memory, tool_specs) = {
             let cfg = deps.config.lock();
             let ks = deps.keystore.lock();
             let resolved = preset.as_deref().and_then(|id| {
@@ -736,6 +790,9 @@ impl AskService {
                     changed,
                     consent,
                 ),
+                // The advertised tool set — enabled built-ins minus
+                // `[tools].disabled`, snapshotted with the chain.
+                deps.tools.specs(&cfg.tools.disabled),
             )
         };
         if candidates.is_empty() {
@@ -813,6 +870,26 @@ impl AskService {
         let needs_screen = screen_explicit || deps.capture_running;
         let ring = Arc::clone(&deps.ring);
         let capture_running = deps.capture_running;
+        // The agentic loop's per-run config — built once here so the
+        // spawned task owns only 'static pieces (Arcs/AppHandle/fn
+        // ptr). `None` when no tool survives `[tools].disabled`: the
+        // chain then streams plain, exactly like before tools existed.
+        // `pending` shares the service's map so `ask_tool_respond` and
+        // the `ask_runs` resync see this run's cards.
+        let tool_run = (!tool_specs.is_empty()).then(|| tools::ToolRunConfig {
+            specs: tool_specs,
+            registry: Arc::clone(&deps.tools),
+            ctx: crate::tools::ToolContext {
+                app: Some(app.clone()),
+                shot: crate::capture::shot_fullscreen,
+            },
+            pending: Arc::clone(&svc.pending_tools),
+            run: gen,
+            session_id,
+            config: Arc::clone(&deps.config),
+            app: Some(app.clone()),
+            max_calls: tools::MAX_TOOL_CALLS,
+        });
         // `None` when the id didn't resolve — a stale/deleted preset
         // must not persist `preset = "u:dead"` on the user row or claim
         // provenance it never had in the `loading` emits (the send
@@ -867,6 +944,7 @@ impl AskService {
                         titled,
                         Arc::clone(&lifecycle),
                     )),
+                    tools: tool_run,
                 },
             )
             .await;

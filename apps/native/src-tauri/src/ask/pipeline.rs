@@ -63,6 +63,12 @@ pub(crate) struct ChainOpts<'a> {
     /// memory hook. `None` skips naming entirely (tests that don't
     /// exercise it).
     pub title: Option<TitleSidecar>,
+    /// The run's tool loop config — `Some` only when the advertised
+    /// spec set is non-empty (`kick` builds it). Owned, not borrowed:
+    /// every field is already 'static. Each candidate's cli check in
+    /// `send_chain` decides whether THIS provider gets it — cli agents
+    /// carry their own native tools and stream plain.
+    pub tools: Option<tools::ToolRunConfig>,
 }
 
 /// Re-read compaction state after history/regenerate processing. The token
@@ -201,6 +207,7 @@ pub(crate) async fn send_chain(
         session_handoff,
         lifecycle,
         title,
+        tools,
     } = opts;
     // Contract guard: a crafted invoke past the composer cap is an
     // attachment error — no row persists, no provider is called.
@@ -525,6 +532,12 @@ pub(crate) async fn send_chain(
             cand.id,
             cand.model
         );
+        // CLI agents have their own native tools — the core loop only
+        // engages for HTTP providers. `from_str` misses (mock/test ids)
+        // count as HTTP: they get the loop.
+        let tc = tools
+            .as_ref()
+            .filter(|_| !crate::ProviderKind::from_str(&cand.id).is_some_and(|k| k.is_cli()));
         match stream_candidate(
             &*cand.provider,
             emit,
@@ -540,6 +553,7 @@ pub(crate) async fn send_chain(
             instruction,
             memory_profile.as_deref(),
             compact_prompt.as_deref(),
+            tc,
         )
         .await
         {

@@ -85,8 +85,35 @@ pub(crate) fn ask_send_screen_only(app: AppHandle) {
     state.ask.send_screen_only(&app, &state.deps());
 }
 
+/// Resolve a pending tool approval — the card's Allow once / Always
+/// allow / Deny. Unknown/expired keys are a no-op `Ok(())`: the card
+/// may double-click or the run may have already ended. No gate guard —
+/// answering (or failing to answer) a card is safe anywhere.
+#[tauri::command]
+pub(crate) fn ask_tool_respond(
+    app: AppHandle,
+    run: u64,
+    call_id: String,
+    decision: String,
+) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let decision = match decision.as_str() {
+        "allow_once" => ask::tools::ToolDecision::AllowOnce,
+        "always" => ask::tools::ToolDecision::Always,
+        "deny" => ask::tools::ToolDecision::Deny,
+        other => return Err(format!("unknown decision {other:?}")),
+    };
+    let key = ask::tools::pending_key(run, &call_id);
+    if let Some(p) = state.ask.pending_tools.lock().remove(&key) {
+        // The receiver may be gone (cancelled run) — the decision
+        // simply lands nowhere.
+        let _ = p.tx.send(decision);
+    }
+    Ok(())
+}
+
 /// Every run's snapshot — `[{session_id, run, state, question,
-/// response, error, attachments}]` — the live tails a re-mounted chat
+/// response, error, attachments, pending_tools}]` — the live tails a re-mounted chat
 /// or activity mirror resyncs from (the persisted session already
 /// carries every completed turn). `error` re-delivers the last
 /// `ask:error`, which can fire before the webview's `listen()` is up;

@@ -472,11 +472,29 @@ export interface AskRunSnapshot {
   /** The in-flight user turn's persisted attachments — mirrors the
    * `loading` event's `attachments` key for resync. */
   attachments: MessageAttachment[];
+  /** Tool approvals still waiting on the user for this run — the
+   * approval card resyncs them on remount (the `ask:tool` emit can
+   * race the webview's listener). Absent on the sessionless orphan. */
+  pending_tools?: {
+    call_id: string;
+    tool: string;
+    summary: string;
+    session_id: number | null;
+  }[];
 }
 
 /** Every run's tail — a remounting chat folds its own session's entry;
  *  the activity mirror folds them all. */
 export const askRuns = () => invoke<AskRunSnapshot[]>('ask_runs');
+
+/** Answer a pending tool approval — `run` + `callId` come from the
+ * `ask:tool` event (or `AskRunSnapshot.pending_tools` on resync).
+ * Unknown/expired keys are a silent no-op server-side. */
+export const askToolRespond = (
+  run: number,
+  callId: string,
+  decision: 'allow_once' | 'always' | 'deny',
+) => invoke<void>('ask_tool_respond', { run, callId, decision });
 
 // ---------------------------------------------------------------------------
 // presets

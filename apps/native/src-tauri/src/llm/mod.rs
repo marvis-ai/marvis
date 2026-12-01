@@ -235,10 +235,8 @@ pub enum ContentPart {
     Text(String),
     ImageJpeg(Vec<u8>),
     /// Assistant message: the model wants to invoke `call`.
-    #[allow(dead_code)] // reserved — produced by the agentic loop (Tasks 2+)
     ToolCall(ToolCall),
     /// Tool-role message: execution output for `call_id`.
-    #[allow(dead_code)] // reserved — produced by the agentic loop (Tasks 2+)
     ToolResult(ToolResult),
 }
 
@@ -292,7 +290,6 @@ impl ChatMessage {
     /// Tool-role message carrying one round's results — adapters map it
     /// to their native tool-result shape (one ChatMessage per ROUND,
     /// possibly several ToolResult parts).
-    #[allow(dead_code)] // reserved — used by the agentic loop (Tasks 2+)
     pub fn tool_results(results: Vec<ToolResult>) -> Self {
         Self {
             role: Role::Tool,

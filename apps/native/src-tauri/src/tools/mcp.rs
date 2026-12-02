@@ -6,7 +6,7 @@
 //! surface. The lifecycle owner ([`McpService`]) lands in Task 3.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use parking_lot::Mutex;
@@ -50,14 +50,15 @@ async fn write_frame(writer: &mut (dyn AsyncWrite + Unpin), frame: &Value) -> Re
 
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, RpcError>>>>>;
 
-/// The demux loop: one JSON object per line; messages carrying an `id`
-/// resolve their pending call (`result` → `Ok`, non-null `error` →
-/// `Server`), anything else — notifications, server→client requests we
-/// don't support (`capabilities: {}` told the server not to send any) —
-/// is debug-logged and dropped. EOF or a read failure ends the loop and
-/// fails every outstanding call with `Transport` — that EOF IS the
-/// child-death signal the lifecycle relies on.
-async fn read_loop<R>(mut reader: R, pending: Pending)
+/// The demux loop: one JSON object per line. A message carrying a
+/// `method` key is a server request or notification, never a response —
+/// drop it even when it also carries an `id` (`capabilities: {}` means
+/// server requests are unsupported by design). Only method-less messages
+/// with an `id` resolve their pending call (`result` → `Ok`, non-null
+/// `error` → `Server`). EOF or a read failure ends the loop and fails
+/// every outstanding call with `Transport` — that EOF IS the child-death
+/// signal the lifecycle relies on.
+async fn read_loop<R>(mut reader: R, pending: Pending, closed: Arc<AtomicBool>)
 where
     R: AsyncBufRead + Unpin,
 {
@@ -75,6 +76,10 @@ where
                     log::debug!("mcp rpc: dropping non-JSON line ({trimmed:.80})");
                     continue;
                 };
+                if msg.get("method").is_some() {
+                    log::debug!("mcp rpc: dropping server request/notification ({trimmed:.80})");
+                    continue;
+                }
                 let Some(id) = msg.get("id").and_then(Value::as_u64) else {
                     log::debug!("mcp rpc: dropping id-less message ({trimmed:.80})");
                     continue;
@@ -100,7 +105,13 @@ where
         }
     }
     // The pipe is dead — every outstanding call errors as Transport.
-    for (_, tx) in pending.lock().drain() {
+    // `closed` flips inside the pending critical section so `call`'s
+    // check-and-insert is atomic against this drain: an insert either
+    // lands before the drain (and is failed here) or after it (and sees
+    // the pipe as closed before inserting).
+    let mut pending_calls = pending.lock();
+    closed.store(true, Ordering::Release);
+    for (_, tx) in pending_calls.drain() {
         let _ = tx.send(Err(RpcError::Transport(
             "the server closed the pipe".to_string(),
         )));
@@ -115,6 +126,7 @@ where
 pub(crate) struct Rpc {
     writer: tokio::sync::Mutex<Box<dyn AsyncWrite + Unpin + Send>>,
     pending: Pending,
+    closed: Arc<AtomicBool>,
     next_id: AtomicU64,
     /// The stdio child, when this pipe is a process. Spawned with
     /// `kill_on_drop(true)`, so dropping the last `Rpc` ref reaps it;
@@ -139,10 +151,16 @@ impl Rpc {
         R: AsyncBufRead + Unpin + Send + 'static,
     {
         let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
-        tokio::spawn(read_loop(reader, Arc::clone(&pending)));
+        let closed = Arc::new(AtomicBool::new(false));
+        tokio::spawn(read_loop(
+            reader,
+            Arc::clone(&pending),
+            Arc::clone(&closed),
+        ));
         Self {
             writer: tokio::sync::Mutex::new(Box::new(writer)),
             pending,
+            closed,
             next_id: AtomicU64::new(1),
             child: Mutex::new(child),
         }
@@ -150,11 +168,23 @@ impl Rpc {
 
     /// One request/response round. The id registers BEFORE the write so
     /// a fast reply can't race the map insert; a write failure is
-    /// `Transport` (the pipe is dead) and the entry rolls back.
+    /// `Transport` (the pipe is dead) and the entry rolls back. `closed`
+    /// is checked and the id inserted in one `pending` critical section;
+    /// the reader flips `closed` and drains under the same lock, so an
+    /// EOF either drains this id or is observed before insert — a
+    /// post-EOF write can never park a caller until the outer timeout.
     pub(crate) async fn call(&self, method: &str, params: Value) -> Result<Value, RpcError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
-        self.pending.lock().insert(id, tx);
+        {
+            let mut pending = self.pending.lock();
+            if self.closed.load(Ordering::Acquire) {
+                return Err(RpcError::Transport(
+                    "the server closed the pipe".to_string(),
+                ));
+            }
+            pending.insert(id, tx);
+        }
         let frame = json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -283,6 +313,65 @@ mod tests {
         assert_eq!(a.unwrap()["method"], "one");
         assert_eq!(b.unwrap()["method"], "two");
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn server_requests_never_resolve_pending_calls() {
+        let (rpc, mut server_r, mut server_w) = rpc_pair();
+        let server = tokio::spawn(async move {
+            let req = read_request(&mut server_r).await;
+            let id = req["id"].as_u64().unwrap();
+            // A server→client request can collide with the client's id —
+            // it is still not a response and must not resolve the call.
+            server_w
+                .write_all(
+                    format!(
+                        "{}\n",
+                        json!({"jsonrpc":"2.0","id":id,"method":"roots/list","params":{}})
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            server_w
+                .write_all(
+                    format!(
+                        "{}\n",
+                        json!({"jsonrpc":"2.0","id":id,"result":{"ok":true}})
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            server_w.flush().await.unwrap();
+        });
+        let result = rpc.call("tools/list", json!({})).await.unwrap();
+        assert_eq!(result, json!({"ok": true}));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn calls_after_eof_error_fast() {
+        let (rpc, mut server_r, mut server_w) = rpc_pair();
+        let server = tokio::spawn(async move {
+            let _req = read_request(&mut server_r).await;
+            // Half-close: the client sees EOF, but its own write side
+            // stays open — the hang shape this regression covers.
+            server_w.shutdown().await.unwrap();
+            server_r
+        });
+        let err = rpc.call("prime", json!({})).await.unwrap_err();
+        assert!(matches!(err, RpcError::Transport(_)));
+        let _server_r = server.await.unwrap();
+
+        let err = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            rpc.call("after-eof", json!({})),
+        )
+        .await
+        .expect("post-EOF call hung")
+        .unwrap_err();
+        assert!(matches!(err, RpcError::Transport(_)));
     }
 
     #[tokio::test]

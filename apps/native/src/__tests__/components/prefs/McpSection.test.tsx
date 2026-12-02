@@ -17,18 +17,35 @@ let servers: McpServerPref[] = [];
 let status: McpServerStatus[] = [];
 const invocations: [string, unknown][] = [];
 const listeners = new Set<() => void>();
+
+/** The payload serde actually emits — `skip_serializing_if` drops every
+ *  empty vec/map, so `servers` is absent with no rows and `args`/`env`
+ *  are absent on rows that don't use them. Mocks that hand back
+ *  fully-populated keys hide the omission crashes this suite guards. */
+const wireMcp = (rows: McpServerPref[]) => {
+  if (rows.length === 0) return {};
+  return {
+    servers: rows.map((s) => {
+      const row: Record<string, unknown> = { name: s.name, command: s.command };
+      if (s.args && s.args.length > 0) row.args = s.args;
+      if (s.env && Object.keys(s.env).length > 0) row.env = s.env;
+      return row;
+    }),
+  };
+};
+
 mock.module('@tauri-apps/api/core', () => ({
   convertFileSrc: (path: string) => path,
   invoke: (command: string, args?: Record<string, unknown>) => {
     if (command === 'config_get') {
-      return Promise.resolve({ mcp: { servers } });
+      return Promise.resolve({ mcp: wireMcp(servers) });
     }
     if (command === 'config_set') {
       invocations.push(['config_set', args]);
       if (args!.key === 'mcp.servers') {
         servers = args!.value as McpServerPref[];
       }
-      return Promise.resolve({ mcp: { servers } });
+      return Promise.resolve({ mcp: wireMcp(servers) });
     }
     if (command === 'mcp_status') {
       return Promise.resolve({ servers: status });
@@ -78,6 +95,24 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
+});
+
+test('an empty [mcp] table — no servers key on the wire — renders the empty state instead of crashing', async () => {
+  // The blank-settings regression: serde omits `servers` when empty,
+  // servers state went undefined, `.map` threw in render, and with no
+  // error boundary React unmounted the whole window tree.
+  servers = [];
+  await act(async () => root.render(<McpSection />));
+  expect(host.textContent).toContain('No MCP servers configured');
+});
+
+test('server rows without args/env keys on the wire render their command line', async () => {
+  // Rows that use no args/env arrive without those keys at all — the
+  // command line must not spread undefined.
+  servers = [{ name: 'bare', command: 'mcp-server', args: [], env: {} }];
+  await act(async () => root.render(<McpSection />));
+  expect(host.textContent).toContain('bare');
+  expect(host.textContent).toContain('mcp-server');
 });
 
 test('server rows render command, state, and tool visibility', async () => {

@@ -110,8 +110,8 @@ export const McpSection = () => {
   const refresh = () => {
     void configGet()
       .then((c) => {
-        confirmed.current = c.mcp.servers;
-        setServers(c.mcp.servers);
+        confirmed.current = c.mcp.servers ?? [];
+        setServers(c.mcp.servers ?? []);
       })
       .catch(() => setError('Could not load MCP servers'));
     void mcpStatus()
@@ -128,8 +128,8 @@ export const McpSection = () => {
   const write = (update: (current: McpServerPref[]) => McpServerPref[]) => {
     const result = writes.current.then(async () => {
       const config = await configSet('mcp.servers', update(confirmed.current));
-      confirmed.current = config.mcp.servers;
-      setServers(config.mcp.servers);
+      confirmed.current = config.mcp.servers ?? [];
+      setServers(config.mcp.servers ?? []);
     });
     writes.current = result.catch(() => {});
     return result;
@@ -164,7 +164,7 @@ export const McpSection = () => {
       .finally(() => setReloading(false));
   };
 
-  const commandLine = (s: McpServerPref) => [s.command, ...s.args].join(' ');
+  const commandLine = (s: McpServerPref) => [s.command, ...(s.args ?? [])].join(' ');
 
   return (
     <>

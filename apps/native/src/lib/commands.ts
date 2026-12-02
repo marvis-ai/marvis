@@ -215,18 +215,21 @@ export interface ToolPrefs {
 
 /** One `[[mcp.servers]]` row — a lazily-spawned stdio MCP server.
  *  `env` is plaintext in config.toml (0644) like every non-secret pref —
- *  never put real secrets in it. */
+ *  never put real secrets in it. `skip_serializing_if` omits `args`/`env`
+ *  on the wire when empty, so both keys are absent on most rows. */
 export interface McpServerPref {
   /** `[a-z0-9-]{1,32}`, unique — the `mcp:<name>:<tool>` namespace segment. */
   name: string;
   command: string;
-  args: string[];
-  env: Record<string, string>;
+  args?: string[];
+  env?: Record<string, string>;
 }
 
-/** `[mcp]` section — stdio MCP server rows. */
+/** `[mcp]` section — stdio MCP server rows. `skip_serializing_if` omits
+ *  `servers` when empty, so the key is absent on every config with no
+ *  rows — read as `config.mcp.servers ?? []`. */
 export interface McpPrefs {
-  servers: McpServerPref[];
+  servers?: McpServerPref[];
 }
 
 /** `config_get` / `config_set` return / `config:changed` payload. */

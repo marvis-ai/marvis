@@ -1669,6 +1669,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn removal_to_empty_tombstones_and_kills_the_last_server() {
+        if !python3_available() {
+            eprintln!("python3 missing — skipping");
+            return;
+        }
+        let svc = McpService::new();
+        let rows = vec![fake_row("fake")];
+        svc.ensure_all(&rows, None).await;
+        assert_eq!(svc.status(&rows)[0].state, "alive");
+        let held = slot(&svc, "fake").expect("published slot missing");
+        let rpc = match &*held.state.lock() {
+            ServerState::Alive { rpc, .. } => Arc::clone(rpc),
+            _ => panic!("the server must be alive before removal"),
+        };
+
+        // The last `[[mcp.servers]]` row deleted → an empty row set,
+        // which is pure removal: `send` calls `ensure_all` on it
+        // unconditionally because this pass is the only thing that
+        // revokes the final server's access (remove = revoke).
+        svc.ensure_all(&[], None).await;
+
+        // The slot leaves the map entirely — the name stops resolving,
+        // the tools stop advertising, and a re-listed row reads
+        // `not_spawned`. Calls hit the honest "unknown tool" error.
+        assert!(slot(&svc, "fake").is_none(), "the slot must be evicted");
+        assert!(!svc.is_known("mcp:fake:echo"));
+        assert!(svc.specs().is_empty());
+        assert_eq!(svc.status(&rows)[0].state, "not_spawned");
+        let err = svc
+            .execute("mcp:fake:echo", json!({"text": "x"}))
+            .await
+            .unwrap_err();
+        assert!(err.contains("unknown tool"), "{err}");
+        // The tombstone landed synchronously under the state lock; the
+        // kill's pipe EOF follows it — the child must actually die.
+        assert!(matches!(&*held.state.lock(), ServerState::Removed));
+        for _ in 0..200 {
+            if rpc.is_closed() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            rpc.is_closed(),
+            "the removed server's child was never killed"
+        );
+    }
+
+    #[tokio::test]
     async fn reload_preempts_wedged_call() {
         if !python3_available() {
             eprintln!("python3 missing — skipping");

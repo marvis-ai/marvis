@@ -918,16 +918,17 @@ impl AskService {
             };
             // MCP servers spawn lazily HERE — never at startup, never in
             // sync pre-flight. `ensure_all` reconciles the config rows
-            // (spawn missing, respawn changed, retry each death once)
-            // concurrently and bounded per server; then the spec build
-            // merges whatever is alive. `None` when nothing survives
-            // `[tools].disabled` and no MCP tool connected — the chain
-            // streams plain, exactly like before tools existed.
+            // (spawn missing, respawn changed, retry each death once,
+            // tombstone removed) concurrently and bounded per server —
+            // unconditional, because an empty row set IS the reconcile
+            // that kills the last removed server: skipping it orphans
+            // the child and keeps its tools callable. Then the spec
+            // build merges whatever is alive. `None` when nothing
+            // survives `[tools].disabled` and no MCP tool connected —
+            // the chain streams plain, exactly like before tools existed.
             let tool_run = {
                 let rows = config.lock().mcp.servers.clone();
-                if !rows.is_empty() {
-                    mcp.ensure_all(&rows, user_path.as_deref()).await;
-                }
+                mcp.ensure_all(&rows, user_path.as_deref()).await;
                 let disabled = config.lock().tools.disabled.clone();
                 let specs = tools_registry.specs(&disabled);
                 (!specs.is_empty()).then(|| tools::ToolRunConfig {

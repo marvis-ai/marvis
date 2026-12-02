@@ -507,6 +507,112 @@ pub struct ToolPrefs {
     pub disabled: Vec<String>,
 }
 
+/// `[mcp]` — stdio MCP servers, one `[[mcp.servers]]` row each. Servers
+/// spawn lazily on first use (never at startup), so a broken row can't
+/// slow the app down; the runtime lifecycle lives in `tools::mcp`.
+/// `env` is plaintext in `config.toml` (0644) like every non-secret
+/// pref — document it honestly, never log or echo the values.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McpPrefs {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub servers: Vec<McpServerPref>,
+}
+
+/// One `[[mcp.servers]]` row. `name` is the `mcp:<name>:<tool>`
+/// namespace segment — uniqueness/charset enforced below because tool
+/// names parse on it. `command`/`args`/`env` are the spawn contract:
+/// the child inherits the app environment plus the login-shell PATH,
+/// with `env` winning over both.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McpServerPref {
+    pub name: String,
+    pub command: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+}
+
+/// One server row's shape — `name` is 1–32 chars of `[a-z0-9-]`
+/// (lowercase only: it's a machine namespace, not a label), `command`
+/// non-empty. The count/length caps are write-time hygiene against
+/// crafted invokes, not real budgets.
+pub(crate) fn validate_mcp_server(s: &McpServerPref) -> Result<(), String> {
+    let name_ok = !s.name.is_empty()
+        && s.name.len() <= 32
+        && s
+            .name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if !name_ok {
+        return Err(format!(
+            "invalid mcp server name {:?} — 1–32 chars of a-z, 0-9, '-'",
+            s.name
+        ));
+    }
+    if s.command.is_empty() || s.command.len() > 256 {
+        return Err(format!(
+            "mcp server {:?} needs a non-empty command (≤256 chars)",
+            s.name
+        ));
+    }
+    if s.args.len() > 64 || s.args.iter().any(|a| a.len() > 1024) {
+        return Err(format!("mcp server {:?} has too many/long args", s.name));
+    }
+    if s.env.len() > 64
+        || s
+            .env
+            .iter()
+            .any(|(k, v)| k.is_empty() || k.len() > 128 || v.len() > 1024)
+    {
+        return Err(format!("mcp server {:?} has too many/long env vars", s.name));
+    }
+    Ok(())
+}
+
+/// `config_set('mcp.servers')` validation — a whole-list replace like
+/// `prompts.custom`: the write REJECTS on the first bad row. Returns
+/// the list with `name`/`command` trimmed.
+pub(crate) fn validate_mcp_servers(list: Vec<McpServerPref>) -> Result<Vec<McpServerPref>, String> {
+    if list.len() > 16 {
+        return Err("at most 16 mcp servers".to_string());
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(list.len());
+    for mut s in list {
+        s.name = s.name.trim().to_string();
+        s.command = s.command.trim().to_string();
+        validate_mcp_server(&s)?;
+        if !seen.insert(s.name.clone()) {
+            return Err(format!("duplicate mcp server name {:?}", s.name));
+        }
+        out.push(s);
+    }
+    Ok(out)
+}
+
+/// Apply the `mcp.*` config command keys — same handled-shape as
+/// [`apply_prompts_config`].
+pub(crate) fn apply_mcp_config(
+    mcp: &mut McpPrefs,
+    key: &str,
+    value: &serde_json::Value,
+) -> Result<bool, String> {
+    match key {
+        "mcp.servers" => {
+            let raw: Vec<McpServerPref> = serde_json::from_value(value.clone())
+                .map_err(|e| format!("mcp.servers must be an array of servers: {e}"))?;
+            *mcp = McpPrefs {
+                servers: validate_mcp_servers(raw)?,
+            };
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
 /// Provider enable/order/model memory (`[providers]`). The ordered list
 /// IS the failover chain: asks try providers front-to-back, skipping
 /// `disabled` entries and any provider that isn't usable (no key where

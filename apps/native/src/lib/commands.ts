@@ -213,6 +213,22 @@ export interface ToolPrefs {
   disabled: string[];
 }
 
+/** One `[[mcp.servers]]` row — a lazily-spawned stdio MCP server.
+ *  `env` is plaintext in config.toml (0644) like every non-secret pref —
+ *  never put real secrets in it. */
+export interface McpServerPref {
+  /** `[a-z0-9-]{1,32}`, unique — the `mcp:<name>:<tool>` namespace segment. */
+  name: string;
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+}
+
+/** `[mcp]` section — stdio MCP server rows. */
+export interface McpPrefs {
+  servers: McpServerPref[];
+}
+
 /** `config_get` / `config_set` return / `config:changed` payload. */
 export interface Config {
   app: AppPrefs;
@@ -227,6 +243,7 @@ export interface Config {
   memory: MemoryPrefs;
   agents: AgentPrefs;
   tools: ToolPrefs;
+  mcp: McpPrefs;
 }
 
 /** `session_list` row (storage.rs `Session`; `kind` is the `type` column). */
@@ -944,6 +961,8 @@ export const configGet = () => invoke<Config>('config_get');
  * `recording.auto_screenshots` (bool), `recording.fps` (`8|4|2`),
  * `recording.summary_prompt` (string),
  * `prompts.custom` (array of `{id, name, text}` presets —
+ * replaces the whole list),
+ * `mcp.servers` (array of `{name, command, args, env}` rows —
  * replaces the whole list). Provider
  * order/switches/models go through `providersReorder`/
  * `providerSetEnabled`/`modelSetSelected`. Every successful write

@@ -2,14 +2,15 @@
 """Fake MCP server for marvis's integration tests — newline-delimited
 JSON-RPC 2.0 over stdin/stdout. Canned answers for initialize /
 tools/list / tools/call; the `die` tool exits the process mid-call so
-death-path tests have a real corpse. argv[1] optionally selects a test
-mode (`exit-after-list`, `hang-on-call`, or `slow-list`)."""
+death-path tests have a real corpse. argv[1] optionally selects test
+modes (`exit-after-list`, `hang-on-call`, and `slow-list`; `+` combines them)."""
 import json
 import os
 import sys
 import time
 
 MODE = sys.argv[1] if len(sys.argv) > 1 else "normal"
+MODES = set(MODE.split("+"))
 SENTINEL = sys.argv[2] if len(sys.argv) > 2 else None
 
 TOOLS = [
@@ -34,7 +35,7 @@ TOOLS = [
     },
 ]
 
-if MODE == "hang-on-call":
+if "hang-on-call" in MODES:
     TOOLS.append(
         {
             "name": "hang",
@@ -80,12 +81,12 @@ for line in sys.stdin:
     elif method == "notifications/initialized":
         pass  # a notification — never answered
     elif method == "tools/list":
-        if MODE == "slow-list":
+        if "slow-list" in MODES:
             if SENTINEL:
                 touch(SENTINEL)
             time.sleep(0.3)
         reply(id_, {"tools": TOOLS})
-        if MODE == "exit-after-list":
+        if "exit-after-list" in MODES:
             os._exit(0)  # idle death: no in-flight call when stdout closes
     elif method == "tools/call":
         params = msg.get("params") or {}
@@ -99,7 +100,9 @@ for line in sys.stdin:
             reply(id_, {"content": [{"type": "text", "text": "boom"}], "isError": True})
         elif name == "die":
             os._exit(1)  # die mid-call: no response, pipes close
-        elif name == "hang" and MODE == "hang-on-call":
+        elif name == "hang" and "hang-on-call" in MODES:
+            if SENTINEL:
+                touch(SENTINEL + ".hang")
             while True:
                 time.sleep(3600)
         else:

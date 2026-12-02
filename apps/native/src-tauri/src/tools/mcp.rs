@@ -251,7 +251,10 @@ impl Rpc {
 //
 // Lock discipline: `servers` (the map) is taken for sync lookups only
 // and always BEFORE a slot's `state`; a slot's tokio `gate` serializes
-// its lifecycle (spawn/handshake/call/reload) across awaits; `state` and
+// lifecycle transitions (spawn/handshake/reload) across awaits, but never
+// a tools/call response wait — the pipe has its own writer serialization
+// and id demux, and keeping long third-party I/O outside the lifecycle
+// gate is what makes reload independent of wedged calls. `state` and
 // `params` are parking_lot leaf locks — sync critical sections, never
 // held across `.await`.
 // ---------------------------------------------------------------------------
@@ -510,12 +513,18 @@ async fn handshake_inner(params: &SpawnParams) -> Result<(Arc<Rpc>, Vec<ToolSpec
     Ok((rpc, tools))
 }
 
-/// One server's slot in the service map. `gate` serializes the
-/// lifecycle across awaits; `state`/`params` are the sync-readable
+/// One server's slot in the service map. `gate` serializes lifecycle
+/// transitions across awaits; `state`/`params` are the sync-readable
 /// snapshots `specs`/`is_known`/`status` use without awaiting.
 struct ServerSlot {
     gate: tokio::sync::Mutex<()>,
     state: Mutex<ServerState>,
+    /// Reload generation, atomic only so an operation can snapshot it
+    /// before waiting on `gate`. Reload bumps it while holding `state`;
+    /// publication and call authorization re-read it in the same `state`
+    /// critical section as their liveness check, so those check-and-act
+    /// sections are atomic against the bump.
+    epoch: AtomicU64,
     /// The params of the last spawn attempt/success plus the
     /// params-keyed retry budget — compared against each ensure's
     /// desired params (`!=` = config/PATH change).
@@ -527,11 +536,24 @@ impl ServerSlot {
         Self {
             gate: tokio::sync::Mutex::new(()),
             state: Mutex::new(ServerState::NotSpawned),
+            epoch: AtomicU64::new(0),
             params: Mutex::new(SpawnBookkeeping {
                 current: params,
                 retry_consumed: false,
             }),
         }
+    }
+
+    /// The generation one lifecycle operation started in.
+    fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::Acquire)
+    }
+
+    /// Cancel every operation that started before reload's synchronous
+    /// pre-pass. Caller must hold `state`; that is what makes the bump
+    /// atomic against publication and call-authorization checks.
+    fn bump_epoch_locked(&self) {
+        self.epoch.fetch_add(1, Ordering::AcqRel);
     }
 
     /// Compare and store the desired params. A change re-arms the retry
@@ -547,16 +569,22 @@ impl ServerSlot {
         (changed, params.retry_consumed)
     }
 
-    /// Mark a dead transport without disturbing a removal tombstone.
-    /// The cache rides along so `is_known` keeps resolving names for an
-    /// honest "server is dead" error.
-    fn mark_dead(&self, error: String) {
+    /// Mark a dead transport if it is still the live one. Calls finish
+    /// outside the lifecycle gate, so reload/respawn may already have
+    /// replaced the transport; a stale corpse must not tombstone its
+    /// replacement. The cache rides along so `is_known` keeps resolving
+    /// names for an honest "server is dead" error.
+    fn mark_dead_if_current(&self, rpc: &Arc<Rpc>, error: String) {
         let mut state = self.state.lock();
-        if matches!(&*state, ServerState::Removed) {
-            return;
+        let tools = match &*state {
+            ServerState::Alive { rpc: current, tools } if Arc::ptr_eq(current, rpc) => {
+                Some(tools.clone())
+            }
+            _ => None,
+        };
+        if let Some(tools) = tools {
+            *state = ServerState::Dead { error, tools };
         }
-        let tools = tool_cache(&state);
-        *state = ServerState::Dead { error, tools };
     }
 
     /// Terminal removal tombstone. Taking `state` here is what closes
@@ -590,11 +618,18 @@ impl ServerSlot {
         }
     }
 
-    /// Whether this exact rpc is still the live, non-removed transport.
-    /// `execute` checks it at the call-issuance linearization point.
-    fn call_authorized(&self, rpc: &Arc<Rpc>) -> bool {
+    /// Whether this exact rpc is still the live, non-removed transport
+    /// in the caller's generation. `execute` checks it at the
+    /// call-issuance linearization point; because reload's bump happens
+    /// under the same `state` lock, a handshaking pre-reload operation
+    /// cannot publish and authorize into the post-reload generation.
+    fn call_authorized(&self, rpc: &Arc<Rpc>, epoch: u64) -> bool {
+        let state = self.state.lock();
+        if self.epoch() != epoch {
+            return false;
+        }
         matches!(
-            &*self.state.lock(),
+            &*state,
             ServerState::Alive { rpc: current, .. } if Arc::ptr_eq(current, rpc)
         )
     }
@@ -603,10 +638,13 @@ impl ServerSlot {
     /// write side every spawn path (ensure, lazy execute, reload)
     /// shares. Caller must hold `gate`. `consume_retry` is applied BEFORE
     /// the attempt: success or failure, the one automatic respawn for
-    /// these params is spent once attempted.
+    /// these params is spent once attempted. `epoch` is the caller's
+    /// operation generation; publication re-checks it under `state` so a
+    /// reload pre-pass semantically cancels even a child it cannot yet kill.
     async fn spawn_in_slot(
         &self,
         consume_retry: bool,
+        epoch: u64,
     ) -> Result<(Arc<Rpc>, Vec<ToolSpec>), String> {
         let params = {
             let mut params = self.params.lock();
@@ -618,6 +656,14 @@ impl ServerSlot {
         match handshake(&params).await {
             Ok((rpc, tools)) => {
                 let mut state = self.state.lock();
+                if self.epoch() != epoch {
+                    drop(state);
+                    rpc.kill();
+                    return Err(format!(
+                        "server {:?} was reloaded during spawn",
+                        params.row.name
+                    ));
+                }
                 if matches!(&*state, ServerState::Removed) {
                     drop(state);
                     rpc.kill();
@@ -634,7 +680,7 @@ impl ServerSlot {
             }
             Err(error) => {
                 let mut state = self.state.lock();
-                if !matches!(&*state, ServerState::Removed) {
+                if self.epoch() == epoch && !matches!(&*state, ServerState::Removed) {
                     let tools = tool_cache(&state);
                     *state = ServerState::Dead {
                         error: error.clone(),
@@ -651,6 +697,7 @@ impl ServerSlot {
     /// Never errors: outcomes live in the state for
     /// `specs`/`execute`/`status` to read.
     async fn ensure_one(self: &Arc<Self>, desired: &SpawnParams) {
+        let epoch = self.epoch();
         // Cheap pre-check outside the gate — the under-gate re-check is
         // authoritative (a concurrent ensure may have reconciled first).
         // Each leaf lock is taken and dropped in turn, never nested. A
@@ -670,6 +717,11 @@ impl ServerSlot {
             return;
         }
         let _gate = self.gate.lock().await;
+        // A reload that started while this ensure waited owns the fresh
+        // reconcile; stale pre-reload work must not publish into it.
+        if self.epoch() != epoch {
+            return;
+        }
         // Idle death is reconciled inside the lifecycle gate and BEFORE
         // the decision, so the same ensure can spend the one retry.
         self.reconcile_closed();
@@ -695,7 +747,9 @@ impl ServerSlot {
                 }
                 // `sync_params` already stored the attempt's params; only
                 // the Retry spawn consumes the params-keyed budget.
-                let _ = self.spawn_in_slot(decision == EnsureDecision::Retry).await;
+                let _ = self
+                    .spawn_in_slot(decision == EnsureDecision::Retry, epoch)
+                    .await;
             }
         }
     }
@@ -704,14 +758,25 @@ impl ServerSlot {
     /// never started (the spec's literal "spawn on first tool use" — a
     /// reload-mid-run edge lands here). Caller must hold `gate`. Dead
     /// servers error fast WITHOUT respawning — the retry belongs to the
-    /// next send's ensure, never inline (no restart loop).
-    async fn live_or_spawn(&self, server: &str, full_name: &str) -> Result<Arc<Rpc>, String> {
+    /// next send's ensure, never inline (no restart loop). The epoch
+    /// re-check shares reload's `state` critical section: a pre-reload
+    /// execute that merely queued behind the gate must not start one more
+    /// doomed handshake and postpone reload's own reconcile.
+    async fn live_or_spawn(
+        &self,
+        server: &str,
+        full_name: &str,
+        epoch: u64,
+    ) -> Result<Arc<Rpc>, String> {
         enum Step {
             Call(Arc<Rpc>),
             Spawn,
         }
         let step = {
             let state = self.state.lock();
+            if self.epoch() != epoch {
+                return Err(format!("mcp server {server:?} was reloaded"));
+            }
             match &*state {
                 ServerState::Alive { rpc, tools } => {
                     if tools.iter().any(|t| t.name == full_name) {
@@ -737,13 +802,62 @@ impl ServerSlot {
         match step {
             Step::Call(rpc) => Ok(rpc),
             Step::Spawn => {
-                let (rpc, tools) = self.spawn_in_slot(false).await?;
+                let (rpc, tools) = self.spawn_in_slot(false, epoch).await?;
                 if tools.iter().any(|t| t.name == full_name) {
                     Ok(rpc)
                 } else {
                     Err(format!("unknown tool {full_name:?}"))
                 }
             }
+        }
+    }
+}
+
+/// The post-publication half of one `tools/call`. Authorization is
+/// re-checked here rather than trusting `live_or_spawn`: removal/reload
+/// can land in the gap after publication. The `state` lock is the
+/// issuance linearization point — once this exact rpc and generation are
+/// observed Alive, the call is logically issued; later lifecycle
+/// preemption kills its pipe but never waits for its response.
+async fn execute_published(
+    slot: &Arc<ServerSlot>,
+    server: &str,
+    tool: &str,
+    rpc: Arc<Rpc>,
+    args: Value,
+    epoch: u64,
+) -> Result<ToolOutput, String> {
+    if !slot.call_authorized(&rpc, epoch) {
+        return Err(format!("mcp server {server:?} is no longer live"));
+    }
+    let result = match tokio::time::timeout(
+        CALL_TIMEOUT,
+        rpc.call("tools/call", json!({ "name": tool, "arguments": args })),
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(_) => Err(RpcError::Transport(format!(
+            "the call did not answer within {}s",
+            CALL_TIMEOUT.as_secs()
+        ))),
+    };
+    match result {
+        Ok(value) => parse_call_result(&value),
+        // Error strings stay BARE — the loop's `execute_call` already
+        // wraps every error as `tool {name:?} failed: {e}`; the full
+        // namespaced name there carries the server identity.
+        Err(RpcError::Server(message)) => Err(message),
+        Err(RpcError::Transport(message)) => {
+            // The pipe is dead — mark the server so the next send's
+            // ensure respawns it exactly once, but only if this corpse is
+            // still current. Calls finish outside the lifecycle gate now;
+            // a reload/respawn must not be clobbered by the old transport's
+            // late EOF. The cache rides along so `is_known` keeps resolving
+            // the names.
+            rpc.kill();
+            slot.mark_dead_if_current(&rpc, message.clone());
+            Err(message)
         }
     }
 }
@@ -858,11 +972,14 @@ impl McpService {
     }
 
     /// One `tools/call` on a namespaced `mcp:<server>:<tool>` name — the
-    /// registry routes here without knowing anything about MCP. The
-    /// gate serializes the server's pipe; the call itself is bounded by
-    /// [`CALL_TIMEOUT`]. A transport failure kills + marks the server
-    /// dead (the in-flight error the spec calls for); server-error
-    /// responses and `isError` results leave it alive.
+    /// registry routes here without knowing anything about MCP. The gate
+    /// covers only spawn/state transitions: holding it across the response
+    /// wait would let one hung third-party tool keep reload out for the
+    /// whole [`CALL_TIMEOUT`]. `Rpc` already serializes writes and demuxes
+    /// concurrent responses, so the authorized call waits outside the
+    /// lifecycle gate. A transport failure kills + marks the server dead
+    /// (the in-flight error the spec calls for); server-error responses
+    /// and `isError` results leave it alive.
     pub(crate) async fn execute(&self, name: &str, args: Value) -> Result<ToolOutput, String> {
         let Some((server, tool)) = name
             .strip_prefix("mcp:")
@@ -876,41 +993,12 @@ impl McpService {
             .get(server)
             .cloned()
             .ok_or_else(|| format!("unknown tool {name:?}"))?;
-        let _gate = slot.gate.lock().await;
-        let rpc = slot.live_or_spawn(server, name).await?;
-        // Removal can land while a lazy spawn handshakes or just after it
-        // publishes. This tombstone check is the issuance linearization
-        // point; a removal after it kills the pipe and fails the call.
-        if !slot.call_authorized(&rpc) {
-            return Err(format!("mcp server {server:?} is no longer live"));
-        }
-        let result = match tokio::time::timeout(
-            CALL_TIMEOUT,
-            rpc.call("tools/call", json!({ "name": tool, "arguments": args })),
-        )
-        .await
-        {
-            Ok(r) => r,
-            Err(_) => Err(RpcError::Transport(format!(
-                "the call did not answer within {}s",
-                CALL_TIMEOUT.as_secs()
-            ))),
+        let epoch = slot.epoch();
+        let rpc = {
+            let _gate = slot.gate.lock().await;
+            slot.live_or_spawn(server, name, epoch).await?
         };
-        match result {
-            Ok(value) => parse_call_result(&value),
-            // Error strings stay BARE — the loop's `execute_call` already
-            // wraps every error as `tool {name:?} failed: {e}`; the full
-            // namespaced name there carries the server identity.
-            Err(RpcError::Server(message)) => Err(message),
-            Err(RpcError::Transport(message)) => {
-                // The pipe is dead — mark the server so the next send's
-                // ensure respawns it exactly once. The cache rides along
-                // so `is_known` keeps resolving the names.
-                rpc.kill();
-                slot.mark_dead(message.clone());
-                Err(message)
-            }
-        }
+        execute_published(&slot, server, tool, rpc, args, epoch).await
     }
 
     /// `mcp_reload` — kill every server, reset the retry budgets, then
@@ -918,12 +1006,15 @@ impl McpService {
     /// with a fresh `tools/list`; dead ones get a full new budget.
     pub(crate) async fn reload(&self, rows: &[McpServerPref], env_path: Option<&str>) {
         let slots: Vec<Arc<ServerSlot>> = self.servers.lock().values().cloned().collect();
-        // Preempt wedged calls BEFORE waiting on any lifecycle gate: an
-        // in-flight tools/call holds its server gate for the whole call,
-        // and killing its pipe is what makes that gate release promptly.
+        // Cancel the current generation and preempt wedged calls BEFORE
+        // waiting on any lifecycle gate. The epoch bump shares the `state`
+        // critical section with publication/authorization checks, so a lazy
+        // spawn that finishes after this pass cannot publish and issue a
+        // pre-reload call merely because its child was not yet visible here.
         for slot in &slots {
             let rpc = {
                 let state = slot.state.lock();
+                slot.bump_epoch_locked();
                 match &*state {
                     ServerState::Alive { rpc, .. } => Some(Arc::clone(rpc)),
                     _ => None,
@@ -1259,10 +1350,22 @@ mod tests {
         row
     }
 
-    fn slow_fake_row(name: &str, sentinel: &Path) -> McpServerPref {
-        let mut row = fake_row_mode(name, "slow-list");
+    fn fake_row_mode_sentinel(name: &str, mode: &str, sentinel: &Path) -> McpServerPref {
+        let mut row = fake_row_mode(name, mode);
         row.args.push(sentinel.to_string_lossy().into_owned());
         row
+    }
+
+    fn slow_fake_row(name: &str, sentinel: &Path) -> McpServerPref {
+        fake_row_mode_sentinel(name, "slow-list", sentinel)
+    }
+
+    fn hang_fake_row(name: &str, sentinel: &Path) -> McpServerPref {
+        fake_row_mode_sentinel(name, "hang-on-call", sentinel)
+    }
+
+    fn slow_hang_fake_row(name: &str, sentinel: &Path) -> McpServerPref {
+        fake_row_mode_sentinel(name, "slow-list+hang-on-call", sentinel)
     }
 
     fn test_temp_dir() -> PathBuf {
@@ -1315,16 +1418,6 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("transport for {server} did not close");
-    }
-
-    async fn wait_for_gate_locked(svc: &McpService, server: &str) {
-        for _ in 0..200 {
-            if gate_is_locked(svc, server) {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        panic!("gate for {server} was never held");
     }
 
     async fn wait_for_file(path: &Path) {
@@ -1551,25 +1644,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reload_preempts_wedged_call_before_waiting_for_gate() {
+    async fn reload_preempts_wedged_call() {
         if !python3_available() {
             eprintln!("python3 missing — skipping");
             return;
         }
+        let dir = test_temp_dir();
+        let sentinel = dir.join("call-events");
+        let hang_marker = dir.join("call-events.hang");
         let svc = Arc::new(McpService::new());
-        let rows = vec![fake_row_mode("fake", "hang-on-call")];
+        let rows = vec![hang_fake_row("fake", &sentinel)];
         svc.ensure_all(&rows, None).await;
 
         let call = {
             let svc = Arc::clone(&svc);
             tokio::spawn(async move { svc.execute("mcp:fake:hang", json!({})).await })
         };
-        wait_for_gate_locked(&svc, "fake").await;
-        tokio::time::sleep(Duration::from_millis(25)).await;
+        // The fixture writes this marker inside the never-answering tool —
+        // unlike the lifecycle gate, it proves the call itself is in flight.
+        wait_for_file(&hang_marker).await;
         assert!(!call.is_finished(), "the hang call must still be in flight");
 
-        // 5s is far below the 120s tools/call budget: preemption must kill
-        // the child first, making the in-flight call release the gate.
+        // 5s is far below the 120s tools/call budget: reload must not wait
+        // for the wedged response, and its kill must make the caller finish.
         tokio::time::timeout(Duration::from_secs(5), svc.reload(&rows, None))
             .await
             .expect("reload waited behind the wedged call");
@@ -1580,6 +1677,112 @@ mod tests {
         let err = joined.unwrap_err();
         assert!(err.contains("pipe"), "{err}");
         assert_eq!(svc.status(&rows)[0].state, "alive");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn reload_during_lazy_spawn_cancels_publication_and_completes() {
+        if !python3_available() {
+            eprintln!("python3 missing — skipping");
+            return;
+        }
+        let dir = test_temp_dir();
+        let sentinel = dir.join("handshake-started");
+        let hang_marker = dir.join("handshake-started.hang");
+        let row = slow_hang_fake_row("fake", &sentinel);
+        let rows = vec![row.clone()];
+        let svc = Arc::new(McpService::new());
+        svc.servers.lock().insert(
+            "fake".to_string(),
+            Arc::new(ServerSlot::new(SpawnParams {
+                row,
+                env_path: None,
+            })),
+        );
+
+        // The lazy execute holds the lifecycle gate through the handshake.
+        // The fixture touches the sentinel after receiving tools/list, then
+        // sleeps — reload therefore starts in the exact pre-publication
+        // window rather than merely racing task startup.
+        let call = {
+            let svc = Arc::clone(&svc);
+            tokio::spawn(async move { svc.execute("mcp:fake:hang", json!({})).await })
+        };
+        wait_for_file(&sentinel).await;
+        assert!(
+            gate_is_locked(&svc, "fake"),
+            "the lazy spawn must still own the lifecycle gate"
+        );
+        let reload = {
+            let svc = Arc::clone(&svc);
+            let rows = rows.clone();
+            tokio::spawn(async move { svc.reload(&rows, None).await })
+        };
+        // current_thread plus this yield makes the ordering deterministic:
+        // reload polls its synchronous epoch-bump pre-pass and queues on the
+        // gate before the fixture's 300ms tools/list delay can expire.
+        tokio::task::yield_now().await;
+
+        tokio::time::timeout(Duration::from_secs(5), reload)
+            .await
+            .expect("reload waited behind the spawn-turned-hanging-call")
+            .expect("reload task panicked");
+        let joined = tokio::time::timeout(Duration::from_secs(5), call)
+            .await
+            .expect("cancelled lazy spawn never finished")
+            .expect("call task panicked");
+        let err = joined.unwrap_err();
+        assert!(
+            err.contains("reloaded during spawn"),
+            "the pre-reload spawn must be semantically cancelled: {err}"
+        );
+        assert!(
+            !hang_marker.exists(),
+            "a cancelled pre-reload publication issued the hanging tools/call"
+        );
+        assert_eq!(svc.status(&rows)[0].state, "alive");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn tombstone_after_publication_blocks_call_issuance() {
+        if !python3_available() {
+            eprintln!("python3 missing — skipping");
+            return;
+        }
+        let dir = test_temp_dir();
+        let sentinel = dir.join("server-events");
+        let echo_marker = dir.join("server-events.echo");
+        let row = fake_row_mode_sentinel("fake", "normal", &sentinel);
+        let rows = vec![row];
+        let svc = McpService::new();
+        svc.ensure_all(&rows, None).await;
+        assert_eq!(svc.status(&rows)[0].state, "alive");
+        let slot = slot(&svc, "fake").expect("published slot missing");
+        let epoch = slot.epoch();
+
+        // Tombstone AFTER publication but deliberately do not kill the child:
+        // if the issuance path skips its authorization check, the live fixture
+        // really will execute echo and write the marker. That makes deletion
+        // of the post-publication check fail this test rather than slip past it.
+        let rpc = slot.mark_removed().expect("published rpc missing");
+        let err = execute_published(
+            &slot,
+            "fake",
+            "echo",
+            Arc::clone(&rpc),
+            json!({"text": "must not run"}),
+            epoch,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("no longer live"), "{err}");
+        assert!(
+            !echo_marker.exists(),
+            "the tombstoned server executed a tools/call"
+        );
+        rpc.kill();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1625,6 +1828,33 @@ mod tests {
             "the removed server executed a tools/call"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn stale_epoch_after_gate_never_starts_a_doomed_spawn() {
+        let slot = Arc::new(ServerSlot::new(SpawnParams {
+            // An invalid command makes the mutation observable: without the
+            // epoch gate this is an immediate spawn error, never the reloaded
+            // fast-path this test asserts.
+            row: row("fake", "marvis-no-such-binary-xyz"),
+            env_path: None,
+        }));
+        let epoch = slot.epoch();
+        {
+            let _state = slot.state.lock();
+            slot.bump_epoch_locked();
+        }
+
+        let _gate = slot.gate.lock().await;
+        let err = match slot.live_or_spawn("fake", "mcp:fake:echo", epoch).await {
+            Ok(_) => panic!("a stale epoch must never authorize a live rpc"),
+            Err(err) => err,
+        };
+        assert!(err.contains("reloaded"), "{err}");
+        assert!(
+            matches!(&*slot.state.lock(), ServerState::NotSpawned),
+            "a stale execute must not consume the slot with a doomed spawn"
+        );
     }
 
     #[tokio::test]

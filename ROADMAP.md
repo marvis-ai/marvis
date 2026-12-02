@@ -80,7 +80,7 @@ the consent-first architecture.
 | --- | --- | --- |
 | Tool framework in the Rust core (typed declarations + approval gate) | shipped | `llm` tool types + per-adapter wire support, `tools` registry, `ask/tools` agentic loop (8-call cap), in-bar approval card with Allow once / Always allow / Deny — spec: `docs/superpowers/specs/2026-12-01-tools-skills-mcp-design.md` |
 | Safe starter tools: clipboard read/write, open URL/app, notify, window list, insert text, screen capture | shipped | All six HTTP adapters advertise tools; CLI agents keep native tools; grants persist in `[tools] allowed`, revocable in Settings → Tools |
-| MCP client (stdio servers) | exploring | Adopt the industry's tool format instead of inventing one — follow-up plan; `ToolRunConfig.specs` is the narrowing seam |
+| MCP client (stdio servers) | shipped | `[[mcp.servers]]` rows spawn lazily on first use — newline-delimited JSON-RPC `initialize`/`tools/list`/`tools/call` (30s handshake / 120s call budgets), tools merge into the registry + approval gate as `mcp:<server>:<tool>`; a death errors in-flight calls and earns exactly one respawn per distinct spawn params — `mcp_reload` or a config/PATH change re-arms; Settings → Tools edits rows, shows state/tools, and reloads — spec: `docs/superpowers/specs/2026-12-01-tools-skills-mcp-design.md` |
 | Skill bundles = preset prompt + tool set | exploring | Prompt presets graduate into shareable skills — preset `tools` allowlist is the seam |
 
 ## Phase 4 — Agentic loops

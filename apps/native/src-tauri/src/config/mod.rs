@@ -41,6 +41,8 @@ pub struct Config {
     pub memory: MemoryPrefs,
     /// Local coding-agent CLIs — see [`AgentPrefs`].
     pub agents: AgentPrefs,
+    /// Ask tool grants/disables — see [`ToolPrefs`].
+    pub tools: ToolPrefs,
 }
 
 impl Default for Config {
@@ -57,6 +59,7 @@ impl Default for Config {
             prompts: PromptPrefs::default(),
             memory: MemoryPrefs::default(),
             agents: AgentPrefs::default(),
+            tools: ToolPrefs::default(),
         }
     }
 }
@@ -166,6 +169,33 @@ impl Config {
             self.recording.fps = 4;
         }
         self.recording.summary_prompt = self.recording.summary_prompt.trim().to_string();
+
+        // `[tools]` lists are plain string sets. Built-in names match
+        // `[a-z0-9_]{1,64}`; `allowed` additionally keeps `mcp:`-prefixed
+        // grants (bounded like `tool_set_grant`'s 64-char write check).
+        // `disabled` never keeps an `mcp:` name — removing an MCP tool
+        // means removing its server. Both dedupe like the provider
+        // lists above.
+        let builtin_name = |n: &str| {
+            !n.is_empty()
+                && n.len() <= 64
+                && n.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        };
+        let mcp_grant = |n: &str| {
+            n.len() <= 64
+                && n
+                    .strip_prefix("mcp:")
+                    .is_some_and(|rest| !rest.is_empty())
+        };
+        let mut seen = std::collections::HashSet::new();
+        self.tools.disabled.retain(|n| {
+            builtin_name(n) && !n.starts_with("mcp:") && seen.insert(n.clone())
+        });
+        let mut seen = std::collections::HashSet::new();
+        self.tools
+            .allowed
+            .retain(|n| (builtin_name(n) || mcp_grant(n)) && seen.insert(n.clone()));
     }
 
     /// Atomic write: `config.toml.tmp` then rename — the same pattern

@@ -69,6 +69,7 @@ mod sherpa_models;
 mod state;
 mod storage;
 pub mod stt;
+mod tools;
 mod tray;
 pub mod voice_models;
 mod voiceprint;
@@ -148,7 +149,11 @@ pub fn run() {
         .plugin(tauri_plugin_deep_link::init())
         // Required before `app.global_shortcut()` (hotkey registration).
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        .plugin(tauri_plugin_opener::init());
+        .plugin(tauri_plugin_opener::init())
+        // Cross-platform desktop notifications — backs the `notify`
+        // built-in tool via `app.notification()` (plugin state must be
+        // managed before that call resolves).
+        .plugin(tauri_plugin_notification::init());
     // Windows/Linux: a second `marvis://` launch forwards to the running
     // instance instead of spawning a duplicate (deep-link rides this
     // channel). macOS delivers open-url natively — leave it untouched.
@@ -207,6 +212,7 @@ pub fn run() {
                 capture_target: Mutex::new(None),
                 capture_restart: Mutex::new(None),
                 ask: Arc::new(AskService::new()),
+                tools: Arc::new(tools::ToolRegistry::new()),
                 memory: memory::MemoryService::new(),
                 compact: ask::CompactService::new(),
                 listen: Arc::new(ListenService::new()),
@@ -303,6 +309,7 @@ pub fn run() {
             ask_stop,
             ask_send_screen_only,
             ask_runs,
+            ask_tool_respond,
             listen_start,
             listen_stop,
             listen_pause,
@@ -376,6 +383,9 @@ pub fn run() {
             memory_history,
             save_audio_file,
             save_text_file,
+            tools_status,
+            tool_set_disabled,
+            tool_set_grant,
             config_get,
             config_set,
             log_js,

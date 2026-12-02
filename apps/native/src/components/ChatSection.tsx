@@ -39,7 +39,9 @@ import {
   EV_ASK_DONE,
   EV_ASK_ERROR,
   EV_ASK_STATE,
+  EV_ASK_TOOL,
   useTauriEvent,
+  type AskToolPayload,
 } from '@/lib/events';
 import {
   BTN_OUTLINE,
@@ -55,6 +57,10 @@ import { CardHeader } from '@/components/shared/CardHeader';
 import { EmptyState } from '@/components/shared/EmptyState';
 import { ErrorBanner } from '@/components/shared/ErrorBanner';
 import { ChatMsgMenu, type ChatMsgMeta } from '@/components/ChatMsgMenu';
+import {
+  ToolApprovalCard,
+  type PendingTool,
+} from '@/components/ToolApprovalCard';
 import { RichText } from '@/components/shared/RichText';
 import { usePresets } from '@/hooks/usePresets';
 
@@ -129,6 +135,13 @@ interface LoadingBoundary {
    *  live tail before the `loading` emit landed). `null` when the
    *  tail is persisted history. */
   tailRun: number | null;
+  /** The list being folded onto is a fresh DB read of the run's own
+   *  session (the session-switch refetch). The backend persists the
+   *  user row BEFORE the `loading` emit, so a tail row matching the
+   *  question IS this run's row — attach, never append — even with
+   *  no painted tail run to compare against (a New chat refetch has
+   *  `tailRun: null`). */
+  refetched?: boolean;
 }
 
 /** Fold a `loading` boundary into the message list (see file doc).
@@ -170,10 +183,12 @@ const applyLoading = (
       return [...prev, { role: 'assistant', content: '' }];
     }
     // The pair isn't painted — fall through and paint it.
-  } else if (sameRun) {
-    // A fresh run boundary whose pair the mount resync already
-    // painted (the emit was in the IPC pipe behind `ask_runs`) —
-    // merge its attachments onto the run's user row; never double
+  } else if (sameRun || boundary.refetched === true) {
+    // The pair is already in the list being folded onto — either the
+    // mount resync painted it (`sameRun`), or the session-switch
+    // refetch read rows that already carry this run's persisted user
+    // row (`refetched` — persist precedes the emit server-side).
+    // Merge its attachments onto the run's user row; never double
     // the pair.
     if (pairTail) {
       return [...prev.slice(0, -2), mergeAtts(prev[prev.length - 2]), last];
@@ -267,6 +282,10 @@ export const ChatSection = ({
   /** Row index showing the copy check-flash / the open ⋯ menu. */
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const [menuIdx, setMenuIdx] = useState<number | null>(null);
+  /** Tool calls waiting on the user's approval — `ask:tool` events
+   *  fold in live, the mount `ask_runs` resync re-renders a reload's
+   *  survivors, and the run's terminal `idle` retires them all. */
+  const [pendingTools, setPendingTools] = useState<PendingTool[]>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
   /** Autoscroll is on until the user scrolls away from the bottom. */
   const pinnedRef = useRef(true);
@@ -365,6 +384,19 @@ export const ChatSection = ({
         // must still recognize the live run's packets as current.
         if (!cancelled && cur?.run != null) {
           runRef.current = cur.run;
+        }
+        // Pending tool approvals resync off the same snapshot — a
+        // reload mid-approval re-renders the card(s) the `ask:tool`
+        // emit outran (same reason the tail folds here).
+        if (!cancelled && cur?.pending_tools != null) {
+          setPendingTools(
+            cur.pending_tools.map((t) => ({
+              call_id: t.call_id,
+              tool: t.tool,
+              summary: t.summary,
+              run: cur.run,
+            })),
+          );
         }
         if (!cancelled && cur != null && cur.state !== 'idle') {
           // The painted tail belongs to the live run — tag it so the
@@ -468,6 +500,7 @@ export const ChatSection = ({
               attempt: p.attempt,
               regenerate: p.regenerate,
               tailRun,
+              refetched: base != null,
             },
             p.preset,
             p.attachments,
@@ -516,7 +549,10 @@ export const ChatSection = ({
     if (p.state === 'idle' && p.run != null) {
       // Terminal boundary — the run finished or was stopped: retire it
       // so packets it already emitted drop instead of painting late.
+      // Its pending tool approvals die with it (the server resolves
+      // them `deny` on cancel/end).
       deadRunsRef.current.add(p.run);
+      setPendingTools([]);
     }
     setPhase(p.state);
   });
@@ -569,6 +605,26 @@ export const ChatSection = ({
     if (!sameSession(p.session_id) || !liveRun(p.run)) return;
     setError({ message: p.message, needsSetup: p.needs_setup === true });
   });
+  useTauriEvent<AskToolPayload>(EV_ASK_TOOL, (p) => {
+    // The same fold gates as every ask packet — a detached run's card
+    // must not paint into another conversation, and a retired run's
+    // late emit drops. Approvals queue sequentially server-side, but
+    // dedupe by call_id anyway (a replayed emit must not double-card).
+    if (!sameSession(p.session_id) || !liveRun(p.run)) return;
+    setPendingTools((t) =>
+      t.some((x) => x.call_id === p.call_id)
+        ? t
+        : [
+            ...t,
+            {
+              call_id: p.call_id,
+              tool: p.tool,
+              summary: p.summary,
+              run: p.run,
+            },
+          ],
+    );
+  });
 
   // Repaint-per-token: stay glued to the bottom while pinned.
   useEffect(() => {
@@ -598,6 +654,7 @@ export const ChatSection = ({
     setSession(null);
     setMsgs([]);
     setError(null);
+    setPendingTools([]);
     setPhase('idle');
     setMenuIdx(null);
     pinnedRef.current = true;
@@ -770,6 +827,15 @@ export const ChatSection = ({
               )
             ),
           )}
+          {pendingTools.map((t) => (
+            <ToolApprovalCard
+              key={t.call_id}
+              pending={t}
+              onDone={(id) =>
+                setPendingTools((ts) => ts.filter((x) => x.call_id !== id))
+              }
+            />
+          ))}
           {phase === 'loading' && (
             <div className='flex items-center gap-2 py-0.5 text-xs text-muted-foreground'>
               <span className={SPIN} />

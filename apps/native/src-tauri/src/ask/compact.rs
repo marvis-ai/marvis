@@ -257,7 +257,7 @@ impl CompactService {
         };
         let mut sink = |_token: &str| {};
         let reply =
-            tokio::time::timeout(COMPACT_TIMEOUT, provider.stream_chat(&messages, &mut sink))
+            tokio::time::timeout(COMPACT_TIMEOUT, provider.stream_chat(&messages, &[], &mut sink))
                 .await
                 .map_err(|_| anyhow::anyhow!("compaction provider timed out"))??;
         let digest = normalize_compaction_reply(&reply.full)?;

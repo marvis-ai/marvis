@@ -38,6 +38,7 @@ impl AgentParser for DevinParser {
         Ok(vec![ParsedLine {
             token: Some(format!("{line}\n")),
             usage: None,
+            tool: vec![],
         }])
     }
 }
@@ -66,6 +67,7 @@ impl AgentParser for ClaudeParser {
                 Ok(vec![ParsedLine {
                     token: Some(text.to_string()),
                     usage: None,
+                    tool: vec![],
                 }])
             }
             Some("result") => {
@@ -83,6 +85,7 @@ impl AgentParser for ClaudeParser {
                         out.push(ParsedLine {
                             token: Some(t.to_string()),
                             usage: None,
+                            tool: vec![],
                         });
                     }
                 }
@@ -111,6 +114,7 @@ impl AgentParser for CodexParser {
                 Ok(vec![ParsedLine {
                     token: v["item"]["text"].as_str().map(String::from),
                     usage: None,
+                    tool: vec![],
                 }])
             }
             Some("turn.completed") => Ok(vec![ParsedLine::usage(TokenUsage {
@@ -154,6 +158,7 @@ impl AgentParser for OpencodeParser {
                     vec![ParsedLine {
                         token: Some(suffix.to_string()),
                         usage: None,
+                        tool: vec![],
                     }]
                 })
             }
@@ -211,6 +216,7 @@ impl AgentParser for GeminiParser {
                 Ok(vec![ParsedLine {
                     token: v["content"].as_str().map(String::from),
                     usage: None,
+                    tool: vec![],
                 }])
             }
             Some("result") => {
@@ -264,6 +270,7 @@ impl AgentParser for PiParser {
                 Ok(vec![ParsedLine {
                     token: Some(d.to_string()),
                     usage: None,
+                    tool: vec![],
                 }])
             }
             Some("message_end") => {
@@ -293,6 +300,7 @@ impl AgentParser for PiParser {
                         out.push(ParsedLine {
                             token: Some(text),
                             usage: None,
+                            tool: vec![],
                         });
                     }
                 }

@@ -962,3 +962,16 @@ fn in_app_hotkey_commands_are_registered_and_reuse_shared_boundaries() {
         .contains("pub(crate) fn window_toggle_lock(app: AppHandle)"));
     assert!(include_str!("commands/windows.rs").contains("set_bar_locked(&app, !locked)"));
 }
+
+/// The tools surface: `tools_status` plus the two `[tools]` writers and
+/// the approval responder are registered — asserted against the
+/// registration source itself, with `concat!` keeping each literal out
+/// of this file's text so the asserts can't self-satisfy.
+#[test]
+fn tools_commands_are_in_the_contract() {
+    let source = include_str!("lib.rs");
+    assert!(source.contains(concat!("tools", "_status,")));
+    assert!(source.contains(concat!("tool", "_set_disabled,")));
+    assert!(source.contains(concat!("tool", "_set_grant,")));
+    assert!(source.contains(concat!("ask", "_tool_respond,")));
+}

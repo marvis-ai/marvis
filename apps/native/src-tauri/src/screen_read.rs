@@ -59,7 +59,7 @@ pub(crate) async fn describe_images(
             log::info!("screen_read: attachment describe cancelled");
             Ok(None)
         }
-        r = provider.stream_chat(&msgs, &mut sink) => match r {
+        r = provider.stream_chat(&msgs, &[], &mut sink) => match r {
             Ok(reply) => {
                 let first = reply.full.trim().lines().next().unwrap_or("");
                 match &reply.usage {

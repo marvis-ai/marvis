@@ -3,7 +3,7 @@ use super::history::regenerate_tail_rows;
 use super::stream::*;
 use super::title::*;
 use super::*;
-use crate::llm::ContentPart;
+use crate::llm::{ContentPart, ToolCall};
 use crate::session_lifecycle::SessionLifecycle;
 use crate::storage::Message;
 use std::collections::VecDeque;
@@ -24,6 +24,9 @@ enum Behavior {
     Tokens(Vec<String>),
     /// Same, plus a usage report on the reply.
     TokensUsage(Vec<String>, TokenUsage),
+    /// Resolve `Ok` carrying these tool calls — `full` stays empty
+    /// (the loop tests don't need preamble text).
+    ToolCalls(Vec<ToolCall>),
     /// Resolve with this error immediately.
     Fail(LlmError),
     /// Never resolve — exercises cancellation.
@@ -33,6 +36,9 @@ enum Behavior {
 struct MockProvider {
     script: Arc<Mutex<VecDeque<Behavior>>>,
     calls: Arc<Mutex<Vec<Vec<ChatMessage>>>>,
+    /// The advertised tool spec NAMES of every call, in order — the
+    /// loop tests assert the budget/cli gates through it.
+    tools_log: Arc<Mutex<Vec<Vec<String>>>>,
 }
 
 impl MockProvider {
@@ -40,11 +46,16 @@ impl MockProvider {
         Self {
             script: Arc::new(Mutex::new(script.into())),
             calls: Arc::new(Mutex::new(Vec::new())),
+            tools_log: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
     fn calls(&self) -> Arc<Mutex<Vec<Vec<ChatMessage>>>> {
         Arc::clone(&self.calls)
+    }
+
+    fn tools_log(&self) -> Arc<Mutex<Vec<Vec<String>>>> {
+        Arc::clone(&self.tools_log)
     }
 }
 
@@ -65,9 +76,16 @@ impl Provider for MockProvider {
     fn stream_chat<'a>(
         &'a self,
         msgs: &'a [ChatMessage],
+        tools: &'a [ToolSpec],
         on_token: &'a mut (dyn FnMut(&str) + Send),
     ) -> Pin<Box<dyn Future<Output = Result<StreamReply, LlmError>> + Send + 'a>> {
         self.calls.lock().push(msgs.to_vec());
+        self.tools_log.lock().push(
+            tools
+                .iter()
+                .map(|t| t.name.clone())
+                .collect::<Vec<String>>(),
+        );
         let behavior = self
             .script
             .lock()
@@ -81,7 +99,11 @@ impl Provider for MockProvider {
                         on_token(t);
                         full.push_str(t);
                     }
-                    Ok(StreamReply { full, usage: None })
+                    Ok(StreamReply {
+                        full,
+                        usage: None,
+                        tool_calls: vec![],
+                    })
                 }
                 Behavior::TokensUsage(tokens, usage) => {
                     let mut full = String::new();
@@ -92,8 +114,14 @@ impl Provider for MockProvider {
                     Ok(StreamReply {
                         full,
                         usage: Some(usage),
+                        tool_calls: vec![],
                     })
                 }
+                Behavior::ToolCalls(calls) => Ok(StreamReply {
+                    full: String::new(),
+                    usage: None,
+                    tool_calls: calls,
+                }),
                 Behavior::Fail(e) => Err(e),
                 Behavior::Hang => std::future::pending().await,
             }
@@ -153,6 +181,7 @@ impl Provider for BarrierProvider {
     fn stream_chat<'a>(
         &'a self,
         msgs: &'a [ChatMessage],
+        _tools: &'a [ToolSpec],
         _on_token: &'a mut (dyn FnMut(&str) + Send),
     ) -> Pin<Box<dyn Future<Output = Result<StreamReply, LlmError>> + Send + 'a>> {
         self.calls.lock().push(msgs.to_vec());
@@ -172,6 +201,7 @@ impl Provider for BarrierProvider {
             Ok(StreamReply {
                 full: reply,
                 usage: None,
+                tool_calls: vec![],
             })
         })
     }
@@ -1534,6 +1564,7 @@ fn build_messages_keeps_listen_transcript_out_of_system_prompt() {
         None,
         None,
         None,
+        false,
     );
     let system = match &messages[0].content[0] {
         ContentPart::Text(text) => text,
@@ -1567,6 +1598,7 @@ fn build_messages_orders_user_images_before_the_frame() {
         None,
         None,
         None,
+        false,
     );
     let parts = &messages[1].content;
     assert!(matches!(&parts[0], ContentPart::Text(t) if t.contains("what are these?")));
@@ -1580,7 +1612,7 @@ fn build_messages_orders_user_images_before_the_frame() {
 /// part (the pre-attachment shape).
 #[test]
 fn build_messages_without_images_keeps_single_text_part() {
-    let messages = build_messages(&[], "", "q", &[], None, None, "en", None, None, None);
+    let messages = build_messages(&[], "", "q", &[], None, None, "en", None, None, None, false);
     assert_eq!(messages[1].content.len(), 1);
     assert_request_text(&messages[1], "q");
 }
@@ -1600,6 +1632,7 @@ fn build_messages_puts_profile_in_system_and_keeps_request_in_user_message() {
         None,
         Some("<user_profile>\n- preference/response_style: concise\n</user_profile>"),
         None,
+        false,
     );
     let system = text_of(&messages[0]);
     let request = text_of(&messages[1]);
@@ -1622,6 +1655,7 @@ fn build_messages_puts_compaction_in_system_and_keeps_request_in_user_message() 
         None,
         Some("<user_profile>\n- preference/response_style: concise\n</user_profile>"),
         Some(digest),
+        false,
     );
     let system = text_of(&messages[0]);
     let request = text_of(&messages[1]);
@@ -4838,4 +4872,302 @@ async fn memory_disabled_after_hook_creation_drops_the_extraction() {
     assert!(!changed.load(Ordering::SeqCst));
     assert!(db.memory_profile().unwrap().is_empty());
     let _ = std::fs::remove_dir_all(dir);
+}
+
+// ---------------------------------------------------------------------------
+// Agentic tool loop — `ChainOpts.tools` → `stream_with_tools` →
+// `resolve_call`'s grant/card/execute gate.
+// ---------------------------------------------------------------------------
+
+/// A `ToolRunConfig` for the loop tests — `app: None` (`AppHandle` has
+/// no test ctor; the `Always` grant's `config:changed` emit is its only
+/// consumer and these tests never send that decision), `shot` stubbed
+/// to `test_frame`, `pending` shared so the test can answer cards, and
+/// `config` carrying the seeded `[tools]` grants.
+fn tool_run(
+    registry: &Arc<crate::tools::ToolRegistry>,
+    pending: &Arc<Mutex<HashMap<String, tools::PendingApproval>>>,
+    config: Arc<Mutex<Config>>,
+) -> tools::ToolRunConfig {
+    tools::ToolRunConfig {
+        specs: registry.specs(&[]),
+        registry: Arc::clone(registry),
+        ctx: crate::tools::ToolContext {
+            app: None,
+            shot: || Ok(Some(test_frame())),
+        },
+        pending: Arc::clone(pending),
+        run: 1,
+        session_id: None,
+        config,
+        app: None,
+        max_calls: tools::MAX_TOOL_CALLS,
+    }
+}
+
+/// A pre-seeded `[tools].allowed` grant skips the card entirely — the
+/// call executes and its result rides back as a `Role::Tool` message
+/// the next provider call sees. `screen_capture` is the deterministic
+/// builtin here: `ctx.shot` is stubbed, so no OS call runs.
+#[tokio::test]
+async fn granted_tool_executes_without_card() {
+    let dir = tmp_dir();
+    let db = Db::at(dir.join("marvis.db")).unwrap();
+    let registry = Arc::new(crate::tools::ToolRegistry::new());
+    let pending = Arc::new(Mutex::new(HashMap::new()));
+    let mut cfg = Config::default();
+    cfg.tools.allowed.push("screen_capture".into());
+    let tc = tool_run(&registry, &pending, Arc::new(Mutex::new(cfg)));
+    let provider = MockProvider::new(vec![
+        Behavior::ToolCalls(vec![ToolCall {
+            id: "c1".into(),
+            name: "screen_capture".into(),
+            arguments: json!({}),
+        }]),
+        Behavior::Tokens(vec!["done".into()]),
+    ]);
+    let calls = provider.calls();
+    let tools_log = provider.tools_log();
+    let (events, emit) = recorder();
+    let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
+    let input = input(&ring);
+
+    let full = send_chain(
+        vec![candidate("mock", provider)],
+        None,
+        &db,
+        &emit,
+        &input,
+        &CancellationToken::new(),
+        ChainOpts {
+            text: "q",
+            language: "en",
+            tools: Some(tc),
+            ..ChainOpts::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(full, "done");
+
+    // Granted → no card ever pended and no `ask:tool` packet emitted.
+    assert!(pending.lock().is_empty());
+    assert!(!events.lock().iter().any(|(n, _)| n.as_str() == EV_ASK_TOOL));
+
+    // The second provider call ends with the tool result — the loop's
+    // round-trip proven end-to-end; the stubbed shot rides as
+    // `image_jpeg`.
+    let calls = calls.lock();
+    assert_eq!(calls.len(), 2);
+    // Both calls advertised tools and carried the directive.
+    let system = text_of(&calls[0][0]);
+    assert!(system.contains("<tools>"));
+    let log = tools_log.lock();
+    assert_eq!(log.len(), 2);
+    assert!(log[0].iter().any(|n| n == "screen_capture"));
+    assert_eq!(log[1], log[0]);
+    drop(log);
+    let last = calls[1].last().unwrap();
+    assert_eq!(last.role, Role::Tool);
+    match &last.content[0] {
+        ContentPart::ToolResult(r) => {
+            assert_eq!(r.call_id, "c1");
+            assert_eq!(r.name, "screen_capture");
+            assert!(!r.is_error);
+            assert_eq!(r.image_jpeg, Some(vec![1, 2, 3]));
+        }
+        other => panic!("expected a tool result, got {other:?}"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// No grant → the `ask:tool` card pends; a `deny` decision feeds an
+/// `is_error` tool result back — the run still completes.
+#[tokio::test]
+async fn denied_tool_feeds_error_result() {
+    let dir = tmp_dir();
+    let db = Db::at(dir.join("marvis.db")).unwrap();
+    let registry = Arc::new(crate::tools::ToolRegistry::new());
+    let pending = Arc::new(Mutex::new(HashMap::new()));
+    // Default config — nothing granted, nothing disabled.
+    let tc = tool_run(&registry, &pending, Arc::new(Mutex::new(Config::default())));
+    let provider = MockProvider::new(vec![
+        Behavior::ToolCalls(vec![ToolCall {
+            id: "c1".into(),
+            name: "screen_capture".into(),
+            arguments: json!({}),
+        }]),
+        Behavior::Tokens(vec!["ok".into()]),
+    ]);
+    let calls = provider.calls();
+    let (events, emit) = recorder();
+    let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
+    let input = input(&ring);
+
+    // Answer the card the moment it pends — the loop is parked on the
+    // oneshot until then.
+    let resolver = {
+        let pending = Arc::clone(&pending);
+        let key = tools::pending_key(1, "c1");
+        tokio::spawn(async move {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !pending.lock().contains_key(&key) {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("approval never pended");
+            if let Some(p) = pending.lock().remove(&key) {
+                let _ = p.tx.send(tools::ToolDecision::Deny);
+            }
+        })
+    };
+
+    let full = send_chain(
+        vec![candidate("mock", provider)],
+        None,
+        &db,
+        &emit,
+        &input,
+        &CancellationToken::new(),
+        ChainOpts {
+            text: "q",
+            language: "en",
+            tools: Some(tc),
+            ..ChainOpts::default()
+        },
+    )
+    .await
+    .unwrap();
+    resolver.await.unwrap();
+    assert_eq!(full, "ok");
+
+    // The card packet went out carrying the call's identity.
+    assert!(events.lock().iter().any(|(n, p)| {
+        n.as_str() == EV_ASK_TOOL && p["call_id"] == "c1" && p["tool"] == "screen_capture"
+    }));
+
+    // The denied call's result is an is_error the model can read.
+    let calls = calls.lock();
+    assert_eq!(calls.len(), 2);
+    let last = calls[1].last().unwrap();
+    assert_eq!(last.role, Role::Tool);
+    match &last.content[0] {
+        ContentPart::ToolResult(r) => {
+            assert!(r.is_error);
+            assert!(r.content.contains("declined"));
+        }
+        other => panic!("expected a tool result, got {other:?}"),
+    }
+    assert!(pending.lock().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Past `MAX_TOOL_CALLS` the loop advertises NO tools — the model's
+/// next reply must be text. Pre-granted calls keep the loop moving
+/// without cards.
+#[tokio::test]
+async fn tool_budget_forces_text_final() {
+    let dir = tmp_dir();
+    let db = Db::at(dir.join("marvis.db")).unwrap();
+    let registry = Arc::new(crate::tools::ToolRegistry::new());
+    let pending = Arc::new(Mutex::new(HashMap::new()));
+    let mut cfg = Config::default();
+    cfg.tools.allowed.push("screen_capture".into());
+    let tc = tool_run(&registry, &pending, Arc::new(Mutex::new(cfg)));
+
+    // Every scripted round calls the tool once; the last answer is text.
+    let mut script: Vec<Behavior> = (0..tools::MAX_TOOL_CALLS)
+        .map(|i| {
+            Behavior::ToolCalls(vec![ToolCall {
+                id: format!("c{i}"),
+                name: "screen_capture".into(),
+                arguments: json!({}),
+            }])
+        })
+        .collect();
+    script.push(Behavior::Tokens(vec!["final answer".into()]));
+
+    let provider = MockProvider::new(script);
+    let calls = provider.calls();
+    let tools_log = provider.tools_log();
+    let (_events, emit) = recorder();
+    let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
+    let input = input(&ring);
+
+    let full = send_chain(
+        vec![candidate("mock", provider)],
+        None,
+        &db,
+        &emit,
+        &input,
+        &CancellationToken::new(),
+        ChainOpts {
+            text: "q",
+            language: "en",
+            tools: Some(tc),
+            ..ChainOpts::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(full, "final answer");
+
+    // 8 tool rounds + 1 text answer = 9 provider calls; the last saw an
+    // EMPTY advertised set — the budget gate, not the script, forced it.
+    let log = tools_log.lock();
+    assert_eq!(log.len(), tools::MAX_TOOL_CALLS + 1);
+    assert!(log[..tools::MAX_TOOL_CALLS]
+        .iter()
+        .all(|names| names.contains(&"screen_capture".to_string())));
+    assert!(log[tools::MAX_TOOL_CALLS].is_empty());
+    assert_eq!(calls.lock().len(), log.len());
+    drop(log);
+    assert!(pending.lock().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A cli-agent candidate never sees the core loop — `ProviderKind`'s
+/// `is_cli` gate hands it `None`, so no tools are advertised and the
+/// system prompt carries no directive.
+#[tokio::test]
+async fn cli_candidate_skips_tool_loop() {
+    let dir = tmp_dir();
+    let db = Db::at(dir.join("marvis.db")).unwrap();
+    let registry = Arc::new(crate::tools::ToolRegistry::new());
+    let pending = Arc::new(Mutex::new(HashMap::new()));
+    // Specs exist — the cli gate, not an empty set, is what disengages.
+    let tc = tool_run(&registry, &pending, Arc::new(Mutex::new(Config::default())));
+    let provider = MockProvider::new(vec![Behavior::Tokens(vec!["cli answer".into()])]);
+    let calls = provider.calls();
+    let tools_log = provider.tools_log();
+    let (_events, emit) = recorder();
+    let ring = Mutex::new(RingBuffer::new(4, 1 << 20));
+    let input = input(&ring);
+
+    let full = send_chain(
+        vec![candidate("claude-code", provider)],
+        None,
+        &db,
+        &emit,
+        &input,
+        &CancellationToken::new(),
+        ChainOpts {
+            text: "q",
+            language: "en",
+            tools: Some(tc),
+            ..ChainOpts::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(full, "cli answer");
+
+    assert_eq!(tools_log.lock().len(), 1);
+    assert!(tools_log.lock()[0].is_empty());
+    // No directive either — the system prompt is the plain one.
+    let calls = calls.lock();
+    let system = text_of(&calls[0][0]);
+    assert!(!system.contains("<tools>"));
+    let _ = std::fs::remove_dir_all(&dir);
 }

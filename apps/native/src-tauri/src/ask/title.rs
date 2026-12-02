@@ -107,7 +107,7 @@ async fn title_session(
     ];
     let mut sink = |_: &str| {};
     let reply =
-        match tokio::time::timeout(TITLE_TIMEOUT, provider.stream_chat(&msgs, &mut sink)).await {
+        match tokio::time::timeout(TITLE_TIMEOUT, provider.stream_chat(&msgs, &[], &mut sink)).await {
             Ok(r) => r,
             Err(_) => {
                 log::warn!("ask: title generation timed out");

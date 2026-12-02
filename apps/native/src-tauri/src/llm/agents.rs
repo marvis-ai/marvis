@@ -15,6 +15,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use super::{
     ChatMessage, ContentPart, LlmError, Provider, ProviderKind, Role, StreamReply, TokenUsage,
+    ToolSpec,
 };
 use crate::config::AgentEntry;
 
@@ -195,6 +196,9 @@ fn message_text(m: &ChatMessage) -> String {
         .filter_map(|p| match p {
             ContentPart::Text(t) => Some(t.as_str()),
             ContentPart::ImageJpeg(_) => None,
+            // Tool parts serialize in Tasks 2-6 — unreachable until the
+            // agentic loop produces them.
+            ContentPart::ToolCall(_) | ContentPart::ToolResult(_) => None,
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -224,6 +228,8 @@ fn serialize_conversation(msgs: &[ChatMessage]) -> String {
             Role::System => {}
             Role::User => out.push_str("User:\n"),
             Role::Assistant => out.push_str("Assistant:\n"),
+            // Tool-role messages serialize in Tasks 2-6.
+            Role::Tool => out.push_str("Tool:\n"),
         }
         let mut first = true;
         for part in &m.content {
@@ -237,6 +243,8 @@ fn serialize_conversation(msgs: &[ChatMessage]) -> String {
                     n += 1;
                     out.push_str(&format!("[image {n}]"));
                 }
+                // Tool parts serialize in Tasks 2-6.
+                ContentPart::ToolCall(_) | ContentPart::ToolResult(_) => {}
             }
         }
     }
@@ -290,6 +298,8 @@ fn claude_image_input(msgs: &[ChatMessage]) -> String {
             Role::System => {}
             Role::User => text.push_str("User:\n"),
             Role::Assistant => text.push_str("Assistant:\n"),
+            // Tool-role messages serialize in Tasks 2-6.
+            Role::Tool => text.push_str("Tool:\n"),
         }
         for part in &m.content {
             match part {
@@ -308,6 +318,8 @@ fn claude_image_input(msgs: &[ChatMessage]) -> String {
                         }
                     }));
                 }
+                // Tool parts serialize in Tasks 2-6.
+                ContentPart::ToolCall(_) | ContentPart::ToolResult(_) => {}
             }
         }
         text.push('\n');
@@ -933,6 +945,9 @@ impl AgentProvider {
         Ok(StreamReply {
             full,
             usage: (!usage.is_empty()).then_some(usage),
+            // Agent CLIs keep their own native tools — our ToolSpec slice
+            // is accepted and ignored, so no tool calls ever surface here.
+            tool_calls: vec![],
         })
     }
 
@@ -1030,6 +1045,7 @@ impl Provider for AgentProvider {
     fn stream_chat<'a>(
         &'a self,
         msgs: &'a [ChatMessage],
+        _tools: &'a [ToolSpec],
         on_token: &'a mut (dyn FnMut(&str) + Send),
     ) -> Pin<Box<dyn Future<Output = Result<StreamReply, LlmError>> + Send + 'a>> {
         Box::pin(async move { self.stream_chat_inner(msgs, on_token).await })
@@ -1167,7 +1183,7 @@ mod tests {
             ChatMessage::text(Role::System, system),
             ChatMessage::text(Role::User, "Who are you?"),
         ];
-        let _ = p.stream_chat(&msgs, &mut |_| {}).await;
+        let _ = p.stream_chat(&msgs, &[], &mut |_| {}).await;
         let args = std::fs::read_to_string(dir.join("captured-args")).unwrap();
         let stdin = std::fs::read_to_string(dir.join("captured-stdin")).unwrap();
         // Embedded delivery: instructions ride inside the stdin payload —
@@ -1220,7 +1236,7 @@ printf '%s\n' '{{"type":"text","part":{{"id":"p1","text":"ok"}}}}'
             ChatMessage::text(Role::System, system),
             ChatMessage::text(Role::User, "Who are you?"),
         ];
-        let _ = p.stream_chat(&msgs, &mut |_| {}).await;
+        let _ = p.stream_chat(&msgs, &[], &mut |_| {}).await;
         let stdin = std::fs::read_to_string(dir.join("captured-stdin")).unwrap();
         let args = std::fs::read_to_string(dir.join("captured-args")).unwrap();
         let cwd = std::fs::read_to_string(dir.join("captured-cwd")).unwrap();
@@ -1258,7 +1274,7 @@ printf '%s\n' '{{"type":"text","part":{{"id":"p1","text":"ok"}}}}'
         ];
         let mut tokens = Vec::new();
         let err = p
-            .stream_chat(&msgs, &mut |token: &str| tokens.push(token.to_string()))
+            .stream_chat(&msgs, &[], &mut |token: &str| tokens.push(token.to_string()))
             .await
             .unwrap_err();
         assert!(matches!(err, LlmError::Cli(_)));
@@ -1341,7 +1357,7 @@ printf '%s\n' '{{"type":"text","part":{{"id":"p1","text":"ok"}}}}'
         let p = AgentProvider::for_test(spec, bin.clone());
         let mut tokens = Vec::new();
         let reply = p
-            .stream_chat(&[ChatMessage::text(Role::User, "hi")], &mut |t: &str| {
+            .stream_chat(&[ChatMessage::text(Role::User, "hi")], &[], &mut |t: &str| {
                 tokens.push(t.to_string())
             })
             .await
@@ -1389,7 +1405,7 @@ printf '%s\n' '{{"type":"text","part":{{"id":"p1","text":"ok"}}}}'
         );
         let mut tokens = Vec::new();
         let reply = p
-            .stream_chat(&[ChatMessage::text(Role::User, "hi")], &mut |t: &str| {
+            .stream_chat(&[ChatMessage::text(Role::User, "hi")], &[], &mut |t: &str| {
                 tokens.push(t.to_string())
             })
             .await
@@ -1435,7 +1451,7 @@ You are Marvis, a live-meeting copilot developed by Marvis.";
             ChatMessage::text(Role::System, system),
             ChatMessage::text(Role::User, "Who are you?"),
         ];
-        let reply = p.stream_chat(&msgs, &mut |_| {}).await.unwrap();
+        let reply = p.stream_chat(&msgs, &[], &mut |_| {}).await.unwrap();
         assert_eq!(reply.full, "ok");
         let system_file = std::fs::read_to_string(dir.join("captured-env")).unwrap();
         let copied = std::fs::read_to_string(dir.join("captured-system")).unwrap();
@@ -1479,7 +1495,7 @@ You are Marvis, a live-meeting copilot developed by Marvis. You help the user un
         ];
         let mut tokens = Vec::new();
         let reply = p
-            .stream_chat(&msgs, &mut |token: &str| tokens.push(token.to_string()))
+            .stream_chat(&msgs, &[], &mut |token: &str| tokens.push(token.to_string()))
             .await
             .unwrap();
         assert_eq!(
@@ -1524,7 +1540,7 @@ You are Marvis, a live-meeting copilot developed by Marvis. You help the user un
         };
         let before = prompt_files();
         let err = p
-            .stream_chat(&[ChatMessage::text(Role::User, "hi")], &mut |_| {})
+            .stream_chat(&[ChatMessage::text(Role::User, "hi")], &[], &mut |_| {})
             .await
             .unwrap_err();
         assert!(matches!(err, LlmError::Cli(_)));
@@ -1569,7 +1585,7 @@ You are Marvis, a live-meeting copilot developed by Marvis. You help the user un
         };
         let before = image_dirs();
         let msgs = vec![ChatMessage::user_with_image("what is this?", vec![1, 2, 3])];
-        let reply = p.stream_chat(&msgs, &mut |_| {}).await.unwrap();
+        let reply = p.stream_chat(&msgs, &[], &mut |_| {}).await.unwrap();
         assert_eq!(reply.full, "answer\n");
         let prompt = std::fs::read_to_string(dir.join("captured-prompt")).unwrap();
         assert!(prompt.contains("[image 1]"), "marker missing: {prompt}");
@@ -1692,7 +1708,7 @@ You are Marvis, a live-meeting copilot developed by Marvis. You help the user un
             ChatMessage::text(Role::System, "sys"),
             ChatMessage::user_with_image("what color?", vec![9, 9]),
         ];
-        let reply = p.stream_chat(&msgs, &mut |_| {}).await.unwrap();
+        let reply = p.stream_chat(&msgs, &[], &mut |_| {}).await.unwrap();
         assert_eq!(reply.full, "ok");
         let args = std::fs::read_to_string(dir.join("captured-args")).unwrap();
         assert!(args.contains("--input-format"), "argv: {args}");
@@ -1755,6 +1771,7 @@ You are Marvis, a live-meeting copilot developed by Marvis. You help the user un
         let err = p
             .stream_chat(
                 &[ChatMessage::user_with_image("what is this?", vec![1, 2, 3])],
+                &[],
                 &mut |_| {},
             )
             .await
@@ -2326,6 +2343,7 @@ gemini-3.1-flash-lite (gemini-3.1-flash-lite)
             std::time::Duration::from_secs(20),
             p.stream_chat(
                 &[ChatMessage::text(Role::User, "x".repeat(100_000))],
+                &[],
                 &mut |_| {},
             ),
         )
@@ -2358,7 +2376,7 @@ gemini-3.1-flash-lite (gemini-3.1-flash-lite)
         let spec: &'static AgentSpec = Box::leak(Box::new(spec));
         let p = AgentProvider::for_test(spec, bin.clone());
         let err = p
-            .stream_chat(&[ChatMessage::text(Role::User, "hi")], &mut |_| {})
+            .stream_chat(&[ChatMessage::text(Role::User, "hi")], &[], &mut |_| {})
             .await
             .unwrap_err();
         assert!(matches!(err, LlmError::Cli(_)));

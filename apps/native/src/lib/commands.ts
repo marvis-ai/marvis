@@ -205,6 +205,14 @@ export interface AgentStatus {
   workdir: string;
 }
 
+/** `[tools]` section — "Always allow" grants plus built-in disables.
+ *  `allowed` may hold `mcp:<server>:<tool>` names (grantable but never
+ *  disablable — removing an MCP tool means removing its server). */
+export interface ToolPrefs {
+  allowed: string[];
+  disabled: string[];
+}
+
 /** `config_get` / `config_set` return / `config:changed` payload. */
 export interface Config {
   app: AppPrefs;
@@ -218,6 +226,7 @@ export interface Config {
   prompts: PromptPrefs;
   memory: MemoryPrefs;
   agents: AgentPrefs;
+  tools: ToolPrefs;
 }
 
 /** `session_list` row (storage.rs `Session`; `kind` is the `type` column). */
@@ -361,6 +370,33 @@ export const providerSetEffort = (provider: string, effort: string) =>
 export const agentsStatus = () => invoke<AgentStatus[]>('agents_status');
 
 // ---------------------------------------------------------------------------
+// tools — the ask agentic loop's built-in catalog + Settings toggles
+// ---------------------------------------------------------------------------
+
+/** `tools_status` row — one built-in's spec merged with its
+ *  enabled/granted state (`enabled` = not in `[tools].disabled`,
+ *  `granted` = in `[tools].allowed`). */
+export interface ToolInfo {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+  enabled: boolean;
+  granted: boolean;
+}
+
+/** Every built-in tool, enabled or not — the Settings → Tools list. */
+export const toolsStatus = () => invoke<{ tools: ToolInfo[] }>('tools_status');
+
+/** Toggle a built-in — writes `[tools].disabled`. */
+export const toolSetDisabled = (name: string, disabled: boolean) =>
+  invoke<Config>('tool_set_disabled', { name, disabled });
+
+/** Grant/revoke "always allow" — writes `[tools].allowed`. Accepts
+ *  `mcp:<server>:<tool>` names so MCP grants work when they land. */
+export const toolSetGrant = (name: string, granted: boolean) =>
+  invoke<Config>('tool_set_grant', { name, granted });
+
+// ---------------------------------------------------------------------------
 // ask
 // ---------------------------------------------------------------------------
 
@@ -436,11 +472,29 @@ export interface AskRunSnapshot {
   /** The in-flight user turn's persisted attachments — mirrors the
    * `loading` event's `attachments` key for resync. */
   attachments: MessageAttachment[];
+  /** Tool approvals still waiting on the user for this run — the
+   * approval card resyncs them on remount (the `ask:tool` emit can
+   * race the webview's listener). Absent on the sessionless orphan. */
+  pending_tools?: {
+    call_id: string;
+    tool: string;
+    summary: string;
+    session_id: number | null;
+  }[];
 }
 
 /** Every run's tail — a remounting chat folds its own session's entry;
  *  the activity mirror folds them all. */
 export const askRuns = () => invoke<AskRunSnapshot[]>('ask_runs');
+
+/** Answer a pending tool approval — `run` + `callId` come from the
+ * `ask:tool` event (or `AskRunSnapshot.pending_tools` on resync).
+ * Unknown/expired keys are a silent no-op server-side. */
+export const askToolRespond = (
+  run: number,
+  callId: string,
+  decision: 'allow_once' | 'always' | 'deny',
+) => invoke<void>('ask_tool_respond', { run, callId, decision });
 
 // ---------------------------------------------------------------------------
 // presets

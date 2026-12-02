@@ -714,6 +714,44 @@ fn invalid_config_is_backed_up_before_default_fallback() {
 }
 
 #[test]
+fn tools_section_defaults_empty_and_normalizes_names() {
+    // Absent `[tools]` → empty grants/disables.
+    let cfg = Config::default();
+    assert!(cfg.tools.allowed.is_empty());
+    assert!(cfg.tools.disabled.is_empty());
+
+    // Hand-edited junk drops: malformed names, duplicates, `mcp:` grants
+    // in `disabled` (MCP tools leave with their server), and a bare
+    // `mcp:` prefix with no name.
+    let tmp = tempfile_dir();
+    let path = tmp.join("config.toml");
+    std::fs::write(
+        &path,
+        "[tools]\n\
+         allowed = [\"clipboard_write\", \"clipboard_write\", \"mcp:fs:read_file\", \"Bad Name!\", \"mcp:\"]\n\
+         disabled = [\"notify\", \"notify\", \"mcp:fs:read_file\", \"open_url!\"]\n",
+    )
+    .unwrap();
+    let cfg = Config::load_from(&path).unwrap();
+    assert_eq!(cfg.tools.allowed, ["clipboard_write", "mcp:fs:read_file"]);
+    assert_eq!(cfg.tools.disabled, ["notify"]);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn tools_section_roundtrips() {
+    let tmp = tempfile_dir();
+    let path = tmp.join("config.toml");
+    let mut cfg = Config::default();
+    cfg.tools.allowed = vec!["open_url".into(), "mcp:fs:read_file".into()];
+    cfg.tools.disabled = vec!["insert_text".into()];
+    cfg.save_to(&path).unwrap();
+    let back = Config::load_from(&path).unwrap();
+    assert_eq!(back.tools, cfg.tools);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
 fn agents_section_deserializes_partials_and_resolves_workdir() {
     let cfg: Config = toml::from_str(
         r#"

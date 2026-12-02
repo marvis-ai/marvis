@@ -80,6 +80,7 @@ export {
   Trash2Icon,
   VideoIcon,
   WandSparklesIcon,
+  WrenchIcon,
   XIcon,
   type LucideIcon,
 } from "lucide-react"

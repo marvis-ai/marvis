@@ -103,8 +103,10 @@ const PICK_MIN_H: f64 = 100.0;
 const THUMB_WIDTH: u32 = 480;
 
 /// Window eligibility shared by `pick_candidates` passes: on-screen,
-/// normal layer, reasonable size, not ours.
-fn pick_window_ok(w: &SCWindow, own_pid: i32) -> Option<SCRunningApplication> {
+/// normal layer, reasonable size, not ours. `pub(crate)` so the
+/// `window_list` tool enumerates exactly the windows the picker (and
+/// therefore `screen_capture`) considers real — one predicate, no drift.
+pub(crate) fn pick_window_ok(w: &SCWindow, own_pid: i32) -> Option<SCRunningApplication> {
     if !w.is_on_screen() || w.window_layer() != 0 {
         return None;
     }

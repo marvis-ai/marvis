@@ -496,6 +496,17 @@ pub(crate) fn apply_agents_config(
     Ok(true)
 }
 
+/// `[tools]` — `allowed` holds "Always allow" grants (written by
+/// approvals and the Settings revoke list); `disabled` hides built-ins.
+/// MCP names (`mcp:*`) are grantable but never disablable — removing
+/// an MCP tool means removing its server.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToolPrefs {
+    pub allowed: Vec<String>,
+    pub disabled: Vec<String>,
+}
+
 /// Provider enable/order/model memory (`[providers]`). The ordered list
 /// IS the failover chain: asks try providers front-to-back, skipping
 /// `disabled` entries and any provider that isn't usable (no key where

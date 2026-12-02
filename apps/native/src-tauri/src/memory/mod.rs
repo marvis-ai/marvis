@@ -217,7 +217,7 @@ impl MemoryService {
         };
         let messages = extraction_messages(&existing, source_text, &tail);
         let mut on_token = |_token: &str| {};
-        let reply = provider.stream_chat(&messages, &mut on_token).await?;
+        let reply = provider.stream_chat(&messages, &[], &mut on_token).await?;
         // A malformed reply is unactionable without seeing it — carry a
         // bounded snippet in the (local) log line so the failure mode is
         // debuggable instead of a bare serde error.

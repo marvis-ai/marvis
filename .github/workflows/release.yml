@@ -27,6 +27,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # Lets GITHUB_TOKEN call the GitHub Models inference API for release notes.
+      models: read
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -44,9 +46,79 @@ jobs:
           cat SHA256SUMS.txt
 
       - name: Write release notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # No checkout in this job — point gh at the repo explicitly.
+          GH_REPO: ${{ github.repository }}
         run: |
+          # Diff baseline: the semver tag right below this release. Empty on
+          # the first release -> no change notes.
+          prev=$(gh api "repos/$GH_REPO/tags" --paginate --jq '.[].name' \
+            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' \
+            | sort -rV \
+            | awk -v cur="${{ github.ref_name }}" 'f { print; exit } $0 == cur { f = 1 }')
+
+          # Static prompt for the notes model, kept in a file: heredocs inside
+          # $(...) break on apostrophes in the body, so --rawfile is used instead.
+          cat > sys-prompt.txt <<'PROMPT'
+          You write release notes for Marvis — a privacy-first desktop AI assistant. It is a Tauri app whose floating bar offers Ask (screen-aware questions answered by the user's own LLM providers), Listen (live meeting transcription with rolling AI summaries), push-to-talk dictation, and local chat/listen history. Users bring their own model providers and API keys.
+
+          You are given the commit messages between the previous release and this one. Write the changes section of the release notes in GitHub markdown:
+          - Group bullets under "### Added", "### Improved", "### Fixed" — omit empty groups.
+          - Write for end users: what they can now do or what got better, not implementation details. Skip version bumps, formatting, dependency-only changes, and internal refactors unless user-visible.
+          - No PR numbers, commit SHAs, file paths, or author names.
+          - 3–8 concise bullets. Output only the markdown — no preamble or commentary.
+          PROMPT
+
+          changes=""
+          if [ -n "$prev" ]; then
+            # Non-merge commit messages in prev...this tag, capped for the prompt.
+            commits=$(gh api "repos/$GH_REPO/compare/$prev...${{ github.ref_name }}" \
+              --jq '[.commits[] | select(.commit.message | startswith("Merge ") | not) | .commit.message] | join("\n\n") | .[0:60000]' \
+              2>/dev/null || true)
+            if [ -n "$commits" ]; then
+              # GitHub Models (GITHUB_TOKEN + models:read) writes user-facing
+              # notes; any failure falls back to GitHub's generated notes.
+              changes=$(jq -n \
+                --rawfile sys sys-prompt.txt \
+                --arg rng "$prev...${{ github.ref_name }}" \
+                --arg commits "$commits" \
+                '{model: "openai/gpt-4o-mini", temperature: 0.2, max_tokens: 1200,
+                  messages: [
+                    {role: "system", content: $sys},
+                    {role: "user", content: ("Commits between " + $rng + ":\n\n" + $commits)}
+                  ]}' \
+                | curl -sf --max-time 90 https://models.github.ai/inference/chat/completions \
+                    -H "Authorization: Bearer $GH_TOKEN" \
+                    -H "Content-Type: application/json" -d @- \
+                | jq -r '(.choices[0].message.content // "") | gsub("^\\s+|\\s+$"; "")' \
+                2>/dev/null) || true
+            fi
+            if [ -z "$changes" ]; then
+              changes=$(gh api "repos/$GH_REPO/releases/generate-notes" \
+                -f tag_name="${{ github.ref_name }}" \
+                -f previous_tag_name="$prev" \
+                --jq '.body' 2>/dev/null || true)
+            fi
+            # Normalize: drop any source heading, emit our own "## What's
+            # Changed", and keep the compare link when the source lacks one.
+            changes=$(printf '%s\n' "$changes" | awk 'NR == 1 && /^## / { next } { print }')
+            case "$changes" in
+              *"Full Changelog"*) ;;
+              *) [ -n "$changes" ] && changes="${changes}"$'\n\n'"**Full Changelog**: https://github.com/$GH_REPO/compare/$prev...${{ github.ref_name }}" ;;
+            esac
+            [ -n "$changes" ] && changes="## What's Changed"$'\n\n'"$changes"
+          fi
+
           cat > release-notes.md <<'EOF'
           Automated multi-platform build of **Marvis** — the Tauri app with the bundled `whisper-cli` sidecar.
+          EOF
+
+          if [ -n "$changes" ]; then
+            printf '\n%s\n' "$changes" >> release-notes.md
+          fi
+
+          cat >> release-notes.md <<'EOF'
 
           ## Downloads
 

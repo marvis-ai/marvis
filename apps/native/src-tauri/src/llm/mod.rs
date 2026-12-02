@@ -8,10 +8,11 @@
 //!
 //! ```ignore
 //! fn stream_chat<'a>(&'a self, msgs: &'a [ChatMessage],
+//!                    tools: &'a [ToolSpec],
 //!                    on_token: &'a mut (dyn FnMut(&str) + Send))
 //!     -> Pin<Box<dyn Future<Output = Result<StreamReply, LlmError>> + Send + 'a>>
 //! {
-//!     Box::pin(async move { self.stream_chat_inner(msgs, on_token).await })
+//!     Box::pin(async move { self.stream_chat_inner(msgs, tools, on_token).await })
 //! }
 //! ```
 //!
@@ -177,6 +178,8 @@ pub enum Role {
     System,
     User,
     Assistant,
+    /// Tool-result carrier — adapters map it to their native shape.
+    Tool,
 }
 
 impl Role {
@@ -185,8 +188,44 @@ impl Role {
             Self::System => "system",
             Self::User => "user",
             Self::Assistant => "assistant",
+            Self::Tool => "tool",
         }
     }
+}
+
+/// A tool the model may invoke — the wire-agnostic description every
+/// adapter serializes into its native `tools` request field. `parameters`
+/// is a JSON Schema object; adapters pass it through verbatim.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    pub parameters: serde_json::Value,
+}
+
+/// One tool invocation the model asked for — `id` correlates the call
+/// with its [`ToolResult`] (`call_id`); `arguments` is the decoded
+/// arguments object (malformed JSON degrades to `{}` upstream).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: serde_json::Value,
+}
+
+/// Execution output for one [`ToolCall`] — rides back to the provider
+/// as a `Role::Tool` message. `content` is untrusted tool output: it is
+/// rendered as text, never executed or persisted as a chat row.
+/// `image_jpeg` is set only by `screen_capture`; each adapter serializes
+/// it natively where the wire format allows, else spills it into an
+/// adjacent user message.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolResult {
+    pub call_id: String,
+    pub name: String,
+    pub content: String,
+    pub is_error: bool,
+    pub image_jpeg: Option<Vec<u8>>,
 }
 
 /// One piece of message content. Images stay as raw JPEG bytes — base64
@@ -195,6 +234,10 @@ impl Role {
 pub enum ContentPart {
     Text(String),
     ImageJpeg(Vec<u8>),
+    /// Assistant message: the model wants to invoke `call`.
+    ToolCall(ToolCall),
+    /// Tool-role message: execution output for `call_id`.
+    ToolResult(ToolResult),
 }
 
 /// A chat message: a role plus ordered text/image parts.
@@ -230,6 +273,27 @@ impl ChatMessage {
         Self {
             role: Role::User,
             content,
+        }
+    }
+
+    /// Assistant message carrying tool invocations — preamble text, when
+    /// present, goes in as a `Text` part BEFORE the calls (the loop
+    /// builds that shape itself; this helper is for tests/tools).
+    #[allow(dead_code)] // reserved — used by the agentic loop (Tasks 2+)
+    pub fn assistant_tool_calls(calls: Vec<ToolCall>) -> Self {
+        Self {
+            role: Role::Assistant,
+            content: calls.into_iter().map(ContentPart::ToolCall).collect(),
+        }
+    }
+
+    /// Tool-role message carrying one round's results — adapters map it
+    /// to their native tool-result shape (one ChatMessage per ROUND,
+    /// possibly several ToolResult parts).
+    pub fn tool_results(results: Vec<ToolResult>) -> Self {
+        Self {
+            role: Role::Tool,
+            content: results.into_iter().map(ContentPart::ToolResult).collect(),
         }
     }
 }
@@ -278,6 +342,21 @@ impl TokenUsage {
 pub struct StreamReply {
     pub full: String,
     pub usage: Option<TokenUsage>,
+    /// Tool calls the model requested this turn — empty on a plain reply.
+    pub tool_calls: Vec<ToolCall>,
+}
+
+/// One tool-call stream event. `Complete` for providers delivering whole
+/// calls (Responses output_item.done, Gemini functionCall, Ollama
+/// tool_calls); `Start`/`ArgsDelta`/`Stop` index-keyed for delta streams
+/// (chat-completions delta.tool_calls, Anthropic tool_use blocks).
+#[derive(Debug)]
+#[allow(dead_code)] // variants are produced by adapter parsers (Tasks 2-6)
+pub(crate) enum ToolStreamEvent {
+    Start { index: usize, id: String, name: String },
+    ArgsDelta { index: usize, json: String },
+    Complete(ToolCall),
+    Stop { index: usize },
 }
 
 /// One drained line's yield — a text token and/or a usage report (a
@@ -286,18 +365,22 @@ pub struct StreamReply {
 pub(crate) struct ParsedLine {
     pub token: Option<String>,
     pub usage: Option<TokenUsage>,
+    /// Vec — one SSE chunk can carry several tool_calls deltas.
+    pub tool: Vec<ToolStreamEvent>,
 }
 
 impl ParsedLine {
     pub(crate) const NONE: Self = Self {
         token: None,
         usage: None,
+        tool: Vec::new(),
     };
 
     pub(crate) fn usage(usage: TokenUsage) -> Self {
         Self {
             token: None,
             usage: Some(usage),
+            tool: Vec::new(),
         }
     }
 }
@@ -379,6 +462,7 @@ pub trait Provider: Send + Sync {
     fn stream_chat<'a>(
         &'a self,
         msgs: &'a [ChatMessage],
+        tools: &'a [ToolSpec],
         on_token: &'a mut (dyn FnMut(&str) + Send),
     ) -> Pin<Box<dyn Future<Output = Result<StreamReply, LlmError>> + Send + 'a>>;
 
@@ -396,6 +480,7 @@ impl Provider for CliStub {
     fn stream_chat<'a>(
         &'a self,
         _msgs: &'a [ChatMessage],
+        _tools: &'a [ToolSpec],
         _on_token: &'a mut (dyn FnMut(&str) + Send),
     ) -> Pin<Box<dyn Future<Output = Result<StreamReply, LlmError>> + Send + 'a>> {
         Box::pin(async move {
@@ -557,6 +642,73 @@ async fn stream_lines(
     stream_lines_response(resp, drain, parse, on_token).await
 }
 
+/// Folds `ToolStreamEvent`s into completed `ToolCall`s. Index-keyed
+/// events buffer args JSON per slot; `Complete` appends directly;
+/// `Stop` finalizes its slot early (Anthropic block boundary). Slots
+/// left open at stream end flush in `finish` — providers that never
+/// send `Stop` still complete. Malformed args JSON degrades to `{}`
+/// with a warn — the call still reaches the approval gate.
+#[derive(Default)]
+struct ToolAccumulator {
+    /// index → (id, name, args_json) — `None` once a slot is taken.
+    slots: Vec<Option<(String, String, String)>>,
+    done: Vec<ToolCall>,
+}
+
+impl ToolAccumulator {
+    fn push(&mut self, ev: ToolStreamEvent) {
+        match ev {
+            ToolStreamEvent::Start { index, id, name } => {
+                if self.slots.len() <= index {
+                    self.slots.resize_with(index + 1, || None);
+                }
+                self.slots[index] = Some((id, name, String::new()));
+            }
+            ToolStreamEvent::ArgsDelta { index, json } => {
+                // Providers always `Start` a slot before deltaing it —
+                // a delta for an unknown index is dropped, not guessed at.
+                if let Some(Some((_, _, buf))) = self.slots.get_mut(index) {
+                    buf.push_str(&json);
+                }
+            }
+            ToolStreamEvent::Complete(call) => self.done.push(call),
+            ToolStreamEvent::Stop { index } => {
+                if let Some((id, name, json)) =
+                    self.slots.get_mut(index).and_then(Option::take)
+                {
+                    self.done.push(build_call(id, name, &json));
+                }
+            }
+        }
+    }
+
+    /// Stream end: slots never `Stop`ped still complete, in index order.
+    fn finish(mut self) -> Vec<ToolCall> {
+        for (id, name, json) in self.slots.iter_mut().filter_map(Option::take) {
+            self.done.push(build_call(id, name, &json));
+        }
+        self.done
+    }
+}
+
+/// Assemble one buffered call — empty args mean "no arguments", malformed
+/// JSON degrades to `{}` (the approval gate still sees the call).
+fn build_call(id: String, name: String, json: &str) -> ToolCall {
+    let arguments = if json.trim().is_empty() {
+        serde_json::json!({})
+    } else {
+        serde_json::from_str(json).unwrap_or_else(|e| {
+            log::warn!("llm: malformed tool args for {name}: {e}");
+            serde_json::json!({})
+        })
+    };
+    ToolCall {
+        id,
+        name,
+        arguments,
+    }
+}
+
 /// Shared response-draining core behind [`stream_sse_response`] and
 /// [`stream_lines`].
 async fn stream_lines_response(
@@ -569,6 +721,7 @@ async fn stream_lines_response(
     let mut buf: Vec<u8> = Vec::new();
     let mut full = String::new();
     let mut usage = TokenUsage::default();
+    let mut tools_acc = ToolAccumulator::default();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk?;
         buf.extend_from_slice(&chunk);
@@ -580,6 +733,9 @@ async fn stream_lines_response(
             }
             if let Some(u) = parsed.usage {
                 usage.merge(&u);
+            }
+            for ev in parsed.tool {
+                tools_acc.push(ev);
             }
         }
     }
@@ -594,10 +750,14 @@ async fn stream_lines_response(
         if let Some(u) = parsed.usage {
             usage.merge(&u);
         }
+        for ev in parsed.tool {
+            tools_acc.push(ev);
+        }
     }
     Ok(StreamReply {
         full,
         usage: (!usage.is_empty()).then_some(usage),
+        tool_calls: tools_acc.finish(),
     })
 }
 
@@ -919,7 +1079,7 @@ mod tests {
             );
             let mut on_token = |tok: &str| panic!("emitted token {tok:?} without a key");
             let err = provider
-                .stream_chat(&[ChatMessage::text(Role::User, "hi")], &mut on_token)
+                .stream_chat(&[ChatMessage::text(Role::User, "hi")], &[], &mut on_token)
                 .await
                 .unwrap_err();
             assert!(matches!(err, LlmError::Auth), "{kind:?}: {err:?}");
@@ -936,7 +1096,7 @@ mod tests {
         );
         let mut on_token = |_: &str| {};
         assert!(provider
-            .stream_chat(&[ChatMessage::text(Role::User, "hi")], &mut on_token)
+            .stream_chat(&[ChatMessage::text(Role::User, "hi")], &[], &mut on_token)
             .await
             .is_err());
         // Ollama's /api/tags is unauthenticated — whether it answers depends
@@ -1019,7 +1179,7 @@ mod tests {
         let mut tokens: Vec<String> = Vec::new();
         let mut on_token = |t: &str| tokens.push(t.to_string());
         let reply = provider
-            .stream_chat(&[ChatMessage::text(Role::User, "hi")], &mut on_token)
+            .stream_chat(&[ChatMessage::text(Role::User, "hi")], &[], &mut on_token)
             .await
             .unwrap();
         assert_eq!(reply.full, "Hey");
@@ -1265,5 +1425,83 @@ mod tests {
                 "pi",
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod tool_accumulator_tests {
+    use super::*;
+
+    #[test]
+    fn indexed_events_complete_on_stop() {
+        let mut acc = ToolAccumulator::default();
+        acc.push(ToolStreamEvent::Start {
+            index: 0,
+            id: "c1".into(),
+            name: "clipboard_write".into(),
+        });
+        acc.push(ToolStreamEvent::ArgsDelta {
+            index: 0,
+            json: "{\"text\":".into(),
+        });
+        acc.push(ToolStreamEvent::ArgsDelta {
+            index: 0,
+            json: "\"hi\"}".into(),
+        });
+        acc.push(ToolStreamEvent::Stop { index: 0 });
+        let calls = acc.finish();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "clipboard_write");
+        assert_eq!(calls[0].arguments["text"], "hi");
+    }
+
+    #[test]
+    fn unfinished_slots_flush_at_finish() {
+        let mut acc = ToolAccumulator::default();
+        acc.push(ToolStreamEvent::Start {
+            index: 0,
+            id: "c".into(),
+            name: "x".into(),
+        });
+        acc.push(ToolStreamEvent::ArgsDelta {
+            index: 0,
+            json: "{}".into(),
+        });
+        // no Stop — finish() must still emit the call
+        assert_eq!(acc.finish().len(), 1);
+    }
+
+    #[test]
+    fn complete_events_append_directly() {
+        let mut acc = ToolAccumulator::default();
+        acc.push(ToolStreamEvent::Complete(ToolCall {
+            id: "g1".into(),
+            name: "notify".into(),
+            arguments: serde_json::json!({}),
+        }));
+        assert_eq!(acc.finish()[0].id, "g1");
+    }
+
+    #[test]
+    fn malformed_args_degrade_to_empty_object() {
+        let mut acc = ToolAccumulator::default();
+        acc.push(ToolStreamEvent::Start {
+            index: 0,
+            id: "c".into(),
+            name: "x".into(),
+        });
+        acc.push(ToolStreamEvent::ArgsDelta {
+            index: 0,
+            json: "not json".into(),
+        });
+        acc.push(ToolStreamEvent::Stop { index: 0 });
+        assert_eq!(acc.finish()[0].arguments, serde_json::json!({}));
+    }
+
+    #[test]
+    fn stop_without_start_is_a_noop() {
+        let mut acc = ToolAccumulator::default();
+        acc.push(ToolStreamEvent::Stop { index: 3 });
+        assert!(acc.finish().is_empty());
     }
 }

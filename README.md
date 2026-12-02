@@ -43,6 +43,11 @@ your device except the requests you send to the providers you choose.
   frames through private per-run temp files (`0600` where mode bits
   exist), deleted after each run. An optional **vision provider**
   describes images only after the answering provider rejects image input.
+- **Tools with approval** — Ask can act, not just answer: read/write the
+  clipboard, open URLs and apps, notify, list windows, insert text, and
+  capture the screen. Every call shows an in-bar approval card
+  (Allow once / Always allow / Deny); grants persist in `config.toml`
+  and are revocable in Settings → Tools. Bounded at 8 calls per reply.
 - **Listen** — dual-channel meeting capture: mic ("me") + system audio
   ("them") → streaming speech-to-text → live transcript with speaker labels
   → rolling AI summaries every 5 turns.

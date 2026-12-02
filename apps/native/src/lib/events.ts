@@ -29,6 +29,20 @@ export const EV_ASK_STATE = 'ask:state'; // { state: 'loading'|'streaming'|'idle
 export const EV_ASK_CHUNK = 'ask:chunk'; // { text: string, run?: number, session_id?: number }
 export const EV_ASK_DONE = 'ask:done'; // { full, provider, model, usage, run?: number, session_id?: number } — who answered
 export const EV_ASK_ERROR = 'ask:error'; // { message: string, needs_setup?: bool, run?: number, session_id?: number }
+/** Emitted to the `bar` window when the agentic loop needs a tool
+ *  decision — the approval card answers via `askToolRespond`.
+ *  Payload `{ call_id, tool, summary }` plus the usual run/session tags. */
+export const EV_ASK_TOOL = 'ask:tool';
+/** `ask:tool` payload — one tool call waiting on the approval card.
+ *  `summary` is the server-rendered, ~280-char arg preview; `run` +
+ *  `session_id` ride the shared emit fold like every `ask:*` packet. */
+export interface AskToolPayload {
+  call_id: string;
+  tool: string;
+  summary: string;
+  run?: number;
+  session_id?: number | null;
+}
 /** Emitted to the `bar` window when a session's generated title lands
  *  (ask.rs title sidecar) — the history list re-reads to swap
  *  its first-question fallback. */

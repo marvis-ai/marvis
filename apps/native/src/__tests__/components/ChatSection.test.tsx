@@ -404,6 +404,37 @@ test('a same-text re-send appends a second pair instead of hiding the first', as
   expect(host.querySelectorAll('.rounded-br-sm')).toHaveLength(2);
 });
 
+test('first send after New chat paints the persisted user row once', async () => {
+  // The backend persists the user row BEFORE the `loading` emit
+  // (pipeline.rs: persist_user_message → emit). After New chat the
+  // view is sessionless, so the first send's fold refetches the
+  // minted session — its rows ALREADY carry this run's user row.
+  // The fold must attach the live tail to it, not append a second
+  // pair (the reported double-bubble bug).
+  await act(async () => root.render(<ChatSection onBack={() => {}} />));
+  const emitState = listeners.get('ask:state')!;
+  await act(async () => newChatButton().click());
+  expect(endActiveCalls).toBe(1);
+
+  // The send mints session 8 — its user row is already in the DB by
+  // the time `loading` lands.
+  activeSession = { ...ACTIVE_SESSION, id: 8 };
+  sessionRows = [userRow({ content: 'first?', session_id: 8 })];
+  await act(async () =>
+    emitState({
+      payload: {
+        state: 'loading',
+        question: 'first?',
+        run: 2,
+        session_id: 8,
+        attempt: 0,
+      },
+    }),
+  );
+
+  expect(host.querySelectorAll('.rounded-br-sm')).toHaveLength(1);
+});
+
 test('a failover retry (attempt>0) drops the dead attempt\u2019s partial', async () => {
   await act(async () => root.render(<ChatSection onBack={() => {}} />));
   const emitState = listeners.get('ask:state')!;

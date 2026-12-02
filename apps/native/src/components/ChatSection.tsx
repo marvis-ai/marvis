@@ -135,6 +135,13 @@ interface LoadingBoundary {
    *  live tail before the `loading` emit landed). `null` when the
    *  tail is persisted history. */
   tailRun: number | null;
+  /** The list being folded onto is a fresh DB read of the run's own
+   *  session (the session-switch refetch). The backend persists the
+   *  user row BEFORE the `loading` emit, so a tail row matching the
+   *  question IS this run's row — attach, never append — even with
+   *  no painted tail run to compare against (a New chat refetch has
+   *  `tailRun: null`). */
+  refetched?: boolean;
 }
 
 /** Fold a `loading` boundary into the message list (see file doc).
@@ -176,10 +183,12 @@ const applyLoading = (
       return [...prev, { role: 'assistant', content: '' }];
     }
     // The pair isn't painted — fall through and paint it.
-  } else if (sameRun) {
-    // A fresh run boundary whose pair the mount resync already
-    // painted (the emit was in the IPC pipe behind `ask_runs`) —
-    // merge its attachments onto the run's user row; never double
+  } else if (sameRun || boundary.refetched === true) {
+    // The pair is already in the list being folded onto — either the
+    // mount resync painted it (`sameRun`), or the session-switch
+    // refetch read rows that already carry this run's persisted user
+    // row (`refetched` — persist precedes the emit server-side).
+    // Merge its attachments onto the run's user row; never double
     // the pair.
     if (pairTail) {
       return [...prev.slice(0, -2), mergeAtts(prev[prev.length - 2]), last];
@@ -491,6 +500,7 @@ export const ChatSection = ({
               attempt: p.attempt,
               regenerate: p.regenerate,
               tailRun,
+              refetched: base != null,
             },
             p.preset,
             p.attachments,

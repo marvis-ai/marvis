@@ -3,6 +3,7 @@
 //! plan); every call passes the same approval gate in `ask/tools.rs`.
 
 pub(crate) mod builtins;
+pub(crate) mod mcp;
 
 use std::collections::HashMap;
 

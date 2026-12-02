@@ -43,6 +43,8 @@ mock.module('@tauri-apps/api/core', () => ({
     if (command === 'model_list_available') return Promise.resolve([]);
     if (command === 'model_get_selected') return Promise.resolve(null);
     if (command === 'tools_status') return Promise.resolve({ tools: [] });
+    if (command === 'config_get') return Promise.resolve({ mcp: { servers: [] } });
+    if (command === 'mcp_status') return Promise.resolve({ servers: [] });
     throw new Error(`Unexpected command: ${command}`);
   },
 }));

@@ -43,6 +43,8 @@ pub struct Config {
     pub agents: AgentPrefs,
     /// Ask tool grants/disables — see [`ToolPrefs`].
     pub tools: ToolPrefs,
+    /// stdio MCP server rows — see [`McpPrefs`].
+    pub mcp: McpPrefs,
 }
 
 impl Default for Config {
@@ -60,6 +62,7 @@ impl Default for Config {
             memory: MemoryPrefs::default(),
             agents: AgentPrefs::default(),
             tools: ToolPrefs::default(),
+            mcp: McpPrefs::default(),
         }
     }
 }
@@ -196,6 +199,16 @@ impl Config {
         self.tools
             .allowed
             .retain(|n| (builtin_name(n) || mcp_grant(n)) && seen.insert(n.clone()));
+
+        // `[mcp].servers` — like `[[prompts.custom]]`: malformed rows
+        // and duplicate names drop; valid rows keep their full shape
+        // (args/env are the spawn contract — opaque here).
+        let mut seen = std::collections::HashSet::new();
+        self.mcp.servers.retain_mut(|s| {
+            s.name = s.name.trim().to_string();
+            s.command = s.command.trim().to_string();
+            validate_mcp_server(s).is_ok() && seen.insert(s.name.clone())
+        });
     }
 
     /// Atomic write: `config.toml.tmp` then rename — the same pattern

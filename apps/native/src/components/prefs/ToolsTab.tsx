@@ -24,6 +24,7 @@ import {
   SUB,
   cn,
 } from '@/lib/classes';
+import { McpSection } from './McpSection';
 import { PrefRow, Switch } from './bits';
 
 export const ToolsTab = () => {
@@ -71,7 +72,9 @@ export const ToolsTab = () => {
       <p className={SUB}>
         Actions Marvis can take during an Ask. Switch one off to hide it from
         the model; an always-allow grant skips the approval card — revoke it
-        here to be asked again.
+        here to be asked again. MCP server tools appear here as <code>mcp:name:tool</code> once
+        connected — they can't be individually disabled; remove or edit
+        their server below instead.
       </p>
 
       {tools.length > 0 && (
@@ -96,11 +99,17 @@ export const ToolsTab = () => {
                   </button>
                 </>
               )}
-              <Switch
-                checked={t.enabled}
-                onChange={(on) => void setEnabled(t, on)}
-                ariaLabel={`${t.enabled ? 'Disable' : 'Enable'} ${t.name}`}
-              />
+              {t.name.startsWith('mcp:') ? (
+                <span className='flex-none rounded-full border border-border px-1.5 py-px text-[10px] font-medium text-muted-foreground'>
+                  mcp
+                </span>
+              ) : (
+                <Switch
+                  checked={t.enabled}
+                  onChange={(on) => void setEnabled(t, on)}
+                  ariaLabel={`${t.enabled ? 'Disable' : 'Enable'} ${t.name}`}
+                />
+              )}
             </PrefRow>
           ))}
         </div>
@@ -109,6 +118,7 @@ export const ToolsTab = () => {
         <p className='text-[12.5px] text-muted-foreground'>Loading…</p>
       )}
       {error && <p className={PROV_ERR}>{error}</p>}
+      <McpSection />
     </>
   );
 };

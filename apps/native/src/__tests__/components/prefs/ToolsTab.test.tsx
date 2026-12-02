@@ -40,6 +40,12 @@ mock.module('@tauri-apps/api/core', () => ({
       ]);
       return Promise.resolve({});
     }
+    if (command === 'config_get') {
+      return Promise.resolve({ mcp: { servers: [] } });
+    }
+    if (command === 'mcp_status') {
+      return Promise.resolve({ servers: [] });
+    }
     throw new Error(`Unexpected command: ${command}`);
   },
 }));
@@ -146,4 +152,23 @@ test('config:changed refetches the catalog', async () => {
   await act(async () => Promise.resolve());
   expect(statusCalls).toBe(2);
   expect(host.textContent).toContain('notify');
+});
+
+test('mcp rows carry a tag instead of the disable switch', async () => {
+  tools = [
+    tool({ name: 'clipboard_read' }),
+    tool({
+      name: 'mcp:filesystem:read_file',
+      description: 'Read a file.',
+      granted: true,
+    }),
+  ];
+  await act(async () => root.render(<ToolsTab />));
+  // The built-in keeps its switch; the MCP row shows the tag and no switch.
+  expect(host.querySelector('button[aria-label="Disable clipboard_read"]')).toBeTruthy();
+  expect(host.querySelector('button[aria-label="Disable mcp:filesystem:read_file"]')).toBeNull();
+  expect(host.querySelector('button[aria-label="Enable mcp:filesystem:read_file"]')).toBeNull();
+  expect(host.textContent).toContain('mcp');
+  // The grant badge + revoke still render for the MCP row.
+  expect(host.querySelector('button[aria-label="Revoke mcp:filesystem:read_file"]')).toBeTruthy();
 });

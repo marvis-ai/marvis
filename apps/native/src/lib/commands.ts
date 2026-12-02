@@ -213,6 +213,25 @@ export interface ToolPrefs {
   disabled: string[];
 }
 
+/** One `[[mcp.servers]]` row — a lazily-spawned stdio MCP server.
+ *  `env` is plaintext in config.toml (0644) like every non-secret pref —
+ *  never put real secrets in it. `skip_serializing_if` omits `args`/`env`
+ *  on the wire when empty, so both keys are absent on most rows. */
+export interface McpServerPref {
+  /** `[a-z0-9-]{1,32}`, unique — the `mcp:<name>:<tool>` namespace segment. */
+  name: string;
+  command: string;
+  args?: string[];
+  env?: Record<string, string>;
+}
+
+/** `[mcp]` section — stdio MCP server rows. `skip_serializing_if` omits
+ *  `servers` when empty, so the key is absent on every config with no
+ *  rows — read as `config.mcp.servers ?? []`. */
+export interface McpPrefs {
+  servers?: McpServerPref[];
+}
+
 /** `config_get` / `config_set` return / `config:changed` payload. */
 export interface Config {
   app: AppPrefs;
@@ -227,6 +246,7 @@ export interface Config {
   memory: MemoryPrefs;
   agents: AgentPrefs;
   tools: ToolPrefs;
+  mcp: McpPrefs;
 }
 
 /** `session_list` row (storage.rs `Session`; `kind` is the `type` column). */
@@ -395,6 +415,34 @@ export const toolSetDisabled = (name: string, disabled: boolean) =>
  *  `mcp:<server>:<tool>` names so MCP grants work when they land. */
 export const toolSetGrant = (name: string, granted: boolean) =>
   invoke<Config>('tool_set_grant', { name, granted });
+
+/** `mcp_status`/`mcp_reload` per-tool row — a cached namespaced MCP
+ *  tool with its grant state merged server-side. */
+export interface McpToolStatus {
+  name: string;
+  description: string;
+  granted: boolean;
+}
+
+/** `mcp_status`/`mcp_reload` per-server row — `state` drives the
+ *  badge: `alive` (tools cached), `dead` (error carried, cache kept),
+ *  `not_spawned` (never needed yet — servers spawn lazily). */
+export interface McpServerStatus {
+  name: string;
+  command: string;
+  args: string[];
+  state: 'alive' | 'dead' | 'not_spawned';
+  error: string | null;
+  tools: McpToolStatus[];
+}
+
+/** Per-configured-server runtime state — read-only, never spawns. */
+export const mcpStatus = () => invoke<{ servers: McpServerStatus[] }>('mcp_status');
+
+/** Kill + respawn every server and refresh its tools — the recovery
+ *  path after editing rows or un-wedging a dead server. Resolves to
+ *  the same payload as `mcpStatus`. */
+export const mcpReload = () => invoke<{ servers: McpServerStatus[] }>('mcp_reload');
 
 // ---------------------------------------------------------------------------
 // ask
@@ -944,6 +992,8 @@ export const configGet = () => invoke<Config>('config_get');
  * `recording.auto_screenshots` (bool), `recording.fps` (`8|4|2`),
  * `recording.summary_prompt` (string),
  * `prompts.custom` (array of `{id, name, text}` presets —
+ * replaces the whole list),
+ * `mcp.servers` (array of `{name, command, args, env}` rows —
  * replaces the whole list). Provider
  * order/switches/models go through `providersReorder`/
  * `providerSetEnabled`/`modelSetSelected`. Every successful write

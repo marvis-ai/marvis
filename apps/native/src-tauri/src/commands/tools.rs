@@ -31,6 +31,16 @@ pub(crate) fn tool_set_disabled(
     disabled: bool,
 ) -> Result<Config, String> {
     let state = app.state::<AppState>();
+    // MCP names are grantable but never disablable (`[tools].disabled`
+    // strips `mcp:` rows in `normalize`, so a write would silently
+    // no-op) — removing an MCP tool means removing its server row.
+    // The registry's `is_known` accepts cached MCP names, so this must
+    // reject before that gate.
+    if name.starts_with("mcp:") {
+        return Err(format!(
+            "mcp tool {name:?} cannot be disabled — remove its server row instead"
+        ));
+    }
     if !state.tools.is_known(&name) {
         return Err(format!("unknown tool {name:?}"));
     }
@@ -82,4 +92,63 @@ pub(crate) fn tool_set_grant(
     };
     let _ = app.emit("config:changed", &updated);
     Ok(updated)
+}
+
+/// The shared payload builder — `mcp_status` reads it, `mcp_reload`
+/// returns it after the respawn so the Settings section swaps state in
+/// one render. `env` deliberately does NOT ride along: the values are
+/// the user's spawn secrets-adjacent config, and the status channel
+/// doesn't need them (the editor round-trips `env` through config).
+fn mcp_status_payload(
+    mcp: &crate::tools::mcp::McpService,
+    rows: &[crate::config::McpServerPref],
+    allowed: &[String],
+) -> serde_json::Value {
+    let servers: Vec<serde_json::Value> = mcp
+        .status(rows)
+        .into_iter()
+        .map(|s| {
+            json!({
+                "name": s.name,
+                "command": s.command,
+                "args": s.args,
+                "state": s.state,
+                "error": s.error,
+                "tools": s.tools.iter().map(|t| json!({
+                    "name": t.name,
+                    "description": t.description,
+                    "granted": allowed.contains(&t.name),
+                })).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    json!({ "servers": servers })
+}
+
+/// Settings → Tools MCP section read model: one row per configured
+/// server with its runtime state and cached tools. Read-only — never
+/// spawns. `granted` merges `[tools].allowed` so the section renders
+/// grant badges without a second config round-trip.
+#[tauri::command]
+pub(crate) fn mcp_status(state: State<'_, AppState>) -> serde_json::Value {
+    let (rows, allowed) = {
+        let cfg = state.config.lock();
+        (cfg.mcp.servers.clone(), cfg.tools.allowed.clone())
+    };
+    mcp_status_payload(&state.mcp, &rows, &allowed)
+}
+
+/// Kill + respawn every configured server and refresh its tool list —
+/// the Settings section's recovery path for wedged/dead servers and
+/// the convergence point after editing rows. Awaits the login-shell
+/// PATH capture so respawns resolve `npx` exactly like a send would.
+/// Returns the same payload `mcp_status` reads.
+#[tauri::command]
+pub(crate) async fn mcp_reload(app: AppHandle) -> Result<serde_json::Value, String> {
+    let state = app.state::<AppState>();
+    let rows = state.config.lock().mcp.servers.clone();
+    let env_path = state.user_path().await.to_string();
+    state.mcp.reload(&rows, Some(&env_path)).await;
+    let allowed = state.config.lock().tools.allowed.clone();
+    Ok(mcp_status_payload(&state.mcp, &rows, &allowed))
 }

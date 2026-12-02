@@ -975,3 +975,27 @@ fn tools_commands_are_in_the_contract() {
     assert!(source.contains(concat!("tool", "_set_grant,")));
     assert!(source.contains(concat!("ask", "_tool_respond,")));
 }
+
+/// The MCP command surface: status is a sync read (never spawns),
+/// reload is the async kill+respawn recovery path, and both are
+/// registered. `tool_set_disabled` must reject `mcp:` names — MCP
+/// tools can't be individually disabled (remove their server), and
+/// the registry merge would otherwise accept them.
+#[test]
+fn mcp_commands_are_registered_and_disable_rejects_mcp_names() {
+    let source = include_str!("lib.rs");
+    assert!(source.contains(concat!("mcp", "_status,")));
+    assert!(source.contains(concat!("mcp", "_reload,")));
+    let commands = include_str!("commands/tools.rs");
+    assert!(commands.contains("fn mcp_status("));
+    assert!(commands.contains("async fn mcp_reload("));
+    let body = commands
+        .split("fn tool_set_disabled(")
+        .nth(1)
+        .and_then(|rest| rest.split("\n#[tauri::command").next())
+        .expect("tool_set_disabled body not found");
+    assert!(
+        body.contains("mcp:"),
+        "tool_set_disabled must reject mcp:-prefixed names"
+    );
+}

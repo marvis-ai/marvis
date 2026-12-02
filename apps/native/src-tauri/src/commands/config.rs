@@ -18,7 +18,9 @@ pub(crate) fn config_get(state: State<'_, AppState>) -> Config {
 /// `recording.fps` (`8|4|2` — a write during a live capture restarts it
 /// so the new rate applies now), `recording.summary_prompt` (string), and
 /// `prompts.custom` (array of `{id, name, text}` presets —
-/// replaces the whole custom list; rejected rows fail the write), and
+/// replaces the whole custom list; rejected rows fail the write),
+/// `mcp.servers` (array of `{name, command, args, env}` server rows —
+/// replaces the whole list; rejected rows fail the write), and
 /// `memory.provider`/`memory.model`/`memory.enabled` (the dedicated
 /// Memory LLM pick; enabling requires provider+model already set).
 /// Provider order/switches/models have
@@ -97,6 +99,7 @@ pub(crate) fn config_set(
             key if config::apply_prompts_config(&mut cfg.prompts, key, &value)? => {}
             key if config::apply_memory_config(&mut cfg.memory, key, &value)? => {}
             key if config::apply_agents_config(&mut cfg.agents, key, &value)? => {}
+            key if config::apply_mcp_config(&mut cfg.mcp, key, &value)? => {}
             "compat.name" => {
                 cfg.compat.name = value
                     .as_str()

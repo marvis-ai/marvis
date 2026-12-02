@@ -202,6 +202,10 @@ pub fn run() {
                     }
                 })
             });
+            // One MCP service, shared: the registry delegates `mcp:`
+            // tool routing to it, the ask pipeline ensures/spawns
+            // through it, and the commands read its status.
+            let mcp = Arc::new(tools::mcp::McpService::new());
             app.manage(AppState {
                 keystore: Mutex::new(keystore),
                 config: Arc::new(Mutex::new(cfg)),
@@ -212,7 +216,8 @@ pub fn run() {
                 capture_target: Mutex::new(None),
                 capture_restart: Mutex::new(None),
                 ask: Arc::new(AskService::new()),
-                tools: Arc::new(tools::ToolRegistry::new()),
+                tools: Arc::new(tools::ToolRegistry::new(Arc::clone(&mcp))),
+                mcp,
                 memory: memory::MemoryService::new(),
                 compact: ask::CompactService::new(),
                 listen: Arc::new(ListenService::new()),
@@ -386,6 +391,8 @@ pub fn run() {
             tools_status,
             tool_set_disabled,
             tool_set_grant,
+            mcp_status,
+            mcp_reload,
             config_get,
             config_set,
             log_js,

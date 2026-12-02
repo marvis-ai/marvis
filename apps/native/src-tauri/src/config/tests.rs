@@ -806,3 +806,97 @@ fn apply_agents_config_validates_id_and_values() {
     assert!(apply_agents_config(&mut agents, "agents.devin.extra_args", &json!("nope")).is_err());
     assert!(apply_agents_config(&mut agents, "agents.workdir", &json!(42)).is_err());
 }
+
+// ---------------------------------------------------------------------------
+// `[mcp]` — stdio server rows: validate on write, drop on load.
+// ---------------------------------------------------------------------------
+
+fn server(name: &str, command: &str) -> McpServerPref {
+    McpServerPref {
+        name: name.into(),
+        command: command.into(),
+        args: vec!["-y".into()],
+        env: std::collections::BTreeMap::new(),
+    }
+}
+
+#[test]
+fn mcp_servers_validate_on_write() {
+    let ok = validate_mcp_servers(vec![server("filesystem", "npx")]).unwrap();
+    assert_eq!(ok[0].name, "filesystem");
+
+    // Names: non-empty, unique, [a-z0-9-] only.
+    assert!(validate_mcp_servers(vec![server("", "npx")]).is_err());
+    assert!(validate_mcp_servers(vec![server("Bad Name", "npx")]).is_err());
+    assert!(validate_mcp_servers(vec![server("UPPER", "npx")]).is_err());
+    assert!(validate_mcp_servers(vec![server("under_score", "npx")]).is_err());
+    assert!(validate_mcp_servers(vec![server(&"x".repeat(33), "npx")]).is_err());
+    assert!(validate_mcp_servers(vec![server("a-b-1", "npx")]).is_ok());
+    assert!(
+        validate_mcp_servers(vec![server("dup", "npx"), server("dup", "other")]).is_err(),
+        "duplicate names reject"
+    );
+    // Command: non-empty after trim.
+    assert!(validate_mcp_servers(vec![server("fs", "  ")]).is_err());
+    // Fields trim on write.
+    let trimmed = validate_mcp_servers(vec![server(" fs ", " npx ")]).unwrap();
+    assert_eq!(trimmed[0].name, "fs");
+    assert_eq!(trimmed[0].command, "npx");
+}
+
+#[test]
+fn mcp_servers_apply_through_config_key() {
+    let mut mcp = McpPrefs::default();
+    let rows = vec![server("fs", "npx")];
+    assert!(
+        apply_mcp_config(&mut mcp, "mcp.servers", &serde_json::to_value(&rows).unwrap()).unwrap()
+    );
+    assert_eq!(mcp.servers.len(), 1);
+    // Unknown keys pass through untouched.
+    assert!(!apply_mcp_config(&mut mcp, "mcp.other", &json!(1)).unwrap());
+    // A rejected write leaves the old list intact.
+    assert!(
+        apply_mcp_config(&mut mcp, "mcp.servers", &json!([{ "name": "", "command": "x" }])).is_err()
+    );
+    assert_eq!(mcp.servers.len(), 1);
+}
+
+#[test]
+fn mcp_servers_serde_roundtrip_and_normalize_drops() {
+    let dir = tempfile_dir();
+    let path = dir.join("config.toml");
+    std::fs::write(
+        &path,
+        "[[mcp.servers]]\n\
+         name = \"filesystem\"\n\
+         command = \"npx\"\n\
+         args = [\"-y\", \"@modelcontextprotocol/server-filesystem\", \"/tmp\"]\n\
+         env = { LOG_LEVEL = \"error\" }\n\
+         \n\
+         [[mcp.servers]]\n\
+         name = \"Bad Name\"\n\
+         command = \"npx\"\n\
+         \n\
+         [[mcp.servers]]\n\
+         name = \"filesystem\"\n\
+         command = \"duplicate-drops\"\n",
+    )
+    .unwrap();
+    let cfg = Config::load_from(&path).unwrap();
+    // The valid row survives with its full shape; the malformed row and
+    // the duplicate drop in normalize.
+    assert_eq!(cfg.mcp.servers.len(), 1);
+    let row = &cfg.mcp.servers[0];
+    assert_eq!(row.name, "filesystem");
+    assert_eq!(row.args.len(), 3);
+    assert_eq!(row.env.get("LOG_LEVEL").map(String::as_str), Some("error"));
+
+    // A config written before the section existed loads defaults, and
+    // the section round-trips through save.
+    std::fs::write(&path, "[app]\nonboarding_done = true\n").unwrap();
+    let cfg = Config::load_from(&path).unwrap();
+    assert!(cfg.mcp.servers.is_empty());
+    cfg.save_to(&path).unwrap();
+    let reloaded = Config::load_from(&path).unwrap();
+    assert!(reloaded.mcp.servers.is_empty());
+}

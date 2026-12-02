@@ -4913,7 +4913,9 @@ fn tool_run(
 async fn granted_tool_executes_without_card() {
     let dir = tmp_dir();
     let db = Db::at(dir.join("marvis.db")).unwrap();
-    let registry = Arc::new(crate::tools::ToolRegistry::new());
+    let registry = Arc::new(crate::tools::ToolRegistry::new(Arc::new(
+        crate::tools::mcp::McpService::new(),
+    )));
     let pending = Arc::new(Mutex::new(HashMap::new()));
     let mut cfg = Config::default();
     cfg.tools.allowed.push("screen_capture".into());
@@ -4987,7 +4989,9 @@ async fn granted_tool_executes_without_card() {
 async fn denied_tool_feeds_error_result() {
     let dir = tmp_dir();
     let db = Db::at(dir.join("marvis.db")).unwrap();
-    let registry = Arc::new(crate::tools::ToolRegistry::new());
+    let registry = Arc::new(crate::tools::ToolRegistry::new(Arc::new(
+        crate::tools::mcp::McpService::new(),
+    )));
     let pending = Arc::new(Mutex::new(HashMap::new()));
     // Default config — nothing granted, nothing disabled.
     let tc = tool_run(&registry, &pending, Arc::new(Mutex::new(Config::default())));
@@ -5070,7 +5074,9 @@ async fn denied_tool_feeds_error_result() {
 async fn tool_budget_forces_text_final() {
     let dir = tmp_dir();
     let db = Db::at(dir.join("marvis.db")).unwrap();
-    let registry = Arc::new(crate::tools::ToolRegistry::new());
+    let registry = Arc::new(crate::tools::ToolRegistry::new(Arc::new(
+        crate::tools::mcp::McpService::new(),
+    )));
     let pending = Arc::new(Mutex::new(HashMap::new()));
     let mut cfg = Config::default();
     cfg.tools.allowed.push("screen_capture".into());
@@ -5134,7 +5140,9 @@ async fn tool_budget_forces_text_final() {
 async fn cli_candidate_skips_tool_loop() {
     let dir = tmp_dir();
     let db = Db::at(dir.join("marvis.db")).unwrap();
-    let registry = Arc::new(crate::tools::ToolRegistry::new());
+    let registry = Arc::new(crate::tools::ToolRegistry::new(Arc::new(
+        crate::tools::mcp::McpService::new(),
+    )));
     let pending = Arc::new(Mutex::new(HashMap::new()));
     // Specs exist — the cli gate, not an empty set, is what disengages.
     let tc = tool_run(&registry, &pending, Arc::new(Mutex::new(Config::default())));

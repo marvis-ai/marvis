@@ -63,6 +63,11 @@ pub struct AppState {
     /// command borrow. Immutable after startup: tool enable/grant state
     /// lives in `config`, not here.
     pub(crate) tools: Arc<crate::tools::ToolRegistry>,
+    /// The MCP server lifecycle — lazily-spawned stdio children whose
+    /// tools merge into the registry above (it holds a clone of this
+    /// same `Arc`; the field exists for `ensure_all`/`reload`/`status`,
+    /// which the registry API doesn't cover).
+    pub(crate) mcp: Arc<crate::tools::mcp::McpService>,
     /// Serialized memory extraction (`[memory]`-gated) — shared with
     /// every ask send's `MemoryHook` schedule. Owned like `ask`/`listen`.
     pub(crate) memory: Arc<memory::MemoryService>,
@@ -136,6 +141,7 @@ impl AppState {
             memory: Arc::clone(&self.memory),
             compact: Arc::clone(&self.compact),
             tools: Arc::clone(&self.tools),
+            mcp: Arc::clone(&self.mcp),
             config: Arc::clone(&self.config),
             capture_running: self
                 .capture
@@ -193,6 +199,10 @@ impl AppState {
     /// The keystore is a plain plaintext file — no crypto in tests.
     #[cfg(test)]
     pub(crate) fn for_test(root: &std::path::Path) -> Self {
+        // One shared service, same as prod: the registry delegates to
+        // it and the field serves ensure/reload/status — a test that
+        // ever populates one must see it in the other.
+        let mcp = Arc::new(crate::tools::mcp::McpService::new());
         Self {
             keystore: Mutex::new(Keystore::at(root.join("keys.json"))),
             config: Arc::new(Mutex::new(
@@ -205,7 +215,8 @@ impl AppState {
             capture_target: Mutex::new(None),
             capture_restart: Mutex::new(None),
             ask: Arc::new(AskService::new()),
-            tools: Arc::new(crate::tools::ToolRegistry::new()),
+            tools: Arc::new(crate::tools::ToolRegistry::new(Arc::clone(&mcp))),
+            mcp,
             memory: memory::MemoryService::new(),
             compact: ask::CompactService::new(),
             listen: Arc::new(ListenService::new()),

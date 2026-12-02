@@ -1490,6 +1490,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn registry_routes_mcp_calls_end_to_end() {
+        if !python3_available() {
+            eprintln!("python3 missing — skipping");
+            return;
+        }
+        let svc = Arc::new(McpService::new());
+        svc.ensure_all(&[fake_row("fake")], None).await;
+        let registry = crate::tools::ToolRegistry::new(Arc::clone(&svc));
+        // The merged catalog: 8 built-ins plus the fixture's 3 tools.
+        let specs = registry.specs(&[]);
+        assert_eq!(specs.len(), 11);
+        assert!(specs.iter().any(|s| s.name == "mcp:fake:echo"));
+        assert!(registry.is_known("mcp:fake:echo"));
+        let ctx = crate::tools::ToolContext {
+            app: None,
+            shot: || Ok(None),
+        };
+        let out = registry
+            .execute("mcp:fake:echo", json!({"text": "routed"}), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(out.content, "routed");
+    }
+
+    #[tokio::test]
     async fn child_death_errors_in_flight_and_respawns_once_on_ensure() {
         if !python3_available() {
             eprintln!("python3 missing — skipping");

@@ -222,6 +222,10 @@ pub struct Deps<'a> {
     /// it for the advertised spec set; the per-run `ToolRunConfig`
     /// carries the share into the loop.
     pub tools: Arc<crate::tools::ToolRegistry>,
+    /// The MCP lifecycle — `Arc`'d like `tools`: the spawned task's
+    /// first act is `ensure_all` (lazy spawn/respawn) before the spec
+    /// build, and the registry shares the same service for execution.
+    pub mcp: Arc<crate::tools::mcp::McpService>,
     /// The live config share — `kick` snapshots it for the chain AND
     /// hands the memory hook a closure re-reading `[memory].enabled`
     /// at extraction time.
@@ -735,7 +739,7 @@ impl AskService {
         // fall back TO, so the card links straight to settings. The
         // fallback image describer (`[vision]`), the armed preset's resolution, and
         // its `{lang}` substitution all read under the same lock.
-        let (candidates, vision, language, instruction, preset_hit, memory, tool_specs) = {
+        let (candidates, vision, language, instruction, preset_hit, memory) = {
             let cfg = deps.config.lock();
             let ks = deps.keystore.lock();
             let resolved = preset.as_deref().and_then(|id| {
@@ -790,9 +794,6 @@ impl AskService {
                     changed,
                     consent,
                 ),
-                // The advertised tool set — enabled built-ins minus
-                // `[tools].disabled`, snapshotted with the chain.
-                deps.tools.specs(&cfg.tools.disabled),
             )
         };
         if candidates.is_empty() {
@@ -870,26 +871,18 @@ impl AskService {
         let needs_screen = screen_explicit || deps.capture_running;
         let ring = Arc::clone(&deps.ring);
         let capture_running = deps.capture_running;
-        // The agentic loop's per-run config — built once here so the
-        // spawned task owns only 'static pieces (Arcs/AppHandle/fn
-        // ptr). `None` when no tool survives `[tools].disabled`: the
-        // chain then streams plain, exactly like before tools existed.
-        // `pending` shares the service's map so `ask_tool_respond` and
-        // the `ask_runs` resync see this run's cards.
-        let tool_run = (!tool_specs.is_empty()).then(|| tools::ToolRunConfig {
-            specs: tool_specs,
-            registry: Arc::clone(&deps.tools),
-            ctx: crate::tools::ToolContext {
-                app: Some(app.clone()),
-                shot: crate::capture::shot_fullscreen,
-            },
-            pending: Arc::clone(&svc.pending_tools),
-            run: gen,
-            session_id,
-            config: Arc::clone(&deps.config),
-            app: Some(app.clone()),
-            max_calls: tools::MAX_TOOL_CALLS,
-        });
+        // The tool wiring rides into the spawned task as Arcs — the
+        // spec build happens in there because the MCP handshake is
+        // async: the first send pays the bounded spawn so MCP tools
+        // advertise from the very first run. `user_path` snapshots the
+        // same login-shell PATH the chain resolution above uses.
+        // `pending_tools` clones HERE, in pre-flight: the task's `emit`
+        // closure moves `svc`, after which the service is unreachable.
+        let tools_registry = Arc::clone(&deps.tools);
+        let mcp = Arc::clone(&deps.mcp);
+        let config = Arc::clone(&deps.config);
+        let user_path = deps.user_path.map(str::to_string);
+        let pending_tools = Arc::clone(&svc.pending_tools);
         // `None` when the id didn't resolve — a stale/deleted preset
         // must not persist `preset = "u:dead"` on the user row or claim
         // provenance it never had in the `loading` emits (the send
@@ -902,12 +895,18 @@ impl AskService {
             // clobbering a newer send. The `session_id` tag rides in
             // from `send_chain`'s emit wrapper (resolved upstream);
             // `run` tags here so one injection covers every packet.
-            let emit = move |name: &str, mut payload: serde_json::Value| {
-                payload["run"] = gen.into();
-                if !svc.fold_emit(session_id, gen, name, &payload) {
-                    return;
+            let emit = {
+                // The closure owns its own `app` clone — like `svc`, it
+                // moves — so the tool build below can still clone the
+                // task's handle into the MCP ctx and run config.
+                let app = app.clone();
+                move |name: &str, mut payload: serde_json::Value| {
+                    payload["run"] = gen.into();
+                    if !svc.fold_emit(session_id, gen, name, &payload) {
+                        return;
+                    }
+                    let _ = app.emit_to(BAR_LABEL, name, payload);
                 }
-                let _ = app.emit_to(BAR_LABEL, name, payload);
             };
             let screen_input = ScreenInput {
                 ring: &ring,
@@ -916,6 +915,35 @@ impl AskService {
                 explicit: screen_explicit,
                 screen_permission: crate::permissions::screen_status,
                 shot: crate::capture::shot_fullscreen,
+            };
+            // MCP servers spawn lazily HERE — never at startup, never in
+            // sync pre-flight. `ensure_all` reconciles the config rows
+            // (spawn missing, respawn changed, retry each death once)
+            // concurrently and bounded per server; then the spec build
+            // merges whatever is alive. `None` when nothing survives
+            // `[tools].disabled` and no MCP tool connected — the chain
+            // streams plain, exactly like before tools existed.
+            let tool_run = {
+                let rows = config.lock().mcp.servers.clone();
+                if !rows.is_empty() {
+                    mcp.ensure_all(&rows, user_path.as_deref()).await;
+                }
+                let disabled = config.lock().tools.disabled.clone();
+                let specs = tools_registry.specs(&disabled);
+                (!specs.is_empty()).then(|| tools::ToolRunConfig {
+                    specs,
+                    registry: Arc::clone(&tools_registry),
+                    ctx: crate::tools::ToolContext {
+                        app: Some(app.clone()),
+                        shot: crate::capture::shot_fullscreen,
+                    },
+                    pending: pending_tools,
+                    run: gen,
+                    session_id,
+                    config: Arc::clone(&config),
+                    app: Some(app.clone()),
+                    max_calls: tools::MAX_TOOL_CALLS,
+                })
             };
             let _ = send_chain(
                 candidates,

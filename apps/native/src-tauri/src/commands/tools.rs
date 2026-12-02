@@ -31,6 +31,16 @@ pub(crate) fn tool_set_disabled(
     disabled: bool,
 ) -> Result<Config, String> {
     let state = app.state::<AppState>();
+    // MCP names are grantable but never disablable (`[tools].disabled`
+    // strips `mcp:` rows in `normalize`, so a write would silently
+    // no-op) — removing an MCP tool means removing its server row.
+    // The registry's `is_known` accepts cached MCP names, so this must
+    // reject before that gate.
+    if name.starts_with("mcp:") {
+        return Err(format!(
+            "mcp tool {name:?} cannot be disabled — remove its server row instead"
+        ));
+    }
     if !state.tools.is_known(&name) {
         return Err(format!("unknown tool {name:?}"));
     }

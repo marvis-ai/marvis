@@ -228,10 +228,612 @@ impl Rpc {
     }
 }
 
+// ---------------------------------------------------------------------------
+// McpService — the per-server lifecycle owner. Servers spawn LAZILY on
+// first use (never at startup), one child per configured row, kept alive
+// and reused across sends. Death semantics (spec): the in-flight call
+// errors, the server marks dead, and the next send's `ensure_all` makes
+// exactly ONE respawn attempt per distinct spawn params — no restart
+// loop; `mcp_reload` (or a config/PATH change) re-arms the budget.
+//
+// Lock discipline: `servers` (the map) is taken for sync lookups only
+// and always BEFORE a slot's `state`; a slot's tokio `gate` serializes
+// its lifecycle (spawn/handshake/call/reload) across awaits; `state` and
+// `params` are parking_lot leaf locks — sync critical sections, never
+// held across `.await`.
+// ---------------------------------------------------------------------------
+
+use crate::config::McpServerPref;
+use crate::llm::ToolSpec;
+use crate::tools::ToolOutput;
+
+/// The whole spawn+initialize+tools/list handshake shares one budget —
+/// a cold `npx -y` package download is the slow case; a wedged server
+/// must never stall a send past it.
+const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// One `tools/call`'s budget. Built-ins are quick OS calls, but MCP
+/// tools are third-party code — a hung server must not wedge a run the
+/// user can't stop (execute isn't cancel-aware). Timeout is a transport
+/// failure: the server is killed and marked dead.
+const CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// The inputs one spawn runs with — the config row plus the login-shell
+/// PATH snapshot. Compared as a unit: a config edit OR the PATH capture
+/// landing late both count as a change (respawn + fresh retry budget).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SpawnParams {
+    row: McpServerPref,
+    env_path: Option<String>,
+}
+
+/// One server's runtime shape. `Dead` keeps the tool cache: `is_known`
+/// still resolves the names so a mid-run caller gets an honest
+/// "server is dead" error rather than a hallucination-shaped
+/// "unknown tool".
+enum ServerState {
+    /// Never spawned, or reset by `reload` — the next ensure spawns.
+    NotSpawned,
+    /// Handshake done; `rpc` is the live pipe, `tools` the cached list.
+    Alive { rpc: Arc<Rpc>, tools: Vec<ToolSpec> },
+    /// Spawn failed or the child died. `retried` = the single automatic
+    /// respawn for the current params has been consumed — further sends
+    /// don't retry (no restart loop) until reload or a params change.
+    Dead {
+        retried: bool,
+        error: String,
+        tools: Vec<ToolSpec>,
+    },
+}
+
+/// What one ensure pass does with one server — the spawn/no-spawn
+/// decision as pure data so the retry-budget rules stay unit-testable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EnsureDecision {
+    /// Alive on the desired params, or dead with its retry spent.
+    Skip,
+    /// Kill the live child first — a config/PATH change respawns.
+    Respawn,
+    /// Plain spawn — first use, post-reload, or a params change out of `Dead`.
+    Spawn,
+    /// The one automatic retry a death earns — failure consumes the budget.
+    Retry,
+}
+
+fn ensure_decision(state: &ServerState, params_changed: bool) -> EnsureDecision {
+    match (state, params_changed) {
+        (ServerState::Alive { .. }, true) => EnsureDecision::Respawn,
+        (ServerState::Alive { .. }, false) => EnsureDecision::Skip,
+        (ServerState::NotSpawned, _) => EnsureDecision::Spawn,
+        (ServerState::Dead { retried: true, .. }, false) => EnsureDecision::Skip,
+        (ServerState::Dead { retried: false, .. }, false) => EnsureDecision::Retry,
+        (ServerState::Dead { .. }, true) => EnsureDecision::Spawn,
+    }
+}
+
+/// `tools/list`'s result → namespaced specs. Entries missing a string
+/// `name` — or carrying a colon, which would break the
+/// `mcp:<server>:<tool>` parse — drop; a missing `inputSchema`
+/// advertises an empty object schema. A result with no tools array at
+/// all is a handshake failure.
+fn parse_tools_list(server: &str, result: &Value) -> Result<Vec<ToolSpec>, String> {
+    let Some(tools) = result.get("tools").and_then(Value::as_array) else {
+        return Err("tools/list returned no tools array".to_string());
+    };
+    Ok(tools
+        .iter()
+        .filter_map(|t| {
+            let name = t.get("name")?.as_str()?;
+            if name.is_empty() || name.contains(':') {
+                return None;
+            }
+            Some(ToolSpec {
+                name: format!("mcp:{server}:{name}"),
+                description: t
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                parameters: t
+                    .get("inputSchema")
+                    .filter(|s| s.is_object())
+                    .cloned()
+                    .unwrap_or_else(|| json!({"type": "object", "properties": {}})),
+            })
+        })
+        .collect())
+}
+
+/// `tools/call`'s result → execution output. Text content blocks
+/// concatenate with blank lines; non-text blocks don't survive the
+/// text-only tool channel — they drop with a count note so the model
+/// knows something was there. `isError: true` maps to `Err` — the
+/// loop's error-result path either way; the server stays alive (a
+/// tool-level error is not a death).
+fn parse_call_result(result: &Value) -> Result<ToolOutput, String> {
+    static EMPTY: Vec<Value> = Vec::new();
+    let content = result
+        .get("content")
+        .and_then(Value::as_array)
+        .unwrap_or(&EMPTY);
+    let mut texts: Vec<&str> = Vec::new();
+    let mut non_text = 0usize;
+    for block in content {
+        if block.get("type").and_then(Value::as_str) == Some("text") {
+            if let Some(text) = block.get("text").and_then(Value::as_str) {
+                texts.push(text);
+                continue;
+            }
+        }
+        non_text += 1;
+    }
+    let mut out = texts.join("\n\n");
+    if non_text > 0 {
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(&format!("[{non_text} non-text content block(s) omitted]"));
+    }
+    if result.get("isError").and_then(Value::as_bool) == Some(true) {
+        Err(if out.is_empty() {
+            "the tool reported an error".to_string()
+        } else {
+            out
+        })
+    } else {
+        Ok(ToolOutput {
+            content: out,
+            image_jpeg: None,
+        })
+    }
+}
+
+/// Spawn + `initialize` + `notifications/initialized` + `tools/list` as
+/// one bounded budget. Any failure drops the half-built `Rpc` — the
+/// child dies via `kill_on_drop`. Error strings carry the server name
+/// and command (user-authored config) but NEVER env values.
+async fn handshake(params: &SpawnParams) -> Result<(Arc<Rpc>, Vec<ToolSpec>), String> {
+    let name = params.row.name.clone();
+    match tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake_inner(params)).await {
+        Ok(r) => r,
+        Err(_) => Err(format!(
+            "server {name:?} did not answer within {}s",
+            HANDSHAKE_TIMEOUT.as_secs()
+        )),
+    }
+}
+
+async fn handshake_inner(params: &SpawnParams) -> Result<(Arc<Rpc>, Vec<ToolSpec>), String> {
+    let row = &params.row;
+    let mut cmd = tokio::process::Command::new(&row.command);
+    cmd.args(&row.args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(path) = &params.env_path {
+        // A GUI-launched app inherits the bare system PATH — the
+        // login-shell capture is what resolves `npx` and friends
+        // (agents spawns do exactly this — llm/agents.rs apply_env_path).
+        cmd.env("PATH", path);
+    }
+    // The row's own env wins over everything, PATH included — explicit
+    // config beats inheritance. Values are never logged anywhere.
+    cmd.envs(&row.env);
+    // A long-lived console child must not pin a console window open on
+    // Windows — GUI-subsystem parents spawn console-subsystem children
+    // with one unless CREATE_NO_WINDOW.
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("spawn {:?}: {e}", row.command))?;
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "server stdin did not pipe".to_string())?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "server stdout did not pipe".to_string())?;
+    // stderr is the server's own diagnostic channel — drain it or a
+    // chatty server blocks on a full pipe. Debug-level only (it can
+    // carry anything the server chooses to print); the drain task dies
+    // with the pipe.
+    if let Some(stderr) = child.stderr.take() {
+        let name = row.name.clone();
+        tokio::spawn(async move {
+            let mut lines = tokio::io::BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                log::debug!("mcp[{name}] stderr: {line}");
+            }
+        });
+    }
+    let rpc = Arc::new(Rpc::new(stdin, tokio::io::BufReader::new(stdout), Some(child)));
+    rpc.call(
+        "initialize",
+        json!({
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": { "name": "marvis", "version": env!("CARGO_PKG_VERSION") },
+        }),
+    )
+    .await
+    .map_err(|e| format!("initialize: {e}"))?;
+    rpc.notify("notifications/initialized")
+        .await
+        .map_err(|e| format!("initialized notification: {e}"))?;
+    let listed = rpc
+        .call("tools/list", json!({}))
+        .await
+        .map_err(|e| format!("tools/list: {e}"))?;
+    let tools = parse_tools_list(&row.name, &listed)?;
+    Ok((rpc, tools))
+}
+
+/// One server's slot in the service map. `gate` serializes the
+/// lifecycle across awaits; `state`/`params` are the sync-readable
+/// snapshots `specs`/`is_known`/`status` use without awaiting.
+struct ServerSlot {
+    gate: tokio::sync::Mutex<()>,
+    state: Mutex<ServerState>,
+    /// The params of the last spawn attempt/success — compared against
+    /// each ensure's desired params (`!=` = config/PATH change).
+    params: Mutex<SpawnParams>,
+}
+
+impl ServerSlot {
+    fn new(params: SpawnParams) -> Self {
+        Self {
+            gate: tokio::sync::Mutex::new(()),
+            state: Mutex::new(ServerState::NotSpawned),
+            params: Mutex::new(params),
+        }
+    }
+
+    /// The cache preserved across a death transition — alive or dead
+    /// both carry it; `NotSpawned` has none.
+    fn cached_tools(&self) -> Vec<ToolSpec> {
+        match &*self.state.lock() {
+            ServerState::Alive { tools, .. } | ServerState::Dead { tools, .. } => tools.clone(),
+            ServerState::NotSpawned => Vec::new(),
+        }
+    }
+
+    /// Spawn per the slot's stored params and swap the state — the one
+    /// write side every spawn path (ensure, lazy execute, reload)
+    /// shares. Caller must hold `gate`. Failure lands the server in
+    /// `Dead` with `retried` exactly as the decision computed it —
+    /// `true` only when THIS spawn was the single automatic retry.
+    async fn spawn_in_slot(&self, retried_on_failure: bool) -> Result<(Arc<Rpc>, Vec<ToolSpec>), String> {
+        let params = self.params.lock().clone();
+        match handshake(&params).await {
+            Ok((rpc, tools)) => {
+                *self.state.lock() = ServerState::Alive {
+                    rpc: Arc::clone(&rpc),
+                    tools: tools.clone(),
+                };
+                Ok((rpc, tools))
+            }
+            Err(error) => {
+                let tools = self.cached_tools();
+                *self.state.lock() = ServerState::Dead {
+                    retried: retried_on_failure,
+                    error: error.clone(),
+                    tools,
+                };
+                Err(error)
+            }
+        }
+    }
+
+    /// One ensure pass: reconcile the slot with the desired params —
+    /// spawn lazily, respawn on change, retry a death exactly once.
+    /// Never errors: outcomes live in the state for
+    /// `specs`/`execute`/`status` to read.
+    async fn ensure_one(self: &Arc<Self>, desired: &SpawnParams) {
+        // Cheap pre-check outside the gate — the under-gate re-check is
+        // authoritative (a concurrent ensure may have reconciled first).
+        // Each leaf lock is taken and dropped in turn, never nested.
+        let changed = *self.params.lock() != *desired;
+        if ensure_decision(&self.state.lock(), changed) == EnsureDecision::Skip {
+            return;
+        }
+        let _gate = self.gate.lock().await;
+        let changed = *self.params.lock() != *desired;
+        let decision = ensure_decision(&self.state.lock(), changed);
+        match decision {
+            EnsureDecision::Skip => {}
+            EnsureDecision::Spawn | EnsureDecision::Retry | EnsureDecision::Respawn => {
+                if decision == EnsureDecision::Respawn {
+                    if let ServerState::Alive { rpc, .. } = &*self.state.lock() {
+                        rpc.kill();
+                    }
+                }
+                *self.params.lock() = desired.clone();
+                // Only the Retry spawn consumes the budget — a params-
+                // changed or first spawn failing leaves it intact.
+                let _ = self.spawn_in_slot(decision == EnsureDecision::Retry).await;
+            }
+        }
+    }
+
+    /// The live pipe for one call, spawning lazily when the server was
+    /// never started (the spec's literal "spawn on first tool use" — a
+    /// reload-mid-run edge lands here). Caller must hold `gate`. Dead
+    /// servers error fast WITHOUT respawning — the retry belongs to the
+    /// next send's ensure, never inline (no restart loop).
+    async fn live_or_spawn(&self, server: &str, full_name: &str) -> Result<Arc<Rpc>, String> {
+        enum Step {
+            Call(Arc<Rpc>),
+            Spawn,
+        }
+        let step = {
+            let state = self.state.lock();
+            match &*state {
+                ServerState::Alive { rpc, tools } => {
+                    if tools.iter().any(|t| t.name == full_name) {
+                        Step::Call(Arc::clone(rpc))
+                    } else {
+                        return Err(format!("unknown tool {full_name:?}"));
+                    }
+                }
+                ServerState::NotSpawned => Step::Spawn,
+                ServerState::Dead { error, tools, .. } => {
+                    if tools.iter().any(|t| t.name == full_name) {
+                        return Err(format!(
+                            "mcp server {server:?} is dead ({error}) — it respawns on the next Ask"
+                        ));
+                    }
+                    return Err(format!("unknown tool {full_name:?}"));
+                }
+            }
+        };
+        match step {
+            Step::Call(rpc) => Ok(rpc),
+            Step::Spawn => {
+                let (rpc, tools) = self.spawn_in_slot(false).await?;
+                if tools.iter().any(|t| t.name == full_name) {
+                    Ok(rpc)
+                } else {
+                    Err(format!("unknown tool {full_name:?}"))
+                }
+            }
+        }
+    }
+}
+
+/// `mcp_status`'s per-server row — wire-shaped (the command serializes
+/// it); `state` is the settings badge vocabulary.
+pub(crate) struct McpServerStatus {
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
+    /// `alive` | `dead` | `not_spawned`.
+    pub state: &'static str,
+    /// The cached namespaced specs — non-empty only after a successful
+    /// handshake, kept through death so the UI still shows what the
+    /// server offers.
+    pub tools: Vec<ToolSpec>,
+    pub error: Option<String>,
+}
+
+/// The MCP lifecycle owner — `Arc`'d in `AppState` like `tools`/`memory`
+/// and shared into the registry. All interior-mutable; `&self` throughout.
+pub(crate) struct McpService {
+    servers: Mutex<HashMap<String, Arc<ServerSlot>>>,
+}
+
+impl McpService {
+    pub(crate) fn new() -> Self {
+        Self {
+            servers: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// The send-time reconcile: configured rows spawn lazily
+    /// (concurrently — one slow server must not serialize the others),
+    /// changed rows respawn, removed rows die. Never errors — per-server
+    /// outcomes live in the slots.
+    pub(crate) async fn ensure_all(&self, rows: &[McpServerPref], env_path: Option<&str>) {
+        // Drop slots whose server left the config — kill first so a
+        // removed server's child never lingers. Map lock before state
+        // lock, both synchronous.
+        {
+            let mut map = self.servers.lock();
+            let configured: std::collections::HashSet<&str> =
+                rows.iter().map(|r| r.name.as_str()).collect();
+            let removed: Vec<String> = map
+                .keys()
+                .filter(|k| !configured.contains(k.as_str()))
+                .cloned()
+                .collect();
+            for name in removed {
+                if let Some(slot) = map.remove(&name) {
+                    if let ServerState::Alive { rpc, .. } = &*slot.state.lock() {
+                        rpc.kill();
+                    }
+                }
+            }
+        }
+        let ensures: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                let desired = SpawnParams {
+                    row: row.clone(),
+                    env_path: env_path.map(str::to_string),
+                };
+                let slot = self
+                    .servers
+                    .lock()
+                    .entry(row.name.clone())
+                    .or_insert_with(|| Arc::new(ServerSlot::new(desired.clone())))
+                    .clone();
+                async move { slot.ensure_one(&desired).await }
+            })
+            .collect();
+        futures_util::future::join_all(ensures).await;
+    }
+
+    /// Live MCP specs for the advertised merge — ALIVE servers only: a
+    /// dead server's tools stay `is_known` (the cache survives) but are
+    /// never advertised to the model.
+    pub(crate) fn specs(&self) -> Vec<ToolSpec> {
+        self.servers
+            .lock()
+            .values()
+            .flat_map(|slot| match &*slot.state.lock() {
+                ServerState::Alive { tools, .. } => tools.clone(),
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+
+    /// `mcp:<server>:<tool>` names resolve while their cache survives —
+    /// alive OR dead (a dead server's calls error honestly instead of
+    /// falling to "unknown tool").
+    pub(crate) fn is_known(&self, name: &str) -> bool {
+        let Some((server, _tool)) = name
+            .strip_prefix("mcp:")
+            .and_then(|rest| rest.split_once(':'))
+        else {
+            return false;
+        };
+        let servers = self.servers.lock();
+        let Some(slot) = servers.get(server) else {
+            return false;
+        };
+        let state = slot.state.lock();
+        match &*state {
+            ServerState::Alive { tools, .. } | ServerState::Dead { tools, .. } => {
+                tools.iter().any(|t| t.name == name)
+            }
+            ServerState::NotSpawned => false,
+        }
+    }
+
+    /// One `tools/call` on a namespaced `mcp:<server>:<tool>` name — the
+    /// registry routes here without knowing anything about MCP. The
+    /// gate serializes the server's pipe; the call itself is bounded by
+    /// [`CALL_TIMEOUT`]. A transport failure kills + marks the server
+    /// dead (the in-flight error the spec calls for); server-error
+    /// responses and `isError` results leave it alive.
+    pub(crate) async fn execute(&self, name: &str, args: Value) -> Result<ToolOutput, String> {
+        let Some((server, tool)) = name
+            .strip_prefix("mcp:")
+            .and_then(|rest| rest.split_once(':'))
+        else {
+            return Err(format!("unknown tool {name:?}"));
+        };
+        let slot = self
+            .servers
+            .lock()
+            .get(server)
+            .cloned()
+            .ok_or_else(|| format!("unknown tool {name:?}"))?;
+        let _gate = slot.gate.lock().await;
+        let rpc = slot.live_or_spawn(server, name).await?;
+        let result = match tokio::time::timeout(
+            CALL_TIMEOUT,
+            rpc.call("tools/call", json!({ "name": tool, "arguments": args })),
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(_) => Err(RpcError::Transport(format!(
+                "the call did not answer within {}s",
+                CALL_TIMEOUT.as_secs()
+            ))),
+        };
+        match result {
+            Ok(value) => parse_call_result(&value),
+            // Error strings stay BARE — the loop's `execute_call` already
+            // wraps every error as `tool {name:?} failed: {e}`; the full
+            // namespaced name there carries the server identity.
+            Err(RpcError::Server(message)) => Err(message),
+            Err(RpcError::Transport(message)) => {
+                // The pipe is dead — mark the server so the next send's
+                // ensure respawns it exactly once. The cache rides along
+                // so `is_known` keeps resolving the names.
+                let tools = slot.cached_tools();
+                rpc.kill();
+                *slot.state.lock() = ServerState::Dead {
+                    retried: false,
+                    error: message.clone(),
+                    tools,
+                };
+                Err(message)
+            }
+        }
+    }
+
+    /// `mcp_reload` — kill every server, reset the retry budgets, then
+    /// run the same reconcile a send would. Configured rows come back
+    /// with a fresh `tools/list`; dead ones get a full new budget.
+    pub(crate) async fn reload(&self, rows: &[McpServerPref], env_path: Option<&str>) {
+        let slots: Vec<Arc<ServerSlot>> = self.servers.lock().values().cloned().collect();
+        for slot in slots {
+            let _gate = slot.gate.lock().await;
+            if let ServerState::Alive { rpc, .. } = &*slot.state.lock() {
+                rpc.kill();
+            }
+            *slot.state.lock() = ServerState::NotSpawned;
+        }
+        self.ensure_all(rows, env_path).await;
+    }
+
+    /// `mcp_status`'s read model — one row per CONFIGURED server (the
+    /// rows drive the list; a never-ensured server reports
+    /// `not_spawned`). Read-only: status never spawns.
+    pub(crate) fn status(&self, rows: &[McpServerPref]) -> Vec<McpServerStatus> {
+        rows.iter()
+            .map(|row| {
+                let fallback = || McpServerStatus {
+                    name: row.name.clone(),
+                    command: row.command.clone(),
+                    args: row.args.clone(),
+                    state: "not_spawned",
+                    tools: Vec::new(),
+                    error: None,
+                };
+                let servers = self.servers.lock();
+                let Some(slot) = servers.get(&row.name) else {
+                    return fallback();
+                };
+                let state = slot.state.lock();
+                match &*state {
+                    ServerState::Alive { tools, .. } => McpServerStatus {
+                        name: row.name.clone(),
+                        command: row.command.clone(),
+                        args: row.args.clone(),
+                        state: "alive",
+                        tools: tools.clone(),
+                        error: None,
+                    },
+                    ServerState::Dead { error, tools, .. } => McpServerStatus {
+                        name: row.name.clone(),
+                        command: row.command.clone(),
+                        args: row.args.clone(),
+                        state: "dead",
+                        tools: tools.clone(),
+                        error: Some(error.clone()),
+                    },
+                    ServerState::NotSpawned => fallback(),
+                }
+            })
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::McpServerPref;
     use serde_json::json;
+    use std::collections::BTreeMap;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     /// Wire an `Rpc` to a scripted peer over a duplex pair — the test
@@ -419,5 +1021,294 @@ mod tests {
         });
         rpc.notify("notifications/initialized").await.unwrap();
         server.await.unwrap();
+    }
+
+    // ------------------------------------------------------------------
+    // McpService lifecycle — real spawns of the python fixture; every
+    // test skips gracefully when python3 is absent.
+    // ------------------------------------------------------------------
+
+    /// `python3` on PATH? Probed once — dev machines have it; a minimal
+    /// CI image may not, and integration coverage must degrade, not fail.
+    fn python3_available() -> bool {
+        static HAVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *HAVE.get_or_init(|| {
+            std::process::Command::new("python3")
+                .arg("--version")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+        })
+    }
+
+    fn fake_row(name: &str) -> McpServerPref {
+        McpServerPref {
+            name: name.into(),
+            command: "python3".into(),
+            args: vec![format!(
+                "{}/tests/fixtures/fake_mcp_server.py",
+                env!("CARGO_MANIFEST_DIR")
+            )],
+            env: BTreeMap::new(),
+        }
+    }
+
+    fn row(name: &str, command: &str) -> McpServerPref {
+        McpServerPref {
+            name: name.into(),
+            command: command.into(),
+            args: vec![],
+            env: BTreeMap::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn handshake_spawns_lazily_and_caches_namespaced_tools() {
+        if !python3_available() {
+            eprintln!("python3 missing — skipping");
+            return;
+        }
+        let svc = McpService::new();
+        // Nothing spawned before the first ensure — status reads the
+        // config rows without touching the lifecycle.
+        let rows = vec![fake_row("fake")];
+        let before = svc.status(&rows);
+        assert_eq!(before[0].state, "not_spawned");
+        assert!(svc.specs().is_empty());
+
+        svc.ensure_all(&rows, None).await;
+        let specs = svc.specs();
+        let names: Vec<&str> = specs.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["mcp:fake:echo", "mcp:fake:fail", "mcp:fake:die"]);
+        let echo = &specs[0];
+        assert_eq!(echo.description, "Echo back the text argument.");
+        assert!(echo.parameters["properties"]["text"].is_object());
+        assert!(svc.is_known("mcp:fake:echo"));
+        assert!(!svc.is_known("mcp:fake:nope"));
+        assert!(!svc.is_known("echo"));
+        let after = svc.status(&rows);
+        assert_eq!(after[0].state, "alive");
+        assert_eq!(after[0].tools.len(), 3);
+        assert!(after[0].error.is_none());
+    }
+
+    #[tokio::test]
+    async fn execute_echoes_and_iserror_does_not_kill_the_server() {
+        if !python3_available() {
+            eprintln!("python3 missing — skipping");
+            return;
+        }
+        let svc = McpService::new();
+        let rows = vec![fake_row("fake")];
+        svc.ensure_all(&rows, None).await;
+
+        let out = svc
+            .execute("mcp:fake:echo", json!({"text": "hello"}))
+            .await
+            .unwrap();
+        assert_eq!(out.content, "hello");
+        assert!(out.image_jpeg.is_none());
+
+        // isError → Err, but the server is a live tool-level failure —
+        // a following call still works.
+        let err = svc.execute("mcp:fake:fail", json!({})).await.unwrap_err();
+        assert!(err.contains("boom"), "{err}");
+        assert_eq!(svc.status(&rows)[0].state, "alive");
+        let out = svc
+            .execute("mcp:fake:echo", json!({"text": "still alive"}))
+            .await
+            .unwrap();
+        assert_eq!(out.content, "still alive");
+    }
+
+    #[tokio::test]
+    async fn child_death_errors_in_flight_and_respawns_once_on_ensure() {
+        if !python3_available() {
+            eprintln!("python3 missing — skipping");
+            return;
+        }
+        let svc = McpService::new();
+        let rows = vec![fake_row("fake")];
+        svc.ensure_all(&rows, None).await;
+
+        // `die` kills the child mid-call — the in-flight call errors,
+        // the server marks dead but its cache survives for is_known.
+        let err = svc.execute("mcp:fake:die", json!({})).await.unwrap_err();
+        assert!(err.contains("pipe"), "{err}");
+        let dead = svc.status(&rows);
+        assert_eq!(dead[0].state, "dead");
+        assert!(dead[0].error.is_some());
+        assert_eq!(dead[0].tools.len(), 3, "the cache survives death");
+        assert!(svc.is_known("mcp:fake:echo"), "dead but still known");
+        assert!(svc.specs().is_empty(), "dead servers never advertise");
+
+        // Calls hitting the dead server error fast WITHOUT respawning —
+        // the retry belongs to the next send's ensure.
+        let err = svc.execute("mcp:fake:echo", json!({"text": "x"})).await.unwrap_err();
+        assert!(err.contains("dead"), "{err}");
+        assert_eq!(svc.status(&rows)[0].state, "dead");
+
+        // The next send's ensure is the single automatic retry.
+        svc.ensure_all(&rows, None).await;
+        assert_eq!(svc.status(&rows)[0].state, "alive");
+        let out = svc
+            .execute("mcp:fake:echo", json!({"text": "back"}))
+            .await
+            .unwrap();
+        assert_eq!(out.content, "back");
+    }
+
+    #[tokio::test]
+    async fn spawn_failure_marks_dead_and_retry_budget_is_single() {
+        if !python3_available() {
+            eprintln!("python3 missing — skipping");
+            return;
+        }
+        let svc = McpService::new();
+        let rows = vec![row("ghost", "marvis-no-such-binary-xyz")];
+        svc.ensure_all(&rows, None).await;
+        let dead = svc.status(&rows);
+        assert_eq!(dead[0].state, "dead");
+        assert!(dead[0].error.is_some());
+        assert!(dead[0].tools.is_empty());
+
+        // Second ensure consumes the single retry (spawn fails again —
+        // still dead); third ensure is a no-op — the budget is spent.
+        svc.ensure_all(&rows, None).await;
+        assert_eq!(svc.status(&rows)[0].state, "dead");
+        svc.ensure_all(&rows, None).await;
+        assert_eq!(svc.status(&rows)[0].state, "dead");
+        // A config change re-arms: same name, fixed command respawns.
+        let fixed = vec![fake_row("ghost")];
+        svc.ensure_all(&fixed, None).await;
+        assert_eq!(svc.status(&fixed)[0].state, "alive");
+    }
+
+    #[tokio::test]
+    async fn reload_respawns_and_removed_servers_die() {
+        if !python3_available() {
+            eprintln!("python3 missing — skipping");
+            return;
+        }
+        let svc = McpService::new();
+        let rows = vec![fake_row("fake")];
+        svc.ensure_all(&rows, None).await;
+        assert_eq!(svc.status(&rows)[0].state, "alive");
+
+        // Reload keeps the row and comes back alive with fresh tools.
+        svc.reload(&rows, None).await;
+        assert_eq!(svc.status(&rows)[0].state, "alive");
+        assert_eq!(svc.status(&rows)[0].tools.len(), 3);
+
+        // A row leaving the config dies on the next ensure — its slot
+        // disappears and the name stops resolving.
+        svc.ensure_all(&[], None).await;
+        assert!(!svc.is_known("mcp:fake:echo"));
+        assert!(svc.specs().is_empty());
+    }
+
+    #[tokio::test]
+    async fn unknown_and_malformed_names_error_before_any_spawn() {
+        let svc = McpService::new();
+        assert!(svc.execute("mcp:nope:echo", json!({})).await.is_err());
+        assert!(svc.execute("mcp:no-second-colon", json!({})).await.is_err());
+        assert!(svc.execute("echo", json!({})).await.is_err());
+    }
+
+    // ------------------------------------------------------------------
+    // Pure state-machine + parsing units.
+    // ------------------------------------------------------------------
+
+    // NOTE: `#[tokio::test]`, not `#[test]` — constructing the fixture
+    // `Rpc` spawns the reader task, which panics outside a runtime.
+    #[tokio::test]
+    async fn ensure_decision_matrix() {
+        let alive = ServerState::Alive {
+            rpc: Arc::new(Rpc::new(
+                tokio::io::sink(),
+                BufReader::new(tokio::io::empty()),
+                None,
+            )),
+            tools: vec![],
+        };
+        assert_eq!(ensure_decision(&alive, false), EnsureDecision::Skip);
+        assert_eq!(ensure_decision(&alive, true), EnsureDecision::Respawn);
+        assert_eq!(
+            ensure_decision(&ServerState::NotSpawned, false),
+            EnsureDecision::Spawn
+        );
+        assert_eq!(
+            ensure_decision(&ServerState::NotSpawned, true),
+            EnsureDecision::Spawn
+        );
+        let dead_fresh = ServerState::Dead {
+            retried: false,
+            error: "x".into(),
+            tools: vec![],
+        };
+        assert_eq!(ensure_decision(&dead_fresh, false), EnsureDecision::Retry);
+        assert_eq!(ensure_decision(&dead_fresh, true), EnsureDecision::Spawn);
+        let dead_spent = ServerState::Dead {
+            retried: true,
+            error: "x".into(),
+            tools: vec![],
+        };
+        assert_eq!(ensure_decision(&dead_spent, false), EnsureDecision::Skip);
+        assert_eq!(ensure_decision(&dead_spent, true), EnsureDecision::Spawn);
+    }
+
+    #[test]
+    fn parse_tools_list_namespaces_and_drops_malformed() {
+        let result = json!({
+            "tools": [
+                {"name": "read_file", "description": "Read.", "inputSchema": {"type": "object", "properties": {}}},
+                {"name": "no_schema"},
+                {"name": "bad:colon"},
+                {"noname": true}
+            ]
+        });
+        let tools = parse_tools_list("fs", &result).unwrap();
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools[0].name, "mcp:fs:read_file");
+        assert_eq!(tools[0].description, "Read.");
+        assert_eq!(tools[1].name, "mcp:fs:no_schema");
+        assert_eq!(tools[1].description, "");
+        assert_eq!(tools[1].parameters["type"], "object");
+        assert!(parse_tools_list("fs", &json!({"nope": 1})).is_err());
+    }
+
+    #[test]
+    fn parse_call_result_concatenates_text_and_maps_iserror() {
+        let ok = parse_call_result(&json!({
+            "content": [
+                {"type": "text", "text": "one"},
+                {"type": "text", "text": "two"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(ok.content, "one\n\ntwo");
+        assert!(ok.image_jpeg.is_none());
+
+        let noted = parse_call_result(&json!({
+            "content": [
+                {"type": "text", "text": "head"},
+                {"type": "image", "data": "..."}
+            ]
+        }))
+        .unwrap();
+        assert!(noted.content.contains("head"));
+        assert!(noted.content.contains("1 non-text content block(s) omitted"));
+
+        let err = parse_call_result(&json!({
+            "content": [{"type": "text", "text": "boom"}],
+            "isError": true
+        }))
+        .unwrap_err();
+        assert_eq!(err, "boom");
+
+        let empty = parse_call_result(&json!({})).unwrap();
+        assert_eq!(empty.content, "");
     }
 }

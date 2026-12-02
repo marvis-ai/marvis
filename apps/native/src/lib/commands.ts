@@ -413,6 +413,34 @@ export const toolSetDisabled = (name: string, disabled: boolean) =>
 export const toolSetGrant = (name: string, granted: boolean) =>
   invoke<Config>('tool_set_grant', { name, granted });
 
+/** `mcp_status`/`mcp_reload` per-tool row — a cached namespaced MCP
+ *  tool with its grant state merged server-side. */
+export interface McpToolStatus {
+  name: string;
+  description: string;
+  granted: boolean;
+}
+
+/** `mcp_status`/`mcp_reload` per-server row — `state` drives the
+ *  badge: `alive` (tools cached), `dead` (error carried, cache kept),
+ *  `not_spawned` (never needed yet — servers spawn lazily). */
+export interface McpServerStatus {
+  name: string;
+  command: string;
+  args: string[];
+  state: 'alive' | 'dead' | 'not_spawned';
+  error: string | null;
+  tools: McpToolStatus[];
+}
+
+/** Per-configured-server runtime state — read-only, never spawns. */
+export const mcpStatus = () => invoke<{ servers: McpServerStatus[] }>('mcp_status');
+
+/** Kill + respawn every server and refresh its tools — the recovery
+ *  path after editing rows or un-wedging a dead server. Resolves to
+ *  the same payload as `mcpStatus`. */
+export const mcpReload = () => invoke<{ servers: McpServerStatus[] }>('mcp_reload');
+
 // ---------------------------------------------------------------------------
 // ask
 // ---------------------------------------------------------------------------

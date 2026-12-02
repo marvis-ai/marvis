@@ -391,6 +391,8 @@ pub fn run() {
             tools_status,
             tool_set_disabled,
             tool_set_grant,
+            mcp_status,
+            mcp_reload,
             config_get,
             config_set,
             log_js,

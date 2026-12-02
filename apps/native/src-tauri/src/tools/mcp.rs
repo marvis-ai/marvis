@@ -35,7 +35,10 @@ impl std::fmt::Display for RpcError {
 /// One frame = one compact JSON object + `\n`. Newline-delimited
 /// JSON-RPC — no Content-Length headers (the stdio framing MCP's
 /// newline mode uses).
-async fn write_frame(writer: &mut (dyn AsyncWrite + Unpin), frame: &Value) -> Result<(), String> {
+async fn write_frame(
+    writer: &mut (dyn AsyncWrite + Unpin + Send),
+    frame: &Value,
+) -> Result<(), String> {
     let mut bytes = serde_json::to_vec(frame).map_err(|e| e.to_string())?;
     bytes.push(b'\n');
     writer
@@ -65,6 +68,7 @@ where
     let mut line = String::new();
     loop {
         line.clear();
+        // Minor-1 deferral: a malicious peer can grow this line buffer unboundedly.
         match reader.read_line(&mut line).await {
             Ok(0) => break, // EOF — the child closed stdout (dead or exiting)
             Ok(_) => {
@@ -89,6 +93,7 @@ where
                     continue;
                 };
                 if let Some(err) = msg.get("error").filter(|e| !e.is_null()) {
+                    // Minor-3 accepted residual: server error text is not env-redacted (plaintext-config threat model).
                     let message = err
                         .get("message")
                         .and_then(Value::as_str)
@@ -217,6 +222,13 @@ impl Rpc {
             .map_err(RpcError::Transport)
     }
 
+    /// Whether the reader loop has seen EOF or a read failure. The
+    /// lifecycle uses this to reconcile servers that die while idle —
+    /// without an in-flight call nothing else observes the corpse.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
     /// Kill the child process (no-op for pipe transports or an
     /// already-taken child). `start_kill` is synchronous — the reap
     /// finishes in the background, and the stdout EOF it causes is what
@@ -233,8 +245,9 @@ impl Rpc {
 // first use (never at startup), one child per configured row, kept alive
 // and reused across sends. Death semantics (spec): the in-flight call
 // errors, the server marks dead, and the next send's `ensure_all` makes
-// exactly ONE respawn attempt per distinct spawn params — no restart
-// loop; `mcp_reload` (or a config/PATH change) re-arms the budget.
+// exactly ONE respawn attempt per distinct spawn params, consumed when
+// attempted — no restart loop; `mcp_reload` (or a config/PATH change)
+// re-arms the budget.
 //
 // Lock discipline: `servers` (the map) is taken for sync lookups only
 // and always BEFORE a slot's `state`; a slot's tokio `gate` serializes
@@ -276,14 +289,30 @@ enum ServerState {
     NotSpawned,
     /// Handshake done; `rpc` is the live pipe, `tools` the cached list.
     Alive { rpc: Arc<Rpc>, tools: Vec<ToolSpec> },
-    /// Spawn failed or the child died. `retried` = the single automatic
-    /// respawn for the current params has been consumed — further sends
-    /// don't retry (no restart loop) until reload or a params change.
-    Dead {
-        retried: bool,
-        error: String,
-        tools: Vec<ToolSpec>,
-    },
+    /// Spawn failed or the child died; the retry budget lives with the
+    /// params, not here, so a successful retry can't silently re-arm it.
+    Dead { error: String, tools: Vec<ToolSpec> },
+    /// Terminal tombstone for a slot whose config row was removed. The
+    /// state lock makes removal atomic against spawn publication.
+    Removed,
+}
+
+/// The tool cache preserved across a death transition — alive or dead
+/// both carry it; `NotSpawned` and a removal tombstone have none.
+fn tool_cache(state: &ServerState) -> Vec<ToolSpec> {
+    match state {
+        ServerState::Alive { tools, .. } | ServerState::Dead { tools, .. } => tools.clone(),
+        ServerState::NotSpawned | ServerState::Removed => Vec::new(),
+    }
+}
+
+/// The params of the last spawn attempt plus the automatic-respawn
+/// budget for exactly those params. Keeping both in one leaf lock makes
+/// the budget params-keyed: a params change resets it, `reload` resets
+/// it explicitly, and a Retry marks it consumed before the attempt.
+struct SpawnBookkeeping {
+    current: SpawnParams,
+    retry_consumed: bool,
 }
 
 /// What one ensure pass does with one server — the spawn/no-spawn
@@ -296,18 +325,23 @@ enum EnsureDecision {
     Respawn,
     /// Plain spawn — first use, post-reload, or a params change out of `Dead`.
     Spawn,
-    /// The one automatic retry a death earns — failure consumes the budget.
+    /// The one automatic retry a death earns — attempting it consumes the budget.
     Retry,
 }
 
-fn ensure_decision(state: &ServerState, params_changed: bool) -> EnsureDecision {
-    match (state, params_changed) {
-        (ServerState::Alive { .. }, true) => EnsureDecision::Respawn,
-        (ServerState::Alive { .. }, false) => EnsureDecision::Skip,
-        (ServerState::NotSpawned, _) => EnsureDecision::Spawn,
-        (ServerState::Dead { retried: true, .. }, false) => EnsureDecision::Skip,
-        (ServerState::Dead { retried: false, .. }, false) => EnsureDecision::Retry,
-        (ServerState::Dead { .. }, true) => EnsureDecision::Spawn,
+fn ensure_decision(
+    state: &ServerState,
+    params_changed: bool,
+    retry_consumed: bool,
+) -> EnsureDecision {
+    match (state, params_changed, retry_consumed) {
+        (ServerState::Alive { .. }, true, _) => EnsureDecision::Respawn,
+        (ServerState::Alive { .. }, false, _) => EnsureDecision::Skip,
+        (ServerState::NotSpawned, _, _) => EnsureDecision::Spawn,
+        (ServerState::Removed, _, _) => EnsureDecision::Skip,
+        (ServerState::Dead { .. }, true, _) => EnsureDecision::Spawn,
+        (ServerState::Dead { .. }, false, false) => EnsureDecision::Retry,
+        (ServerState::Dead { .. }, false, true) => EnsureDecision::Skip,
     }
 }
 
@@ -410,6 +444,7 @@ async fn handshake_inner(params: &SpawnParams) -> Result<(Arc<Rpc>, Vec<ToolSpec
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
+        // Important-3 deferral: kill_on_drop reaps only the direct child, not npx grandchildren.
         .kill_on_drop(true);
     if let Some(path) = &params.env_path {
         // A GUI-launched app inherits the bare system PATH — the
@@ -446,6 +481,7 @@ async fn handshake_inner(params: &SpawnParams) -> Result<(Arc<Rpc>, Vec<ToolSpec
     if let Some(stderr) = child.stderr.take() {
         let name = row.name.clone();
         tokio::spawn(async move {
+            // Minor-1 deferral: stderr line buffering is likewise unbounded.
             let mut lines = tokio::io::BufReader::new(stderr).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 log::debug!("mcp[{name}] stderr: {line}");
@@ -480,9 +516,10 @@ async fn handshake_inner(params: &SpawnParams) -> Result<(Arc<Rpc>, Vec<ToolSpec
 struct ServerSlot {
     gate: tokio::sync::Mutex<()>,
     state: Mutex<ServerState>,
-    /// The params of the last spawn attempt/success — compared against
-    /// each ensure's desired params (`!=` = config/PATH change).
-    params: Mutex<SpawnParams>,
+    /// The params of the last spawn attempt/success plus the
+    /// params-keyed retry budget — compared against each ensure's
+    /// desired params (`!=` = config/PATH change).
+    params: Mutex<SpawnBookkeeping>,
 }
 
 impl ServerSlot {
@@ -490,41 +527,120 @@ impl ServerSlot {
         Self {
             gate: tokio::sync::Mutex::new(()),
             state: Mutex::new(ServerState::NotSpawned),
-            params: Mutex::new(params),
+            params: Mutex::new(SpawnBookkeeping {
+                current: params,
+                retry_consumed: false,
+            }),
         }
     }
 
-    /// The cache preserved across a death transition — alive or dead
-    /// both carry it; `NotSpawned` has none.
-    fn cached_tools(&self) -> Vec<ToolSpec> {
-        match &*self.state.lock() {
-            ServerState::Alive { tools, .. } | ServerState::Dead { tools, .. } => tools.clone(),
-            ServerState::NotSpawned => Vec::new(),
+    /// Compare and store the desired params. A change re-arms the retry
+    /// budget in the same synchronous critical section, keeping the
+    /// budget keyed to exactly one params value.
+    fn sync_params(&self, desired: &SpawnParams) -> (bool, bool) {
+        let mut params = self.params.lock();
+        let changed = params.current != *desired;
+        if changed {
+            params.current = desired.clone();
+            params.retry_consumed = false;
         }
+        (changed, params.retry_consumed)
+    }
+
+    /// Mark a dead transport without disturbing a removal tombstone.
+    /// The cache rides along so `is_known` keeps resolving names for an
+    /// honest "server is dead" error.
+    fn mark_dead(&self, error: String) {
+        let mut state = self.state.lock();
+        if matches!(&*state, ServerState::Removed) {
+            return;
+        }
+        let tools = tool_cache(&state);
+        *state = ServerState::Dead { error, tools };
+    }
+
+    /// Terminal removal tombstone. Taking `state` here is what closes
+    /// the spawn-publication race: either publication happens first (and
+    /// the live rpc returned here is killed) or removal happens first
+    /// (and publication sees `Removed` and aborts).
+    fn mark_removed(&self) -> Option<Arc<Rpc>> {
+        let mut state = self.state.lock();
+        let rpc = match &*state {
+            ServerState::Alive { rpc, .. } => Some(Arc::clone(rpc)),
+            _ => None,
+        };
+        *state = ServerState::Removed;
+        rpc
+    }
+
+    /// Convert an enum-Alive corpse into `Dead` before ensure decides.
+    /// Idle death flips only `Rpc::closed`; without this reconcile the
+    /// state machine would keep skipping the server as if it were live.
+    fn reconcile_closed(&self) {
+        let mut state = self.state.lock();
+        let tools = match &*state {
+            ServerState::Alive { rpc, tools } if rpc.is_closed() => Some(tools.clone()),
+            _ => None,
+        };
+        if let Some(tools) = tools {
+            *state = ServerState::Dead {
+                error: "the server closed the pipe".to_string(),
+                tools,
+            };
+        }
+    }
+
+    /// Whether this exact rpc is still the live, non-removed transport.
+    /// `execute` checks it at the call-issuance linearization point.
+    fn call_authorized(&self, rpc: &Arc<Rpc>) -> bool {
+        matches!(
+            &*self.state.lock(),
+            ServerState::Alive { rpc: current, .. } if Arc::ptr_eq(current, rpc)
+        )
     }
 
     /// Spawn per the slot's stored params and swap the state — the one
     /// write side every spawn path (ensure, lazy execute, reload)
-    /// shares. Caller must hold `gate`. Failure lands the server in
-    /// `Dead` with `retried` exactly as the decision computed it —
-    /// `true` only when THIS spawn was the single automatic retry.
-    async fn spawn_in_slot(&self, retried_on_failure: bool) -> Result<(Arc<Rpc>, Vec<ToolSpec>), String> {
-        let params = self.params.lock().clone();
+    /// shares. Caller must hold `gate`. `consume_retry` is applied BEFORE
+    /// the attempt: success or failure, the one automatic respawn for
+    /// these params is spent once attempted.
+    async fn spawn_in_slot(
+        &self,
+        consume_retry: bool,
+    ) -> Result<(Arc<Rpc>, Vec<ToolSpec>), String> {
+        let params = {
+            let mut params = self.params.lock();
+            if consume_retry {
+                params.retry_consumed = true;
+            }
+            params.current.clone()
+        };
         match handshake(&params).await {
             Ok((rpc, tools)) => {
-                *self.state.lock() = ServerState::Alive {
+                let mut state = self.state.lock();
+                if matches!(&*state, ServerState::Removed) {
+                    drop(state);
+                    rpc.kill();
+                    return Err(format!(
+                        "server {:?} was removed during spawn",
+                        params.row.name
+                    ));
+                }
+                *state = ServerState::Alive {
                     rpc: Arc::clone(&rpc),
                     tools: tools.clone(),
                 };
                 Ok((rpc, tools))
             }
             Err(error) => {
-                let tools = self.cached_tools();
-                *self.state.lock() = ServerState::Dead {
-                    retried: retried_on_failure,
-                    error: error.clone(),
-                    tools,
-                };
+                let mut state = self.state.lock();
+                if !matches!(&*state, ServerState::Removed) {
+                    let tools = tool_cache(&state);
+                    *state = ServerState::Dead {
+                        error: error.clone(),
+                        tools,
+                    };
+                }
                 Err(error)
             }
         }
@@ -537,25 +653,48 @@ impl ServerSlot {
     async fn ensure_one(self: &Arc<Self>, desired: &SpawnParams) {
         // Cheap pre-check outside the gate — the under-gate re-check is
         // authoritative (a concurrent ensure may have reconciled first).
-        // Each leaf lock is taken and dropped in turn, never nested.
-        let changed = *self.params.lock() != *desired;
-        if ensure_decision(&self.state.lock(), changed) == EnsureDecision::Skip {
+        // Each leaf lock is taken and dropped in turn, never nested. A
+        // closed pipe is never a Skip: the corpse must be reconciled.
+        let (changed, retry_consumed) = {
+            let params = self.params.lock();
+            (params.current != *desired, params.retry_consumed)
+        };
+        let skip = {
+            let state = self.state.lock();
+            match &*state {
+                ServerState::Alive { rpc, .. } if rpc.is_closed() => false,
+                _ => ensure_decision(&state, changed, retry_consumed) == EnsureDecision::Skip,
+            }
+        };
+        if skip {
             return;
         }
         let _gate = self.gate.lock().await;
-        let changed = *self.params.lock() != *desired;
-        let decision = ensure_decision(&self.state.lock(), changed);
+        // Idle death is reconciled inside the lifecycle gate and BEFORE
+        // the decision, so the same ensure can spend the one retry.
+        self.reconcile_closed();
+        let (changed, retry_consumed) = self.sync_params(desired);
+        let decision = {
+            let state = self.state.lock();
+            ensure_decision(&state, changed, retry_consumed)
+        };
         match decision {
             EnsureDecision::Skip => {}
             EnsureDecision::Spawn | EnsureDecision::Retry | EnsureDecision::Respawn => {
                 if decision == EnsureDecision::Respawn {
-                    if let ServerState::Alive { rpc, .. } = &*self.state.lock() {
+                    let rpc = {
+                        let state = self.state.lock();
+                        match &*state {
+                            ServerState::Alive { rpc, .. } => Some(Arc::clone(rpc)),
+                            _ => None,
+                        }
+                    };
+                    if let Some(rpc) = rpc {
                         rpc.kill();
                     }
                 }
-                *self.params.lock() = desired.clone();
-                // Only the Retry spawn consumes the budget — a params-
-                // changed or first spawn failing leaves it intact.
+                // `sync_params` already stored the attempt's params; only
+                // the Retry spawn consumes the params-keyed budget.
                 let _ = self.spawn_in_slot(decision == EnsureDecision::Retry).await;
             }
         }
@@ -582,13 +721,16 @@ impl ServerSlot {
                     }
                 }
                 ServerState::NotSpawned => Step::Spawn,
-                ServerState::Dead { error, tools, .. } => {
+                ServerState::Dead { error, tools } => {
                     if tools.iter().any(|t| t.name == full_name) {
                         return Err(format!(
                             "mcp server {server:?} is dead ({error}) — it respawns on the next Ask"
                         ));
                     }
                     return Err(format!("unknown tool {full_name:?}"));
+                }
+                ServerState::Removed => {
+                    return Err(format!("mcp server {server:?} was removed"));
                 }
             }
         };
@@ -639,9 +781,9 @@ impl McpService {
     /// changed rows respawn, removed rows die. Never errors — per-server
     /// outcomes live in the slots.
     pub(crate) async fn ensure_all(&self, rows: &[McpServerPref], env_path: Option<&str>) {
-        // Drop slots whose server left the config — kill first so a
-        // removed server's child never lingers. Map lock before state
-        // lock, both synchronous.
+        // Drop slots whose server left the config — tombstone first so an
+        // in-progress lazy spawn can't publish afterward, then kill any
+        // already-live child. Map lock before state lock, both synchronous.
         {
             let mut map = self.servers.lock();
             let configured: std::collections::HashSet<&str> =
@@ -653,7 +795,7 @@ impl McpService {
                 .collect();
             for name in removed {
                 if let Some(slot) = map.remove(&name) {
-                    if let ServerState::Alive { rpc, .. } = &*slot.state.lock() {
+                    if let Some(rpc) = slot.mark_removed() {
                         rpc.kill();
                     }
                 }
@@ -686,7 +828,7 @@ impl McpService {
             .lock()
             .values()
             .flat_map(|slot| match &*slot.state.lock() {
-                ServerState::Alive { tools, .. } => tools.clone(),
+                ServerState::Alive { rpc, tools } if !rpc.is_closed() => tools.clone(),
                 _ => Vec::new(),
             })
             .collect()
@@ -711,7 +853,7 @@ impl McpService {
             ServerState::Alive { tools, .. } | ServerState::Dead { tools, .. } => {
                 tools.iter().any(|t| t.name == name)
             }
-            ServerState::NotSpawned => false,
+            ServerState::NotSpawned | ServerState::Removed => false,
         }
     }
 
@@ -736,6 +878,12 @@ impl McpService {
             .ok_or_else(|| format!("unknown tool {name:?}"))?;
         let _gate = slot.gate.lock().await;
         let rpc = slot.live_or_spawn(server, name).await?;
+        // Removal can land while a lazy spawn handshakes or just after it
+        // publishes. This tombstone check is the issuance linearization
+        // point; a removal after it kills the pipe and fails the call.
+        if !slot.call_authorized(&rpc) {
+            return Err(format!("mcp server {server:?} is no longer live"));
+        }
         let result = match tokio::time::timeout(
             CALL_TIMEOUT,
             rpc.call("tools/call", json!({ "name": tool, "arguments": args })),
@@ -758,13 +906,8 @@ impl McpService {
                 // The pipe is dead — mark the server so the next send's
                 // ensure respawns it exactly once. The cache rides along
                 // so `is_known` keeps resolving the names.
-                let tools = slot.cached_tools();
                 rpc.kill();
-                *slot.state.lock() = ServerState::Dead {
-                    retried: false,
-                    error: message.clone(),
-                    tools,
-                };
+                slot.mark_dead(message.clone());
                 Err(message)
             }
         }
@@ -775,12 +918,47 @@ impl McpService {
     /// with a fresh `tools/list`; dead ones get a full new budget.
     pub(crate) async fn reload(&self, rows: &[McpServerPref], env_path: Option<&str>) {
         let slots: Vec<Arc<ServerSlot>> = self.servers.lock().values().cloned().collect();
-        for slot in slots {
-            let _gate = slot.gate.lock().await;
-            if let ServerState::Alive { rpc, .. } = &*slot.state.lock() {
+        // Preempt wedged calls BEFORE waiting on any lifecycle gate: an
+        // in-flight tools/call holds its server gate for the whole call,
+        // and killing its pipe is what makes that gate release promptly.
+        for slot in &slots {
+            let rpc = {
+                let state = slot.state.lock();
+                match &*state {
+                    ServerState::Alive { rpc, .. } => Some(Arc::clone(rpc)),
+                    _ => None,
+                }
+            };
+            if let Some(rpc) = rpc {
                 rpc.kill();
             }
-            *slot.state.lock() = ServerState::NotSpawned;
+        }
+        for slot in slots {
+            let _gate = slot.gate.lock().await;
+            // A spawn that was already in progress may have published while
+            // this reload waited for the gate; kill that late child too.
+            let rpc = {
+                let state = slot.state.lock();
+                match &*state {
+                    ServerState::Alive { rpc, .. } => Some(Arc::clone(rpc)),
+                    _ => None,
+                }
+            };
+            if let Some(rpc) = rpc {
+                rpc.kill();
+            }
+            let reset = {
+                let mut state = slot.state.lock();
+                if matches!(&*state, ServerState::Removed) {
+                    false
+                } else {
+                    *state = ServerState::NotSpawned;
+                    true
+                }
+            };
+            if reset {
+                slot.params.lock().retry_consumed = false;
+            }
         }
         self.ensure_all(rows, env_path).await;
     }
@@ -805,6 +983,14 @@ impl McpService {
                 };
                 let state = slot.state.lock();
                 match &*state {
+                    ServerState::Alive { rpc, tools } if rpc.is_closed() => McpServerStatus {
+                        name: row.name.clone(),
+                        command: row.command.clone(),
+                        args: row.args.clone(),
+                        state: "dead",
+                        tools: tools.clone(),
+                        error: Some("the server closed the pipe".to_string()),
+                    },
                     ServerState::Alive { tools, .. } => McpServerStatus {
                         name: row.name.clone(),
                         command: row.command.clone(),
@@ -821,7 +1007,7 @@ impl McpService {
                         tools: tools.clone(),
                         error: Some(error.clone()),
                     },
-                    ServerState::NotSpawned => fallback(),
+                    ServerState::NotSpawned | ServerState::Removed => fallback(),
                 }
             })
             .collect()
@@ -834,6 +1020,9 @@ mod tests {
     use crate::config::McpServerPref;
     use serde_json::json;
     use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::AtomicU32;
+    use std::time::Duration;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     /// Wire an `Rpc` to a scripted peer over a duplex pair — the test
@@ -1064,6 +1253,90 @@ mod tests {
         }
     }
 
+    fn fake_row_mode(name: &str, mode: &str) -> McpServerPref {
+        let mut row = fake_row(name);
+        row.args.push(mode.into());
+        row
+    }
+
+    fn slow_fake_row(name: &str, sentinel: &Path) -> McpServerPref {
+        let mut row = fake_row_mode(name, "slow-list");
+        row.args.push(sentinel.to_string_lossy().into_owned());
+        row
+    }
+
+    fn test_temp_dir() -> PathBuf {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "marvis-mcp-test-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn slot(svc: &McpService, server: &str) -> Option<Arc<ServerSlot>> {
+        svc.servers.lock().get(server).cloned()
+    }
+
+    fn transport_closed(svc: &McpService, server: &str) -> bool {
+        let Some(slot) = slot(svc, server) else {
+            return false;
+        };
+        let state = slot.state.lock();
+        match &*state {
+            ServerState::Alive { rpc, .. } => rpc.is_closed(),
+            _ => false,
+        }
+    }
+
+    fn slot_is_dead(svc: &McpService, server: &str) -> bool {
+        let Some(slot) = slot(svc, server) else {
+            return false;
+        };
+        let state = slot.state.lock();
+        matches!(&*state, ServerState::Dead { .. })
+    }
+
+    fn gate_is_locked(svc: &McpService, server: &str) -> bool {
+        let Some(slot) = slot(svc, server) else {
+            return false;
+        };
+        let guard = slot.gate.try_lock();
+        guard.is_err()
+    }
+
+    async fn wait_for_transport_closed(svc: &McpService, server: &str) {
+        for _ in 0..200 {
+            if transport_closed(svc, server) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("transport for {server} did not close");
+    }
+
+    async fn wait_for_gate_locked(svc: &McpService, server: &str) {
+        for _ in 0..200 {
+            if gate_is_locked(svc, server) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("gate for {server} was never held");
+    }
+
+    async fn wait_for_file(path: &Path) {
+        for _ in 0..200 {
+            if path.exists() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("fixture sentinel {} never appeared", path.display());
+    }
+
     #[tokio::test]
     async fn handshake_spawns_lazily_and_caches_namespaced_tools() {
         if !python3_available() {
@@ -1161,6 +1434,74 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn successful_respawn_consumes_retry_budget() {
+        if !python3_available() {
+            eprintln!("python3 missing — skipping");
+            return;
+        }
+        let svc = McpService::new();
+        let rows = vec![fake_row("fake")];
+        svc.ensure_all(&rows, None).await;
+
+        // First death earns exactly one automatic retry, and attempting it
+        // consumes the budget even though the respawn succeeds.
+        let err = svc.execute("mcp:fake:die", json!({})).await.unwrap_err();
+        assert!(err.contains("pipe"), "{err}");
+        svc.ensure_all(&rows, None).await;
+        assert_eq!(svc.status(&rows)[0].state, "alive");
+
+        // The respawned server dies again: unchanged params must NOT earn
+        // another respawn. This is the die→respawn→die loop regression.
+        let err = svc.execute("mcp:fake:die", json!({})).await.unwrap_err();
+        assert!(err.contains("pipe"), "{err}");
+        svc.ensure_all(&rows, None).await;
+        assert_eq!(svc.status(&rows)[0].state, "dead");
+        assert!(svc.specs().is_empty());
+    }
+
+    #[tokio::test]
+    async fn idle_death_after_handshake_is_reconciled_and_not_advertised() {
+        if !python3_available() {
+            eprintln!("python3 missing — skipping");
+            return;
+        }
+        let svc = McpService::new();
+        let rows = vec![fake_row_mode("fake", "exit-after-list")];
+        svc.ensure_all(&rows, None).await;
+        wait_for_transport_closed(&svc, "fake").await;
+
+        // Even before ensure mutates the lifecycle, read models must not
+        // present the enum-Alive corpse as live or advertise its tools.
+        assert!(
+            svc.specs().is_empty(),
+            "a closed transport never advertises"
+        );
+        assert_ne!(svc.status(&rows)[0].state, "alive");
+
+        // The next ensure reconciles the corpse BEFORE deciding, so it
+        // spends the one retry. The replacement fixture exits after its own
+        // tools/list too; once that EOF lands, a further ensure reconciles
+        // it but must not spend another retry.
+        svc.ensure_all(&rows, None).await;
+        wait_for_transport_closed(&svc, "fake").await;
+        svc.ensure_all(&rows, None).await;
+
+        assert!(
+            slot_is_dead(&svc, "fake"),
+            "the corpse must reconcile to Dead"
+        );
+        assert!(svc.specs().is_empty(), "dead servers never advertise");
+        let status = svc.status(&rows);
+        assert_eq!(status[0].state, "dead");
+        assert_eq!(status[0].tools.len(), 3, "the cache survives death");
+        assert!(status[0].error.is_some());
+        assert!(
+            svc.is_known("mcp:fake:echo"),
+            "dead but still honestly known"
+        );
+    }
+
+    #[tokio::test]
     async fn spawn_failure_marks_dead_and_retry_budget_is_single() {
         if !python3_available() {
             eprintln!("python3 missing — skipping");
@@ -1210,6 +1551,83 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reload_preempts_wedged_call_before_waiting_for_gate() {
+        if !python3_available() {
+            eprintln!("python3 missing — skipping");
+            return;
+        }
+        let svc = Arc::new(McpService::new());
+        let rows = vec![fake_row_mode("fake", "hang-on-call")];
+        svc.ensure_all(&rows, None).await;
+
+        let call = {
+            let svc = Arc::clone(&svc);
+            tokio::spawn(async move { svc.execute("mcp:fake:hang", json!({})).await })
+        };
+        wait_for_gate_locked(&svc, "fake").await;
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        assert!(!call.is_finished(), "the hang call must still be in flight");
+
+        // 5s is far below the 120s tools/call budget: preemption must kill
+        // the child first, making the in-flight call release the gate.
+        tokio::time::timeout(Duration::from_secs(5), svc.reload(&rows, None))
+            .await
+            .expect("reload waited behind the wedged call");
+        let joined = tokio::time::timeout(Duration::from_secs(5), call)
+            .await
+            .expect("killed call did not finish")
+            .expect("call task panicked");
+        let err = joined.unwrap_err();
+        assert!(err.contains("pipe"), "{err}");
+        assert_eq!(svc.status(&rows)[0].state, "alive");
+    }
+
+    #[tokio::test]
+    async fn removal_during_lazy_spawn_blocks_call_issuance() {
+        if !python3_available() {
+            eprintln!("python3 missing — skipping");
+            return;
+        }
+        let dir = test_temp_dir();
+        let sentinel = dir.join("handshake-started");
+        let echo_marker = dir.join("handshake-started.echo");
+        let row = slow_fake_row("fake", &sentinel);
+        let svc = Arc::new(McpService::new());
+        svc.servers.lock().insert(
+            "fake".to_string(),
+            Arc::new(ServerSlot::new(SpawnParams {
+                row: row.clone(),
+                env_path: None,
+            })),
+        );
+
+        // The call itself performs the lazy spawn. The fixture touches the
+        // sentinel when it reaches tools/list, so removal is guaranteed to
+        // race an in-progress handshake rather than merely racing task start.
+        let call = {
+            let svc = Arc::clone(&svc);
+            tokio::spawn(async move {
+                svc.execute("mcp:fake:echo", json!({"text": "must not run"}))
+                    .await
+            })
+        };
+        wait_for_file(&sentinel).await;
+        svc.ensure_all(&[], None).await;
+
+        let joined = tokio::time::timeout(Duration::from_secs(5), call)
+            .await
+            .expect("removed lazy spawn never finished")
+            .expect("call task panicked");
+        let err = joined.unwrap_err();
+        assert!(err.contains("removed"), "{err}");
+        assert!(
+            !echo_marker.exists(),
+            "the removed server executed a tools/call"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn unknown_and_malformed_names_error_before_any_spawn() {
         let svc = McpService::new();
         assert!(svc.execute("mcp:nope:echo", json!({})).await.is_err());
@@ -1233,30 +1651,31 @@ mod tests {
             )),
             tools: vec![],
         };
-        assert_eq!(ensure_decision(&alive, false), EnsureDecision::Skip);
-        assert_eq!(ensure_decision(&alive, true), EnsureDecision::Respawn);
+        assert_eq!(ensure_decision(&alive, false, false), EnsureDecision::Skip);
         assert_eq!(
-            ensure_decision(&ServerState::NotSpawned, false),
+            ensure_decision(&alive, true, false),
+            EnsureDecision::Respawn
+        );
+        assert_eq!(
+            ensure_decision(&ServerState::NotSpawned, false, false),
             EnsureDecision::Spawn
         );
         assert_eq!(
-            ensure_decision(&ServerState::NotSpawned, true),
+            ensure_decision(&ServerState::NotSpawned, true, false),
             EnsureDecision::Spawn
         );
-        let dead_fresh = ServerState::Dead {
-            retried: false,
+        assert_eq!(
+            ensure_decision(&ServerState::Removed, false, false),
+            EnsureDecision::Skip
+        );
+        let dead = ServerState::Dead {
             error: "x".into(),
             tools: vec![],
         };
-        assert_eq!(ensure_decision(&dead_fresh, false), EnsureDecision::Retry);
-        assert_eq!(ensure_decision(&dead_fresh, true), EnsureDecision::Spawn);
-        let dead_spent = ServerState::Dead {
-            retried: true,
-            error: "x".into(),
-            tools: vec![],
-        };
-        assert_eq!(ensure_decision(&dead_spent, false), EnsureDecision::Skip);
-        assert_eq!(ensure_decision(&dead_spent, true), EnsureDecision::Spawn);
+        assert_eq!(ensure_decision(&dead, false, false), EnsureDecision::Retry);
+        assert_eq!(ensure_decision(&dead, true, false), EnsureDecision::Spawn);
+        assert_eq!(ensure_decision(&dead, false, true), EnsureDecision::Skip);
+        assert_eq!(ensure_decision(&dead, true, true), EnsureDecision::Spawn);
     }
 
     #[test]

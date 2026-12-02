@@ -2,10 +2,15 @@
 """Fake MCP server for marvis's integration tests — newline-delimited
 JSON-RPC 2.0 over stdin/stdout. Canned answers for initialize /
 tools/list / tools/call; the `die` tool exits the process mid-call so
-death-path tests have a real corpse."""
+death-path tests have a real corpse. argv[1] optionally selects a test
+mode (`exit-after-list`, `hang-on-call`, or `slow-list`)."""
 import json
 import os
 import sys
+import time
+
+MODE = sys.argv[1] if len(sys.argv) > 1 else "normal"
+SENTINEL = sys.argv[2] if len(sys.argv) > 2 else None
 
 TOOLS = [
     {
@@ -28,6 +33,20 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {}},
     },
 ]
+
+if MODE == "hang-on-call":
+    TOOLS.append(
+        {
+            "name": "hang",
+            "description": "Never answers the call.",
+            "inputSchema": {"type": "object", "properties": {}},
+        }
+    )
+
+
+def touch(path):
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("1")
 
 
 def reply(id_, result):
@@ -61,17 +80,28 @@ for line in sys.stdin:
     elif method == "notifications/initialized":
         pass  # a notification — never answered
     elif method == "tools/list":
+        if MODE == "slow-list":
+            if SENTINEL:
+                touch(SENTINEL)
+            time.sleep(0.3)
         reply(id_, {"tools": TOOLS})
+        if MODE == "exit-after-list":
+            os._exit(0)  # idle death: no in-flight call when stdout closes
     elif method == "tools/call":
         params = msg.get("params") or {}
         name = params.get("name")
         args = params.get("arguments") or {}
         if name == "echo":
+            if SENTINEL:
+                touch(SENTINEL + ".echo")
             reply(id_, {"content": [{"type": "text", "text": str(args.get("text", ""))}]})
         elif name == "fail":
             reply(id_, {"content": [{"type": "text", "text": "boom"}], "isError": True})
         elif name == "die":
             os._exit(1)  # die mid-call: no response, pipes close
+        elif name == "hang" and MODE == "hang-on-call":
+            while True:
+                time.sleep(3600)
         else:
             error(id_, -32602, "unknown tool")
     elif id_ is not None:

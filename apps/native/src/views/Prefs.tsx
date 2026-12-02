@@ -48,6 +48,20 @@ const TITLES: Record<Mode, string> = {
   onboarding: 'Marvis — Set up',
 };
 
+/** One bootstrap invoke with a deadline — a wedged command (main-thread
+ *  contention, a state lock held elsewhere) must surface as a named
+ *  failure, not a blank window: `Promise.all` never settles while one
+ *  invoke pends and `mode === null` renders nothing. 8s covers a slow
+ *  but healthy `agents_status` cli probe round. */
+const BOOT_TIMEOUT_MS = 8000;
+const withTimeout = <T,>(label: string, p: Promise<T>): Promise<T> =>
+  Promise.race([
+    p,
+    new Promise<T>((_, reject) =>
+      setTimeout(() => reject(new Error(`${label} timed out`)), BOOT_TIMEOUT_MS),
+    ),
+  ]);
+
 const Prefs = () => {
   const [mode, setMode] = useState<Mode | null>(null);
   const [section, setSection] = useState('');
@@ -56,15 +70,16 @@ const Prefs = () => {
   const [selected, setSelected] = useState<ModelSelection | null>(null);
   const [agents, setAgents] = useState<AgentStatus[]>([]);
   const [bootError, setBootError] = useState(false);
+  const [bootDetail, setBootDetail] = useState('');
 
   const bootstrap = useCallback(async () => {
     try {
       const [pm, ks, cfg, sel, ag] = await Promise.all([
-        prefsMode(),
-        keystoreStatus(),
-        configGet(),
-        modelGetSelected(),
-        agentsStatus(),
+        withTimeout('prefs_mode', prefsMode()),
+        withTimeout('keystore_status', keystoreStatus()),
+        withTimeout('config_get', configGet()),
+        withTimeout('model_get_selected', modelGetSelected()),
+        withTimeout('agents_status', agentsStatus()),
       ]);
       setMode(pm.mode === 'onboarding' ? 'onboarding' : 'settings');
       setSection(pm.section);
@@ -73,7 +88,9 @@ const Prefs = () => {
       setSelected(sel);
       setAgents(ag);
       setBootError(false);
-    } catch {
+    } catch (e) {
+      console.error('prefs bootstrap failed:', e);
+      setBootDetail(e instanceof Error ? e.message : '');
       setBootError(true);
     }
   }, []);
@@ -126,7 +143,10 @@ const Prefs = () => {
       }}>
       {bootError ? (
         <div className='grid flex-1 place-items-center p-5'>
-          <RetryCard onRetry={() => void bootstrap()} />
+          <RetryCard
+            onRetry={() => void bootstrap()}
+            message={bootDetail ? `Failed to load — ${bootDetail}` : undefined}
+          />
         </div>
       ) : mode === 'onboarding' ? (
         <Onboarding

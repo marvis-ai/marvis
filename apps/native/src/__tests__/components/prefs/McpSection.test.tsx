@@ -15,6 +15,7 @@ const { createRoot } = await import('react-dom/client');
 
 let servers: McpServerPref[] = [];
 let status: McpServerStatus[] = [];
+let writeError: string | null = null;
 const invocations: [string, unknown][] = [];
 const listeners = new Set<() => void>();
 
@@ -42,6 +43,11 @@ mock.module('@tauri-apps/api/core', () => ({
     }
     if (command === 'config_set') {
       invocations.push(['config_set', args]);
+      if (writeError) {
+        const err = writeError;
+        writeError = null;
+        return Promise.reject(err);
+      }
       if (args!.key === 'mcp.servers') {
         servers = args!.value as McpServerPref[];
       }
@@ -86,6 +92,7 @@ let root: ReturnType<typeof createRoot>;
 beforeEach(() => {
   servers = [];
   status = [];
+  writeError = null;
   invocations.length = 0;
   listeners.clear();
   host = document.createElement('div');
@@ -96,6 +103,38 @@ afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
 });
+
+/** Native setter + happy-dom Event — the exact MemoryTab.test.tsx
+ *  pattern (`win.HTMLInputElement` — the bare globals don't exist in
+ *  these tests): the patched React setter would update the input's
+ *  value tracker and swallow the synthetic change. */
+const set = async (label: string, value: string) => {
+  const field = host.querySelector(`[aria-label="${label}"]`) as
+    | HTMLInputElement
+    | HTMLTextAreaElement;
+  expect(field).toBeTruthy();
+  const proto =
+    field.tagName === 'TEXTAREA'
+      ? win.HTMLTextAreaElement.prototype
+      : win.HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(field, value);
+  await act(async () =>
+    field.dispatchEvent(new win.Event('input', { bubbles: true }) as unknown as Event),
+  );
+};
+
+const clickButton = async (text: string) => {
+  const button = Array.from(host.querySelectorAll('button')).find(
+    (b) => b.textContent === text,
+  ) as HTMLButtonElement;
+  expect(button).toBeTruthy();
+  await act(async () => button.click());
+};
+
+const jsonToggle = () =>
+  Array.from(host.querySelectorAll('button')).find(
+    (b) => b.textContent === 'JSON',
+  ) as HTMLButtonElement;
 
 test('an empty [mcp] table — no servers key on the wire — renders the empty state instead of crashing', async () => {
   // The blank-settings regression: serde omits `servers` when empty,
@@ -175,24 +214,6 @@ test('the editor parses args lines and KEY=VALUE env into the write', async () =
     (b) => b.textContent === 'Add server',
   ) as HTMLButtonElement;
   await act(async () => addButton.click());
-  // Native setter + happy-dom Event — the exact MemoryTab.test.tsx
-  // pattern (`win.HTMLInputElement` — the bare globals don't exist in
-  // these tests): the patched React setter would update the input's
-  // value tracker and swallow the synthetic change.
-  const set = async (label: string, value: string) => {
-    const field = host.querySelector(`[aria-label="${label}"]`) as
-      | HTMLInputElement
-      | HTMLTextAreaElement;
-    expect(field).toBeTruthy();
-    const proto =
-      field.tagName === 'TEXTAREA'
-        ? win.HTMLTextAreaElement.prototype
-        : win.HTMLInputElement.prototype;
-    Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(field, value);
-    await act(async () =>
-      field.dispatchEvent(new win.Event('input', { bubbles: true }) as unknown as Event),
-    );
-  };
   await set('Server name', 'filesystem');
   await set('Server command', 'npx');
   await set('Server args', '-y\n@modelcontextprotocol/server-filesystem\n/tmp');
@@ -222,4 +243,114 @@ test('reload invokes mcp_reload and swaps state in', async () => {
   await act(async () => reload.click());
   await act(async () => Promise.resolve());
   expect(invocations.some(([c]) => c === 'mcp_reload')).toBe(true);
+});
+
+test('the JSON toggle serializes the confirmed list into the textarea', async () => {
+  servers = [{ name: 'fs', command: 'npx', args: ['-y', 's'], env: { K: 'v' } }];
+  await act(async () => root.render(<McpSection />));
+  await clickButton('JSON');
+  const textarea = host.querySelector(
+    '[aria-label="MCP servers JSON"]',
+  ) as HTMLTextAreaElement;
+  expect(textarea).toBeTruthy();
+  expect(JSON.parse(textarea.value)).toEqual({
+    mcpServers: { fs: { command: 'npx', args: ['-y', 's'], env: { K: 'v' } } },
+  });
+});
+
+test('pasting a provider snippet writes the parsed rows and returns to form mode', async () => {
+  await act(async () => root.render(<McpSection />));
+  await clickButton('JSON');
+  const snippet = JSON.stringify(
+    {
+      mcpServers: {
+        filesystem: {
+          command: 'npx',
+          args: ['-y', '@modelcontextprotocol/server-filesystem', '/tmp'],
+        },
+      },
+    },
+    null,
+    2,
+  );
+  await set('MCP servers JSON', snippet);
+  await clickButton('Save');
+  await act(async () => Promise.resolve());
+  const write = invocations.find(([c]) => c === 'config_set');
+  expect(write).toBeTruthy();
+  const args = write![1] as { key: string; value: McpServerPref[] };
+  expect(args.key).toBe('mcp.servers');
+  expect(args.value).toEqual([
+    {
+      name: 'filesystem',
+      command: 'npx',
+      args: ['-y', '@modelcontextprotocol/server-filesystem', '/tmp'],
+      env: {},
+    },
+  ]);
+  // Success exits JSON mode — the row renders in the form list.
+  expect(host.querySelector('[aria-label="MCP servers JSON"]')).toBeNull();
+  expect(host.textContent).toContain('filesystem');
+});
+
+test('malformed JSON shows the error, writes nothing, and stays in JSON mode', async () => {
+  await act(async () => root.render(<McpSection />));
+  await clickButton('JSON');
+  await set('MCP servers JSON', '{nope');
+  await clickButton('Save');
+  await act(async () => Promise.resolve());
+  expect(host.textContent).toContain('Invalid JSON');
+  expect(invocations.some(([c]) => c === 'config_set')).toBe(false);
+  expect(host.querySelector('[aria-label="MCP servers JSON"]')).toBeTruthy();
+});
+
+test('a server-side rejection surfaces the error and keeps the draft', async () => {
+  await act(async () => root.render(<McpSection />));
+  await clickButton('JSON');
+  const draft = JSON.stringify({ mcpServers: { BAD: { command: 'x' } } });
+  await set('MCP servers JSON', draft);
+  writeError = 'invalid mcp server name "BAD" — 1–32 chars of a-z, 0-9, \'-\'';
+  await clickButton('Save');
+  await act(async () => Promise.resolve());
+  expect(host.textContent).toContain('invalid mcp server name');
+  const textarea = host.querySelector(
+    '[aria-label="MCP servers JSON"]',
+  ) as HTMLTextAreaElement;
+  expect(textarea).toBeTruthy();
+  expect(textarea.value).toBe(draft);
+});
+
+test('Cancel discards the draft and returns to form mode unchanged', async () => {
+  servers = [{ name: 'fs', command: 'npx', args: [], env: {} }];
+  await act(async () => root.render(<McpSection />));
+  await clickButton('JSON');
+  await set('MCP servers JSON', '{"mcpServers":{}}');
+  await clickButton('Cancel');
+  expect(invocations.some(([c]) => c === 'config_set')).toBe(false);
+  expect(host.querySelector('[aria-label="MCP servers JSON"]')).toBeNull();
+  expect(host.textContent).toContain('fs');
+});
+
+test('a config-changed event while editing does not clobber the draft', async () => {
+  servers = [{ name: 'fs', command: 'npx', args: [], env: {} }];
+  await act(async () => root.render(<McpSection />));
+  await clickButton('JSON');
+  await set('MCP servers JSON', '{"mcpServers":{}}');
+  servers = [{ name: 'other', command: 'x', args: [], env: {} }];
+  await act(async () => listeners.forEach((l) => l()));
+  const textarea = host.querySelector(
+    '[aria-label="MCP servers JSON"]',
+  ) as HTMLTextAreaElement;
+  expect(textarea.value).toBe('{"mcpServers":{}}');
+});
+
+test('the JSON toggle is disabled while a form edit is open', async () => {
+  await act(async () => root.render(<McpSection />));
+  expect(jsonToggle().disabled).toBe(false);
+  // Open the form-mode Add-server editor (the bottom row's button).
+  const add = Array.from(host.querySelectorAll('button')).find(
+    (b) => b.textContent === 'Add server' && !b.closest('[data-mcp-editor]'),
+  ) as HTMLButtonElement;
+  await act(async () => add.click());
+  expect(jsonToggle().disabled).toBe(true);
 });

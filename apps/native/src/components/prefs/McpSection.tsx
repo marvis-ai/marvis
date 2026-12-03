@@ -20,6 +20,7 @@ import {
   type McpServerStatus,
 } from '@/lib/commands';
 import { EV_CONFIG_CHANGED, useTauriEvent } from '@/lib/events';
+import { parseMcpServersJson, serializeMcpServers } from '@/lib/mcp-json';
 import {
   BTN_OUTLINE,
   BTN_PRIMARY,
@@ -36,6 +37,17 @@ import { PrefRow } from './bits';
 
 const INPUT =
   'w-full rounded-lg border border-border bg-input-well px-2.5 py-1.5 text-[12.5px] text-foreground outline-none transition-[border-color,box-shadow] duration-(--motion-fast) ease-(--ease) focus:border-accent focus:shadow-(--focus-ring)';
+
+/** What the empty textarea offers — the exact wrapper shape providers
+ *  document, so a first paste is verbatim. */
+const JSON_EXAMPLE = `{
+  "mcpServers": {
+    "fs": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/dir"]
+    }
+  }
+}`;
 
 /** One editor draft — args/env edit as line-oriented text and parse on
  *  save: args one per line, env as `KEY=VALUE` lines. */
@@ -104,6 +116,8 @@ export const McpSection = () => {
    *  replace in place at the same list slot). */
   const [editingName, setEditingName] = useState<string | null>(null);
   const [reloading, setReloading] = useState(false);
+  const [mode, setMode] = useState<'form' | 'json'>('form');
+  const [jsonDraft, setJsonDraft] = useState('');
   const confirmed = useRef<McpServerPref[]>([]);
   const writes = useRef(Promise.resolve());
 
@@ -164,21 +178,65 @@ export const McpSection = () => {
       .finally(() => setReloading(false));
   };
 
+  /** Entering JSON mode snapshots the confirmed list — never the
+   *  in-flight write state — so the textarea always opens from the same
+   *  rows the form shows. */
+  const enterJson = () => {
+    setSaveError('');
+    setJsonDraft(serializeMcpServers(confirmed.current));
+    setMode('json');
+  };
+
+  const cancelJson = () => {
+    setSaveError('');
+    setMode('form');
+  };
+
+  /** Whole-list replace through the existing serialized chain — the
+   *  JSON document IS the list, so the update ignores `current`.
+   *  Server-side validate_mcp_servers stays authoritative; its
+   *  rejection keeps the draft in JSON mode. */
+  const saveJson = () => {
+    const { rows, error: parseError } = parseMcpServersJson(jsonDraft);
+    setSaveError(parseError ?? '');
+    if (!rows) return;
+    void write(() => rows)
+      .then(() => setMode('form'))
+      .catch((e) => setSaveError(typeof e === 'string' ? e : 'Save failed'));
+  };
+
   const commandLine = (s: McpServerPref) => [s.command, ...(s.args ?? [])].join(' ');
 
   return (
     <>
       <div className='mt-6 mb-2 flex items-center justify-between'>
         <h3 className='text-[13px] font-[550]'>MCP servers</h3>
-        <button
-          type='button'
-          aria-label='Reload MCP servers'
-          className={cn(BTN_SM, BTN_OUTLINE, 'inline-flex items-center gap-1.5')}
-          disabled={reloading}
-          onClick={reload}>
-          <RefreshCwIcon className='size-3' />
-          {reloading ? 'Reloading…' : 'Reload'}
-        </button>
+        <span className='inline-flex items-center gap-2'>
+          <span className='inline-flex rounded-lg border border-border p-0.5'>
+            {(['form', 'json'] as const).map((m) => (
+              <button
+                key={m}
+                type='button'
+                className={cn(
+                  'rounded-md px-2 py-0.5 text-[11px] transition-colors disabled:opacity-40',
+                  mode === m ? 'bg-input-well text-foreground' : 'text-muted-foreground',
+                )}
+                disabled={mode === 'json' || (m === 'json' && editing !== null)}
+                onClick={() => (m === 'json' ? enterJson() : setMode('form'))}>
+                {m === 'form' ? 'Form' : 'JSON'}
+              </button>
+            ))}
+          </span>
+          <button
+            type='button'
+            aria-label='Reload MCP servers'
+            className={cn(BTN_SM, BTN_OUTLINE, 'inline-flex items-center gap-1.5')}
+            disabled={reloading}
+            onClick={reload}>
+            <RefreshCwIcon className='size-3' />
+            {reloading ? 'Reloading…' : 'Reload'}
+          </button>
+        </span>
       </div>
       <p className={PR_SUB}>
         Stdio MCP servers — their tools join the list above as{' '}
@@ -186,6 +244,33 @@ export const McpSection = () => {
         spawn on first use; edits apply on the next Ask or Reload.
       </p>
 
+      {mode === 'json' ? (
+        <div className={PRF_ROWS}>
+          <div className={cn(PRF_ROW, 'flex-col items-stretch gap-2.5 border-b-0')}>
+            <textarea
+              aria-label='MCP servers JSON'
+              placeholder={JSON_EXAMPLE}
+              spellCheck={false}
+              className={cn(INPUT, 'min-h-56 resize-y font-mono text-[11.5px] leading-relaxed')}
+              value={jsonDraft}
+              onChange={(e) => setJsonDraft(e.target.value)}
+            />
+            <p className={PR_SUB}>
+              Standard <code>mcpServers</code> format — paste a provider's snippet verbatim.
+              Env values are plaintext in config.toml — no real secrets.
+            </p>
+            {saveError && <p className={PROV_ERR}>{saveError}</p>}
+            <div className='flex justify-end gap-2'>
+              <button type='button' className={cn(BTN_SM, BTN_OUTLINE)} onClick={cancelJson}>
+                Cancel
+              </button>
+              <button type='button' className={cn(BTN_SM, BTN_PRIMARY)} onClick={saveJson}>
+                Save
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : (
       <div className={PRF_ROWS}>
         {servers.map((s) => {
           const st = status.find((r) => r.name === s.name);
@@ -308,6 +393,7 @@ export const McpSection = () => {
           </div>
         )}
       </div>
+      )}
       {error && <p className={PROV_ERR}>{error}</p>}
     </>
   );

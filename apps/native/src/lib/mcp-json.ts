@@ -56,11 +56,11 @@ export const parseMcpServersJson = (
     if (typeof e.command !== 'string' || e.command.trim() === '') {
       return { error: `"${name}" needs a non-empty string "command"` };
     }
-    const args = e.args ?? [];
+    const args = e.args === undefined ? [] : e.args;
     if (!Array.isArray(args) || args.some((a) => typeof a !== 'string')) {
       return { error: `"${name}": "args" must be an array of strings` };
     }
-    const env = e.env ?? {};
+    const env = e.env === undefined ? {} : e.env;
     if (
       typeof env !== 'object' ||
       env === null ||

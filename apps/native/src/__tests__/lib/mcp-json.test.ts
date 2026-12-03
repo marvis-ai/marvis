@@ -113,4 +113,20 @@ describe('parseMcpServersJson', () => {
     expect(rows).toBeUndefined();
     expect(error).toContain('"env"');
   });
+
+  test('explicit null args is rejected rather than treated as absent', () => {
+    const { rows, error } = parseMcpServersJson(
+      JSON.stringify({ fs: { command: 'x', args: null } }),
+    );
+    expect(rows).toBeUndefined();
+    expect(error).toContain('"args" must be an array');
+  });
+
+  test('explicit null env is rejected rather than treated as absent', () => {
+    const { rows, error } = parseMcpServersJson(
+      JSON.stringify({ fs: { command: 'x', env: null } }),
+    );
+    expect(rows).toBeUndefined();
+    expect(error).toContain('"env"');
+  });
 });

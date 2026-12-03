@@ -16,6 +16,11 @@ const { createRoot } = await import('react-dom/client');
 let servers: McpServerPref[] = [];
 let status: McpServerStatus[] = [];
 let writeError: string | null = null;
+/** One-shot deferral gates for the race-condition regressions: armed
+ *  with a pending promise, the matching branch's resolution waits on it
+ *  and the gate is consumed (capture-and-null) on first use. */
+let configGetGate: Promise<void> | null = null;
+let writeGate: Promise<void> | null = null;
 const invocations: [string, unknown][] = [];
 const listeners = new Set<() => void>();
 
@@ -39,6 +44,11 @@ mock.module('@tauri-apps/api/core', () => ({
   convertFileSrc: (path: string) => path,
   invoke: (command: string, args?: Record<string, unknown>) => {
     if (command === 'config_get') {
+      if (configGetGate) {
+        const gate = configGetGate;
+        configGetGate = null;
+        return gate.then(() => ({ mcp: wireMcp(servers) }));
+      }
       return Promise.resolve({ mcp: wireMcp(servers) });
     }
     if (command === 'config_set') {
@@ -50,6 +60,11 @@ mock.module('@tauri-apps/api/core', () => ({
       }
       if (args!.key === 'mcp.servers') {
         servers = args!.value as McpServerPref[];
+      }
+      if (writeGate) {
+        const gate = writeGate;
+        writeGate = null;
+        return gate.then(() => ({ mcp: wireMcp(servers) }));
       }
       return Promise.resolve({ mcp: wireMcp(servers) });
     }
@@ -93,6 +108,8 @@ beforeEach(() => {
   servers = [];
   status = [];
   writeError = null;
+  configGetGate = null;
+  writeGate = null;
   invocations.length = 0;
   listeners.clear();
   host = document.createElement('div');
@@ -353,4 +370,82 @@ test('the JSON toggle is disabled while a form edit is open', async () => {
   ) as HTMLButtonElement;
   await act(async () => add.click());
   expect(jsonToggle().disabled).toBe(true);
+});
+
+test('the JSON toggle stays disabled until the first config load lands', async () => {
+  // F1 regression: entering JSON mode before `config_get` resolves would
+  // snapshot an empty confirmed list — saving it would wipe the real
+  // servers — so the toggle gates on the first load.
+  let resolve!: () => void;
+  configGetGate = new Promise<void>((r) => {
+    resolve = r;
+  });
+  await act(async () => root.render(<McpSection />));
+  expect(jsonToggle().disabled).toBe(true);
+  resolve();
+  await act(async () => Promise.resolve());
+  await act(async () => Promise.resolve());
+  expect(jsonToggle().disabled).toBe(false);
+});
+
+test('the JSON toggle is disabled while a removal write is in flight', async () => {
+  // F2 regression: removal writes are serialized but never blocked JSON
+  // entry — a snapshot taken mid-write still held the removed row, and
+  // saving it resurrected the row as an absolute replacement.
+  servers = [
+    { name: 'filesystem', command: 'npx', args: [], env: {} },
+    { name: 'other', command: 'x', args: [], env: {} },
+  ];
+  await act(async () => root.render(<McpSection />));
+  expect(jsonToggle().disabled).toBe(false);
+  let resolve!: () => void;
+  writeGate = new Promise<void>((r) => {
+    resolve = r;
+  });
+  const trash = host.querySelector(
+    'button[aria-label="Remove filesystem"]',
+  ) as HTMLButtonElement;
+  await act(async () => trash.click());
+  expect(jsonToggle().disabled).toBe(true);
+  resolve();
+  await act(async () => Promise.resolve());
+  await act(async () => Promise.resolve());
+  expect(jsonToggle().disabled).toBe(false);
+});
+
+test('saving JSON disables the controls until the write settles', async () => {
+  // F3 regression: the write fired while the textarea and Save/Cancel
+  // stayed live — cancelling away or re-editing meant the settling
+  // write's mode switch or error landed in the wrong context.
+  servers = [{ name: 'fs', command: 'npx', args: [], env: {} }];
+  await act(async () => root.render(<McpSection />));
+  await clickButton('JSON');
+  let resolve!: () => void;
+  writeGate = new Promise<void>((r) => {
+    resolve = r;
+  });
+  const snippet = JSON.stringify({
+    mcpServers: { replacement: { command: 'x' } },
+  });
+  await set('MCP servers JSON', snippet);
+  await clickButton('Save');
+  const textarea = host.querySelector(
+    '[aria-label="MCP servers JSON"]',
+  ) as HTMLTextAreaElement;
+  expect(textarea).toBeTruthy();
+  expect(textarea.disabled).toBe(true);
+  const cancel = Array.from(host.querySelectorAll('button')).find(
+    (b) => b.textContent === 'Cancel',
+  ) as HTMLButtonElement;
+  const save = Array.from(host.querySelectorAll('button')).find(
+    (b) => b.textContent === 'Save',
+  ) as HTMLButtonElement;
+  expect(cancel.disabled).toBe(true);
+  expect(save.disabled).toBe(true);
+  resolve();
+  await act(async () => Promise.resolve());
+  await act(async () => Promise.resolve());
+  // The settled write exits to form mode showing the written rows.
+  expect(host.querySelector('[aria-label="MCP servers JSON"]')).toBeNull();
+  expect(host.textContent).toContain('replacement');
 });

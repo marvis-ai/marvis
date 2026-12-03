@@ -118,6 +118,18 @@ export const McpSection = () => {
   const [reloading, setReloading] = useState(false);
   const [mode, setMode] = useState<'form' | 'json'>('form');
   const [jsonDraft, setJsonDraft] = useState('');
+  /** False only until the first `config_get` lands — entering JSON mode
+   *  before then would snapshot an empty confirmed list, and saving it
+   *  would wipe the real servers. Never resets: later refreshes only
+   *  refine the list. */
+  const [loaded, setLoaded] = useState(false);
+  /** In-flight serialized writes — JSON entry gates on quiescence so the
+   *  snapshot can't resurrect a row whose removal write hasn't landed. */
+  const [pendingWrites, setPendingWrites] = useState(0);
+  /** True from a successful JSON parse until its write settles — the
+   *  textarea and Save/Cancel stay inert so the settling write's
+   *  mode/error transitions can't land in a re-entered editing context. */
+  const [saving, setSaving] = useState(false);
   const confirmed = useRef<McpServerPref[]>([]);
   const writes = useRef(Promise.resolve());
 
@@ -126,6 +138,7 @@ export const McpSection = () => {
       .then((c) => {
         confirmed.current = c.mcp.servers ?? [];
         setServers(c.mcp.servers ?? []);
+        setLoaded(true);
       })
       .catch(() => setError('Could not load MCP servers'));
     void mcpStatus()
@@ -140,12 +153,17 @@ export const McpSection = () => {
    *  previous write confirmed (the PresetsTab pattern). A rejected
    *  write leaves the confirmed list intact and never wedges the chain. */
   const write = (update: (current: McpServerPref[]) => McpServerPref[]) => {
+    setPendingWrites((n) => n + 1);
     const result = writes.current.then(async () => {
       const config = await configSet('mcp.servers', update(confirmed.current));
       confirmed.current = config.mcp.servers ?? [];
       setServers(config.mcp.servers ?? []);
     });
     writes.current = result.catch(() => {});
+    // Exactly once per write, success or failure — kept off the chain so
+    // the count never wedges behind a queued write.
+    const settle = () => setPendingWrites((n) => n - 1);
+    void result.then(settle, settle);
     return result;
   };
 
@@ -200,9 +218,16 @@ export const McpSection = () => {
     const { rows, error: parseError } = parseMcpServersJson(jsonDraft);
     setSaveError(parseError ?? '');
     if (!rows) return;
+    setSaving(true);
     void write(() => rows)
-      .then(() => setMode('form'))
-      .catch((e) => setSaveError(typeof e === 'string' ? e : 'Save failed'));
+      .then(() => {
+        setSaving(false);
+        setMode('form');
+      })
+      .catch((e) => {
+        setSaving(false);
+        setSaveError(typeof e === 'string' ? e : 'Save failed');
+      });
   };
 
   const commandLine = (s: McpServerPref) => [s.command, ...(s.args ?? [])].join(' ');
@@ -221,7 +246,10 @@ export const McpSection = () => {
                   'rounded-md px-2 py-0.5 text-[11px] transition-colors disabled:opacity-40',
                   mode === m ? 'bg-input-well text-foreground' : 'text-muted-foreground',
                 )}
-                disabled={mode === 'json' || (m === 'json' && editing !== null)}
+                disabled={
+                  mode === 'json' ||
+                  (m === 'json' && (editing !== null || !loaded || pendingWrites > 0))
+                }
                 onClick={() => (m === 'json' ? enterJson() : setMode('form'))}>
                 {m === 'form' ? 'Form' : 'JSON'}
               </button>
@@ -251,6 +279,7 @@ export const McpSection = () => {
               aria-label='MCP servers JSON'
               placeholder={JSON_EXAMPLE}
               spellCheck={false}
+              disabled={saving}
               className={cn(INPUT, 'min-h-56 resize-y font-mono text-[11.5px] leading-relaxed')}
               value={jsonDraft}
               onChange={(e) => setJsonDraft(e.target.value)}
@@ -261,10 +290,18 @@ export const McpSection = () => {
             </p>
             {saveError && <p className={PROV_ERR}>{saveError}</p>}
             <div className='flex justify-end gap-2'>
-              <button type='button' className={cn(BTN_SM, BTN_OUTLINE)} onClick={cancelJson}>
+              <button
+                type='button'
+                className={cn(BTN_SM, BTN_OUTLINE)}
+                disabled={saving}
+                onClick={cancelJson}>
                 Cancel
               </button>
-              <button type='button' className={cn(BTN_SM, BTN_PRIMARY)} onClick={saveJson}>
+              <button
+                type='button'
+                className={cn(BTN_SM, BTN_PRIMARY)}
+                disabled={saving}
+                onClick={saveJson}>
                 Save
               </button>
             </div>

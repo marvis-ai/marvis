@@ -129,4 +129,56 @@ describe('parseMcpServersJson', () => {
     expect(rows).toBeUndefined();
     expect(error).toContain('"env"');
   });
+
+  test('a commandless entry with url errors as a remote server with the bridge hint', () => {
+    // Remote (HTTP/SSE) MCP servers carry url/serverUrl instead of
+    // command — Marvis is stdio-only, so the error must say THAT, not
+    // the misleading "needs a command" the shape check would produce.
+    for (const entry of [
+      { url: 'https://api.elevenlabs.io/mcp' },
+      { serverUrl: 'https://example.com/mcp' },
+      { type: 'sse', url: 'https://example.com/mcp' },
+      { transport: 'http' },
+    ]) {
+      const { rows, error } = parseMcpServersJson(JSON.stringify({ elevenlabs: entry }));
+      expect(rows).toBeUndefined();
+      expect(error).toContain('"elevenlabs"');
+      expect(error).toContain('remote');
+      expect(error).toContain('stdio');
+      expect(error).toContain('mcp-remote');
+    }
+  });
+
+  test('a remote entry with a valid command is not misclassified', () => {
+    // command wins — a url key on an otherwise-valid stdio entry is
+    // just an ignored unknown key.
+    const { rows, error } = parseMcpServersJson(
+      JSON.stringify({ fs: { command: 'npx', url: 'https://x' } }),
+    );
+    expect(error).toBeUndefined();
+    expect(rows).toHaveLength(1);
+  });
+
+  test('array-form command splits into command plus leading args', () => {
+    // Devin/Cursor shape: "command": ["npx", "nx", "mcp"].
+    const { rows, error } = parseMcpServersJson(
+      JSON.stringify({ 'nx-mcp': { command: ['npx', 'nx', 'mcp'] } }),
+    );
+    expect(error).toBeUndefined();
+    expect(rows).toEqual([{ name: 'nx-mcp', command: 'npx', args: ['nx', 'mcp'], env: {} }]);
+  });
+
+  test('array-form command prepends to explicit args', () => {
+    const { rows, error } = parseMcpServersJson(
+      JSON.stringify({ x: { command: ['npx', '-y'], args: ['pkg'] } }),
+    );
+    expect(error).toBeUndefined();
+    expect(rows![0].command).toBe('npx');
+    expect(rows![0].args).toEqual(['-y', 'pkg']);
+  });
+
+  test('empty or non-string arrays are not valid commands', () => {
+    expect(parseMcpServersJson(JSON.stringify({ x: { command: [] } })).error).toContain('"x"');
+    expect(parseMcpServersJson(JSON.stringify({ x: { command: ['npx', 1] } })).error).toContain('"x"');
+  });
 });

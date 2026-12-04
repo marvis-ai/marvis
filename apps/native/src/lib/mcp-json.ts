@@ -53,7 +53,37 @@ export const parseMcpServersJson = (
       return { error: `"${name}" must be an object with a "command"` };
     }
     const e = entry as Record<string, unknown>;
-    if (typeof e.command !== 'string' || e.command.trim() === '') {
+    // Array-form command (`["npx", "nx", "mcp"]` — the Devin/Cursor
+    // shape) splits into the command plus leading args.
+    let command = e.command;
+    let leadingArgs: string[] = [];
+    if (
+      Array.isArray(command) &&
+      command.length > 0 &&
+      command.every((c) => typeof c === 'string')
+    ) {
+      [command, ...leadingArgs] = command as string[];
+    }
+    if (typeof command !== 'string' || command.trim() === '') {
+      // Remote (HTTP/SSE) servers carry url/serverUrl — or an http/sse
+      // type/transport — instead of a spawnable command. Marvis is
+      // stdio-only, so say THAT: the bare "needs a command" reads as a
+      // paste mistake and leaves the user stuck.
+      if (
+        typeof e.url === 'string' ||
+        typeof e.serverUrl === 'string' ||
+        typeof e.server_url === 'string' ||
+        e.type === 'http' ||
+        e.type === 'sse' ||
+        e.transport === 'http' ||
+        e.transport === 'sse'
+      ) {
+        return {
+          error:
+            `"${name}" is a remote server — Marvis supports stdio servers only. ` +
+            `Bridge it with command "npx" and args "-y", "mcp-remote", "<the server url>"`,
+        };
+      }
       return { error: `"${name}" needs a non-empty string "command"` };
     }
     const args = e.args === undefined ? [] : e.args;
@@ -71,8 +101,8 @@ export const parseMcpServersJson = (
     }
     rows.push({
       name,
-      command: e.command,
-      args: args as string[],
+      command,
+      args: [...leadingArgs, ...(args as string[])],
       env: env as Record<string, string>,
     });
   }

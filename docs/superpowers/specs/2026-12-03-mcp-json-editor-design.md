@@ -62,6 +62,14 @@ gain over the editor pane).
 - Remote/HTTP MCP server config keys (`url`, `type: "http"`) — stdio
   only, as today; unknown keys are ignored on parse, not interpreted.
 - Any Rust or IPC contract change.
+- Write-path lifecycle hardening across settings-tab remounts. The
+  section's write chain is component-instance state; a write started
+  before a tab switch settles invisibly to a remounted instance (a
+  pre-existing shape the form editor shares). Accepted as a documented
+  residual during implementation review (2026-12-03) — the race needs
+  sub-10ms interleavings or an already-broken invoke bridge; a future
+  hardening pass can thread the write chain through module-level state
+  for both modes.
 
 ## Architecture
 

@@ -444,7 +444,9 @@ export const McpSection = () => {
         })}
         {servers.length === 0 && !editing && (
           <div className={cn(PRF_ROW, 'border-b-0')}>
-            <div className={PR_SUB}>No MCP servers configured.</div>
+            <div className={PR_SUB}>
+              {loaded ? 'No MCP servers configured.' : 'Loading…'}
+            </div>
           </div>
         )}
 

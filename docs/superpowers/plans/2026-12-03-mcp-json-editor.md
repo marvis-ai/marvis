@@ -32,10 +32,12 @@
 ### Task 1: `mcp-json` parse/serialize module
 
 **Files:**
+
 - Create: `apps/native/src/lib/mcp-json.ts`
 - Test: `apps/native/src/__tests__/lib/mcp-json.test.ts`
 
 **Interfaces:**
+
 - Consumes: `McpServerPref` from `@/lib/commands` — `{ name: string; command: string; args?: string[]; env?: Record<string, string> }`.
 - Produces (Task 2 relies on these exact signatures):
   - `serializeMcpServers(rows: McpServerPref[]): string`
@@ -278,10 +280,12 @@ git commit -m "prefs: mcp-json parse/serialize module for the standard mcpServer
 ### Task 2: JSON editing mode in `McpSection`
 
 **Files:**
+
 - Modify: `apps/native/src/components/prefs/McpSection.tsx`
 - Test: `apps/native/src/__tests__/components/prefs/McpSection.test.tsx`
 
 **Interfaces:**
+
 - Consumes: `serializeMcpServers`, `parseMcpServersJson` from `@/lib/mcp-json` (Task 1).
 - Produces: nothing new — the section writes through the existing `configSet('mcp.servers', rows)`.
 
@@ -635,6 +639,7 @@ Expected: PASS — all tests, old and new.
 - [ ] **Step 6: Full verification**
 
 Run from `apps/native`:
+
 1. `bun test` — the whole webview suite passes.
 2. `bun run check-types` — no TypeScript errors.
 

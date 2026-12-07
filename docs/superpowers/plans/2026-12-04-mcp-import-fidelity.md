@@ -660,6 +660,8 @@ WAIT — that toggling expression is convoluted. Implement it cleanly instead:
 
 (Use this second version exactly — delete/assign keeps absent-means-live lean.)
 
+**Edit 5 — multi-line error display.** The parser now newline-joins collected errors; the JSON-mode error paragraph must render the breaks. Find the error `<p>` shown in JSON mode (the `jsonError` render) and add `whitespace-pre-line` to its className.
+
 - [ ] **Step 3: Run tests**
 
 Run: `cd apps/native && bun test src/__tests__/components/prefs/McpSection.test.tsx 2>&1 | tail -4` — all pass.

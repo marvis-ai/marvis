@@ -56,9 +56,6 @@ interface Draft {
   command: string;
   argsText: string;
   envText: string;
-  /** Carried through hidden — the row switch owns this flag, but a
-   *  form edit must not silently drop it. */
-  disabled: boolean;
 }
 
 const draftFor = (s?: McpServerPref): Draft => ({
@@ -68,7 +65,6 @@ const draftFor = (s?: McpServerPref): Draft => ({
   envText: Object.entries(s?.env ?? {})
     .map(([k, v]) => `${k}=${v}`)
     .join('\n'),
-  disabled: s?.disabled ?? false,
 });
 
 /** Parse the draft into a row — server-side validation is authoritative
@@ -97,7 +93,6 @@ const parseDraft = (
       command: draft.command.trim(),
       args,
       env,
-      ...(draft.disabled ? { disabled: true } : {}),
     },
   };
 };
@@ -184,11 +179,18 @@ export const McpSection = () => {
     const { row, error: parseError } = parseDraft(editing);
     setSaveError(parseError ?? '');
     if (!row) return;
-    void write((current) =>
-      editingName === null
-        ? [...current, row]
-        : current.map((s) => (s.name === editingName ? row : s)),
-    )
+    void write((current) => {
+      if (editingName === null) return [...current, row];
+      // The form never edits `disabled` — the row switch owns it — so
+      // the replacement carries the row's CURRENT flag, read here at
+      // write time (after any queued toggle write has landed in
+      // `current`), never a snapshot from when Edit was clicked. The
+      // lookup uses the original name so a rename still finds its row;
+      // a vanished row writes without the key.
+      const existing = current.find((s) => s.name === editingName);
+      const merged = existing?.disabled ? { ...row, disabled: true } : row;
+      return current.map((s) => (s.name === editingName ? merged : s));
+    })
       .then(() => setEditing(null))
       .catch((e) => setSaveError(typeof e === 'string' ? e : 'Save failed'));
   };

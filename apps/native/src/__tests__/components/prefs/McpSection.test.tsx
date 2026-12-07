@@ -502,3 +502,58 @@ test('json mode round-trips the disabled flag', async () => {
   const textarea = host.querySelector('[aria-label="MCP servers JSON"]') as HTMLTextAreaElement;
   expect(JSON.parse(textarea.value).mcpServers.fs.disabled).toBe(true);
 });
+
+/** The exact interleaving the review caught: the row list (and its
+ *  switch) stays live while the form editor is open below it, so Edit
+ *  → toggle → Save is a real user path. The save must carry the row's
+ *  disabled state at WRITE time — after the queued toggle write lands —
+ *  never the snapshot from when Edit was clicked. */
+const editToggleSave = async () => {
+  const edit = Array.from(host.querySelectorAll('button')).find(
+    (b) => b.textContent === 'Edit',
+  ) as HTMLButtonElement;
+  await act(async () => edit.click());
+  // The editor is open — the row switch is still rendered and enabled.
+  const toggle = host.querySelector('button[role="switch"]') as HTMLButtonElement;
+  expect(toggle).toBeTruthy();
+  expect(toggle.disabled).toBe(false);
+  await act(async () => toggle.click());
+  await act(async () => Promise.resolve());
+  const save = Array.from(host.querySelectorAll('button')).find(
+    (b) => b.textContent === 'Save' && b.closest('[data-mcp-editor]'),
+  ) as HTMLButtonElement;
+  await act(async () => save.click());
+  await act(async () => Promise.resolve());
+  await act(async () => Promise.resolve());
+  return invocations.filter(([c]) => c === 'config_set');
+};
+
+test('a form save after a mid-edit disable toggle writes the live disabled state, not the Edit-time snapshot', async () => {
+  servers = [{ name: 'fs', command: 'npx', args: [], env: {} }];
+  await act(async () => root.render(<McpSection />));
+  const writes = await editToggleSave();
+  // First the switch's own write, then the form save.
+  expect(writes).toHaveLength(2);
+  const toggleArgs = writes[0][1] as { value: McpServerPref[] };
+  expect(toggleArgs.value[0].disabled).toBe(true);
+  // The save must not resurrect the live-at-Edit-time snapshot — the
+  // user deliberately disabled the row after opening the editor.
+  const saveArgs = writes[1][1] as { value: McpServerPref[] };
+  expect(saveArgs.value[0].name).toBe('fs');
+  expect(saveArgs.value[0].disabled).toBe(true);
+});
+
+test('a form save after a mid-edit re-enable omits the disabled key entirely', async () => {
+  // The other direction of the same interleaving: the row starts
+  // disabled, the user re-enables it with the editor open, then saves.
+  // Absent means live — the key must not come back from the stale draft.
+  servers = [{ name: 'fs', command: 'npx', args: [], env: {}, disabled: true }];
+  await act(async () => root.render(<McpSection />));
+  const writes = await editToggleSave();
+  expect(writes).toHaveLength(2);
+  const toggleArgs = writes[0][1] as { value: McpServerPref[] };
+  expect('disabled' in toggleArgs.value[0]).toBe(false);
+  const saveArgs = writes[1][1] as { value: McpServerPref[] };
+  expect(saveArgs.value[0].name).toBe('fs');
+  expect('disabled' in saveArgs.value[0]).toBe(false);
+});

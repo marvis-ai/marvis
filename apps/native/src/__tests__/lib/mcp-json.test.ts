@@ -26,6 +26,16 @@ describe('serializeMcpServers', () => {
   test('an empty list serializes as an empty mcpServers map', () => {
     expect(JSON.parse(serializeMcpServers([]))).toEqual({ mcpServers: {} });
   });
+
+  test('serialize emits disabled only when true', () => {
+    const text = serializeMcpServers([
+      { name: 'a', command: 'x', args: [], env: {}, disabled: true },
+      { name: 'b', command: 'y', args: [], env: {} },
+    ]);
+    const parsed = JSON.parse(text);
+    expect(parsed.mcpServers.a.disabled).toBe(true);
+    expect('disabled' in parsed.mcpServers.b).toBe(false);
+  });
 });
 
 describe('parseMcpServersJson', () => {
@@ -130,25 +140,6 @@ describe('parseMcpServersJson', () => {
     expect(error).toContain('"env"');
   });
 
-  test('a commandless entry with url errors as a remote server with the bridge hint', () => {
-    // Remote (HTTP/SSE) MCP servers carry url/serverUrl instead of
-    // command — Marvis is stdio-only, so the error must say THAT, not
-    // the misleading "needs a command" the shape check would produce.
-    for (const entry of [
-      { url: 'https://api.elevenlabs.io/mcp' },
-      { serverUrl: 'https://example.com/mcp' },
-      { type: 'sse', url: 'https://example.com/mcp' },
-      { transport: 'http' },
-    ]) {
-      const { rows, error } = parseMcpServersJson(JSON.stringify({ elevenlabs: entry }));
-      expect(rows).toBeUndefined();
-      expect(error).toContain('"elevenlabs"');
-      expect(error).toContain('remote');
-      expect(error).toContain('stdio');
-      expect(error).toContain('mcp-remote');
-    }
-  });
-
   test('a remote entry with a valid command is not misclassified', () => {
     // command wins — a url key on an otherwise-valid stdio entry is
     // just an ignored unknown key.
@@ -180,5 +171,126 @@ describe('parseMcpServersJson', () => {
   test('empty or non-string arrays are not valid commands', () => {
     expect(parseMcpServersJson(JSON.stringify({ x: { command: [] } })).error).toContain('"x"');
     expect(parseMcpServersJson(JSON.stringify({ x: { command: ['npx', 1] } })).error).toContain('"x"');
+  });
+
+  test('a url entry bridges to mcp-remote instead of erroring', () => {
+    const { rows, error } = parseMcpServersJson(
+      JSON.stringify({ elevenlabs: { serverUrl: 'https://elevenlabs.io/mcp' } }),
+    );
+    expect(error).toBeUndefined();
+    expect(rows).toEqual([
+      {
+        name: 'elevenlabs',
+        command: 'npx',
+        args: ['-y', 'mcp-remote', 'https://elevenlabs.io/mcp'],
+        env: {},
+      },
+    ]);
+  });
+
+  test('url and server_url keys bridge identically; transport/type markers bridge too', () => {
+    for (const entry of [
+      { url: 'http://localhost:8288/mcp' },
+      { server_url: 'http://x/mcp' },
+      { url: 'http://x/mcp', transport: 'http' },
+      { url: 'http://x/mcp', type: 'sse' },
+    ]) {
+      const { rows, error } = parseMcpServersJson(JSON.stringify({ s: entry }));
+      expect(error).toBeUndefined();
+      expect(rows![0].command).toBe('npx');
+      expect(rows![0].args!.slice(0, 2)).toEqual(['-y', 'mcp-remote']);
+    }
+  });
+
+  test('remote markers without any url are the only remaining remote error', () => {
+    const { rows, error } = parseMcpServersJson(
+      JSON.stringify({ s: { transport: 'http' } }),
+    );
+    expect(rows).toBeUndefined();
+    expect(error).toContain('"s"');
+    expect(error).toContain('remote');
+  });
+
+  test('headers convert to --header args in order', () => {
+    const { rows, error } = parseMcpServersJson(
+      JSON.stringify({
+        mg: { url: 'https://mcp.example.com/mcp', headers: { 'x-access-token': 'abc', 'x-two': '2' } },
+      }),
+    );
+    expect(error).toBeUndefined();
+    expect(rows![0].args).toEqual([
+      '-y', 'mcp-remote', 'https://mcp.example.com/mcp',
+      '--header', 'x-access-token: abc',
+      '--header', 'x-two: 2',
+    ]);
+  });
+
+  test('headers with non-string values error naming the entry', () => {
+    const { rows, error } = parseMcpServersJson(
+      JSON.stringify({ mg: { url: 'http://x', headers: { k: 1 } } }),
+    );
+    expect(rows).toBeUndefined();
+    expect(error).toContain('"mg"');
+    expect(error).toContain('headers');
+  });
+
+  test('command plus url keeps the command — stdio wins', () => {
+    const { rows, error } = parseMcpServersJson(
+      JSON.stringify({ fs: { command: 'npx', url: 'https://x' } }),
+    );
+    expect(error).toBeUndefined();
+    expect(rows![0].command).toBe('npx');
+    expect(rows![0].args).toEqual([]);
+  });
+
+  test('remote entries keep their env and pass disabled through', () => {
+    const { rows, error } = parseMcpServersJson(
+      JSON.stringify({ r: { url: 'http://x/mcp', env: { A: '1' }, disabled: true } }),
+    );
+    expect(error).toBeUndefined();
+    expect(rows![0].env).toEqual({ A: '1' });
+    expect(rows![0].disabled).toBe(true);
+  });
+
+  test('disabled true and enabled false both mark the row; absent means live', () => {
+    const { rows } = parseMcpServersJson(
+      JSON.stringify({
+        a: { command: 'x', disabled: true },
+        b: { command: 'x', enabled: false },
+        c: { command: 'x', enabled: true },
+        d: { command: 'x' },
+      }),
+    );
+    expect(rows!.map((r) => r.disabled ?? false)).toEqual([true, true, false, false]);
+  });
+
+  test('names normalize to the lowercase hyphen charset', () => {
+    const { rows, error } = parseMcpServersJson(
+      JSON.stringify({ MiniMax: { command: 'x' }, 'My Server': { command: 'y' } }),
+    );
+    expect(error).toBeUndefined();
+    expect(rows!.map((r) => r.name)).toEqual(['minimax', 'my-server']);
+  });
+
+  test('names normalizing empty or colliding are errors naming the original keys', () => {
+    expect(parseMcpServersJson(JSON.stringify({ '___': { command: 'x' } })).error).toContain('"___"');
+    const dup = parseMcpServersJson(
+      JSON.stringify({ 'My Server': { command: 'x' }, 'my-server': { command: 'y' } }),
+    );
+    expect(dup.rows).toBeUndefined();
+    expect(dup.error).toContain('My Server');
+  });
+
+  test('multiple bad entries all surface in one error', () => {
+    const { rows, error } = parseMcpServersJson(
+      JSON.stringify({
+        good: { command: 'x' },
+        bad1: { args: 'nope' },
+        bad2: { command: 'x', args: 5 },
+      }),
+    );
+    expect(rows).toBeUndefined();
+    expect(error).toContain('"bad1"');
+    expect(error).toContain('"bad2"');
   });
 });

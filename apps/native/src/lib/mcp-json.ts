@@ -17,6 +17,7 @@ export const serializeMcpServers = (rows: McpServerPref[]): string => {
     const entry: Record<string, unknown> = { command: row.command };
     if (row.args && row.args.length > 0) entry.args = row.args;
     if (row.env && Object.keys(row.env).length > 0) entry.env = row.env;
+    if (row.disabled) entry.disabled = true;
     map[row.name] = entry;
   }
   return JSON.stringify({ mcpServers: map }, null, 2);
@@ -48,11 +49,35 @@ export const parseMcpServersJson = (
     map = inner as Record<string, unknown>;
   }
   const rows: McpServerPref[] = [];
-  for (const [name, entry] of Object.entries(map)) {
+  const errors: string[] = [];
+  const seen = new Map<string, string>(); // normalized name → original key
+  for (const [rawName, entry] of Object.entries(map)) {
+    const fail = (message: string) => {
+      errors.push(message);
+    };
     if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
-      return { error: `"${name}" must be an object with a "command"` };
+      fail(`"${rawName}" must be an object with a "command"`);
+      continue;
     }
     const e = entry as Record<string, unknown>;
+
+    // Name normalization: lowercase, invalid runs collapse to one
+    // hyphen, edges trimmed. The namespace charset is machine-level —
+    // pasting "My Server" should not be a spelling test.
+    const name = rawName
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    if (!name) {
+      fail(`"${rawName}" normalizes to an empty server name`);
+      continue;
+    }
+    const clash = seen.get(name);
+    if (clash !== undefined) {
+      fail(`"${rawName}" and "${clash}" normalize to the same server name "${name}"`);
+      continue;
+    }
+
     // Array-form command (`["npx", "nx", "mcp"]` — the Devin/Cursor
     // shape) splits into the command plus leading args.
     let command = e.command;
@@ -64,31 +89,49 @@ export const parseMcpServersJson = (
     ) {
       [command, ...leadingArgs] = command as string[];
     }
-    if (typeof command !== 'string' || command.trim() === '') {
-      // Remote (HTTP/SSE) servers carry url/serverUrl — or an http/sse
-      // type/transport — instead of a spawnable command. Marvis is
-      // stdio-only, so say THAT: the bare "needs a command" reads as a
-      // paste mistake and leaves the user stuck.
-      if (
-        typeof e.url === 'string' ||
-        typeof e.serverUrl === 'string' ||
-        typeof e.server_url === 'string' ||
-        e.type === 'http' ||
-        e.type === 'sse' ||
-        e.transport === 'http' ||
-        e.transport === 'sse'
-      ) {
-        return {
-          error:
-            `"${name}" is a remote server — Marvis supports stdio servers only. ` +
-            `Bridge it with command "npx" and args "-y", "mcp-remote", "<the server url>"`,
-        };
+
+    // Remote entries — url/serverUrl/server_url, or an http/sse
+    // type/transport without a spawnable command — bridge through
+    // mcp-remote: the same conversion users perform by hand. command
+    // wins when present (a url key on a stdio entry is ignored).
+    const url = [e.url, e.serverUrl, e.server_url].find((u) => typeof u === 'string') as
+      | string
+      | undefined;
+    const remoteMarked =
+      e.type === 'http' || e.type === 'sse' || e.type === 'streamable-http' ||
+      e.transport === 'http' || e.transport === 'sse' || e.transport === 'streamable-http';
+    let bridgedArgs: string[] | null = null;
+    if ((typeof command !== 'string' || command.trim() === '') && (url !== undefined || remoteMarked)) {
+      if (url === undefined || url.trim() === '') {
+        fail(`"${rawName}" is a remote server but has no url to bridge`);
+        continue;
       }
-      return { error: `"${name}" needs a non-empty string "command"` };
+      let headerArgs: string[] = [];
+      if (e.headers !== undefined) {
+        const h = e.headers;
+        if (typeof h !== 'object' || h === null || Array.isArray(h)) {
+          fail(`"${rawName}": "headers" must be an object of string values`);
+          continue;
+        }
+        const pairs = Object.entries(h as Record<string, unknown>);
+        if (pairs.some(([, v]) => typeof v !== 'string')) {
+          fail(`"${rawName}": "headers" must be an object of string values`);
+          continue;
+        }
+        headerArgs = pairs.flatMap(([k, v]) => ['--header', `${k}: ${v as string}`]);
+      }
+      command = 'npx';
+      bridgedArgs = ['-y', 'mcp-remote', url, ...headerArgs];
+    }
+
+    if (typeof command !== 'string' || command.trim() === '') {
+      fail(`"${rawName}" needs a non-empty string "command"`);
+      continue;
     }
     const args = e.args === undefined ? [] : e.args;
     if (!Array.isArray(args) || args.some((a) => typeof a !== 'string')) {
-      return { error: `"${name}": "args" must be an array of strings` };
+      fail(`"${rawName}": "args" must be an array of strings`);
+      continue;
     }
     const env = e.env === undefined ? {} : e.env;
     if (
@@ -97,14 +140,27 @@ export const parseMcpServersJson = (
       Array.isArray(env) ||
       Object.values(env).some((v) => typeof v !== 'string')
     ) {
-      return { error: `"${name}": "env" must be an object of string values` };
+      fail(`"${rawName}": "env" must be an object of string values`);
+      continue;
     }
+    // disabled wins; enabled:false is the same fact in the other dialect.
+    const disabled = e.disabled === true || (e.disabled === undefined && e.enabled === false);
+    seen.set(name, rawName);
     rows.push({
       name,
       command,
-      args: [...leadingArgs, ...(args as string[])],
+      // Remote entries' explicit args append after the bridge/header
+      // args (lenient, preserves user data); stdio entries combine
+      // array-command leading args with explicit args.
+      args: bridgedArgs
+        ? [...bridgedArgs, ...(args as string[])]
+        : [...leadingArgs, ...(args as string[])],
       env: env as Record<string, string>,
+      ...(disabled ? { disabled: true } : {}),
     });
+  }
+  if (errors.length > 0) {
+    return { error: errors.join('\n') };
   }
   return { rows };
 };

@@ -379,8 +379,7 @@ export const McpSection = () => {
                 label={s.name}
                 sub={
                     <>
-                      {commandLine(s)}
-                      <br />
+                      <span className='line-clamp-2'>{commandLine(s)}</span>
                       {stateLine(st)}
                     </>
                 }>

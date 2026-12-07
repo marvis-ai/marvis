@@ -26,8 +26,9 @@ const listeners = new Set<() => void>();
 
 /** The payload serde actually emits — `skip_serializing_if` drops every
  *  empty vec/map, so `servers` is absent with no rows and `args`/`env`
- *  are absent on rows that don't use them. Mocks that hand back
- *  fully-populated keys hide the omission crashes this suite guards. */
+ *  are absent on rows that don't use them, and `disabled` is absent
+ *  unless true (`is_false`). Mocks that hand back fully-populated keys
+ *  hide the omission crashes this suite guards. */
 const wireMcp = (rows: McpServerPref[]) => {
   if (rows.length === 0) return {};
   return {
@@ -35,6 +36,7 @@ const wireMcp = (rows: McpServerPref[]) => {
       const row: Record<string, unknown> = { name: s.name, command: s.command };
       if (s.args && s.args.length > 0) row.args = s.args;
       if (s.env && Object.keys(s.env).length > 0) row.env = s.env;
+      if (s.disabled) row.disabled = true;
       return row;
     }),
   };
@@ -448,4 +450,55 @@ test('saving JSON disables the controls until the write settles', async () => {
   // The settled write exits to form mode showing the written rows.
   expect(host.querySelector('[aria-label="MCP servers JSON"]')).toBeNull();
   expect(host.textContent).toContain('replacement');
+});
+
+test('the row switch writes the toggled disabled flag', async () => {
+  servers = [{ name: 'fs', command: 'npx', args: [], env: {} }];
+  await act(async () => root.render(<McpSection />));
+  const toggle = host.querySelector('button[role="switch"]') as HTMLButtonElement;
+  expect(toggle).toBeTruthy();
+  expect(toggle.getAttribute('aria-checked')).toBe('true'); // live by default
+  await act(async () => toggle.click());
+  await act(async () => Promise.resolve());
+  const write = invocations.find(([c]) => c === 'config_set');
+  const args = write![1] as { value: McpServerPref[] };
+  expect(args.value[0].disabled).toBe(true);
+});
+
+test('a disabled row renders the disabled state line and an off switch', async () => {
+  servers = [{ name: 'fs', command: 'npx', args: [], env: {}, disabled: true }];
+  status = [
+    { name: 'fs', command: 'npx', args: [], state: 'disabled', error: null, tools: [] },
+  ];
+  await act(async () => root.render(<McpSection />));
+  expect(host.textContent).toContain('disabled');
+  const toggle = host.querySelector('button[role="switch"]') as HTMLButtonElement;
+  expect(toggle.getAttribute('aria-checked')).toBe('false');
+});
+
+test('editing a disabled row in the form preserves the flag', async () => {
+  servers = [{ name: 'fs', command: 'npx', args: [], env: {}, disabled: true }];
+  await act(async () => root.render(<McpSection />));
+  const edit = Array.from(host.querySelectorAll('button')).find(
+    (b) => b.textContent === 'Edit',
+  ) as HTMLButtonElement;
+  await act(async () => edit.click());
+  await set('Server command', 'uvx');
+  const save = Array.from(host.querySelectorAll('button')).find(
+    (b) => b.textContent === 'Save' && b.closest('[data-mcp-editor]'),
+  ) as HTMLButtonElement;
+  await act(async () => save.click());
+  await act(async () => Promise.resolve());
+  const write = invocations.find(([c]) => c === 'config_set');
+  const args = write![1] as { value: McpServerPref[] };
+  expect(args.value[0].command).toBe('uvx');
+  expect(args.value[0].disabled).toBe(true);
+});
+
+test('json mode round-trips the disabled flag', async () => {
+  servers = [{ name: 'fs', command: 'npx', args: [], env: {}, disabled: true }];
+  await act(async () => root.render(<McpSection />));
+  await clickButton('JSON');
+  const textarea = host.querySelector('[aria-label="MCP servers JSON"]') as HTMLTextAreaElement;
+  expect(JSON.parse(textarea.value).mcpServers.fs.disabled).toBe(true);
 });

@@ -33,7 +33,7 @@ import {
   PR_SUB,
   cn,
 } from '@/lib/classes';
-import { PrefRow } from './bits';
+import { PrefRow, Switch } from './bits';
 
 const INPUT =
   'w-full rounded-lg border border-border bg-input-well px-2.5 py-1.5 text-[12.5px] text-foreground outline-none transition-[border-color,box-shadow] duration-(--motion-fast) ease-(--ease) focus:border-accent focus:shadow-(--focus-ring)';
@@ -56,6 +56,9 @@ interface Draft {
   command: string;
   argsText: string;
   envText: string;
+  /** Carried through hidden — the row switch owns this flag, but a
+   *  form edit must not silently drop it. */
+  disabled: boolean;
 }
 
 const draftFor = (s?: McpServerPref): Draft => ({
@@ -65,6 +68,7 @@ const draftFor = (s?: McpServerPref): Draft => ({
   envText: Object.entries(s?.env ?? {})
     .map(([k, v]) => `${k}=${v}`)
     .join('\n'),
+  disabled: s?.disabled ?? false,
 });
 
 /** Parse the draft into a row — server-side validation is authoritative
@@ -93,6 +97,7 @@ const parseDraft = (
       command: draft.command.trim(),
       args,
       env,
+      ...(draft.disabled ? { disabled: true } : {}),
     },
   };
 };
@@ -101,6 +106,7 @@ const parseDraft = (
  *  dead its error, and a never-needed server reads honestly as not
  *  started (lazy spawn). */
 const stateLine = (s?: McpServerStatus): string => {
+  if (s?.state === 'disabled') return 'disabled — enable to spawn on next use';
   if (!s || s.state === 'not_spawned') return 'not started — spawns on first use';
   if (s.state === 'dead') return `dead — ${s.error ?? 'unknown error'}`;
   return `${s.tools.length} tool${s.tools.length === 1 ? '' : 's'}`;
@@ -288,7 +294,7 @@ export const McpSection = () => {
               Standard <code>mcpServers</code> format — paste a provider's snippet verbatim.
               Env values are plaintext in config.toml — no real secrets.
             </p>
-            {saveError && <p className={PROV_ERR}>{saveError}</p>}
+            {saveError && <p className={cn(PROV_ERR, 'whitespace-pre-line')}>{saveError}</p>}
             <div className='flex justify-end gap-2'>
               <button
                 type='button'
@@ -322,6 +328,22 @@ export const McpSection = () => {
                       {stateLine(st)}
                     </>
                 }>
+                <Switch
+                  checked={!s.disabled}
+                  ariaLabel={`${s.disabled ? 'Enable' : 'Disable'} ${s.name}`}
+                  disabled={pendingWrites > 0}
+                  onChange={() =>
+                    void write((current) =>
+                      current.map((x) => {
+                        if (x.name !== s.name) return x;
+                        const next = { ...x };
+                        if (next.disabled) delete next.disabled;
+                        else next.disabled = true;
+                        return next;
+                      }),
+                    ).catch(() => {})
+                  }
+                />
                 <button
                   type='button'
                   className={cn(BTN_SM, BTN_OUTLINE)}

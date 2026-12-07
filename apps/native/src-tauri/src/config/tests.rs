@@ -817,6 +817,7 @@ fn server(name: &str, command: &str) -> McpServerPref {
         command: command.into(),
         args: vec!["-y".into()],
         env: std::collections::BTreeMap::new(),
+        disabled: false,
     }
 }
 
@@ -899,4 +900,27 @@ fn mcp_servers_serde_roundtrip_and_normalize_drops() {
     cfg.save_to(&path).unwrap();
     let reloaded = Config::load_from(&path).unwrap();
     assert!(reloaded.mcp.servers.is_empty());
+}
+
+#[test]
+fn mcp_server_disabled_roundtrips_and_is_omitted_when_false() {
+    // Wire shape: disabled appears only when true — absent means live,
+    // so existing configs are unchanged.
+    let mut on = server("fs", "npx");
+    on.disabled = true;
+    let v = serde_json::to_value(&on).unwrap();
+    assert_eq!(v["disabled"], json!(true));
+    let off = server("fs", "npx");
+    assert!(serde_json::to_value(&off).unwrap().get("disabled").is_none());
+    // Reading a row without the key defaults to live.
+    let back: McpServerPref = serde_json::from_value(json!({"name": "fs", "command": "npx"})).unwrap();
+    assert!(!back.disabled);
+}
+
+#[test]
+fn mcp_servers_cap_is_32() {
+    let rows: Vec<_> = (0..17).map(|i| server(&format!("s{i}"), "npx")).collect();
+    assert!(validate_mcp_servers(rows).is_ok(), "17 rows — the real-world config — fits");
+    let too_many: Vec<_> = (0..33).map(|i| server(&format!("s{i}"), "npx")).collect();
+    assert!(validate_mcp_servers(too_many).is_err());
 }

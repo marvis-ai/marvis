@@ -533,6 +533,11 @@ pub struct McpServerPref {
     pub args: Vec<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
+    /// Toggled off in Settings — never spawned, killed on the next
+    /// reconcile, tools stay unadvertised. Absent means live: existing
+    /// configs need no migration.
+    #[serde(skip_serializing_if = "is_false")]
+    pub disabled: bool,
 }
 
 /// One server row's shape — `name` is 1–32 chars of `[a-z0-9-]`
@@ -576,8 +581,8 @@ pub(crate) fn validate_mcp_server(s: &McpServerPref) -> Result<(), String> {
 /// `prompts.custom`: the write REJECTS on the first bad row. Returns
 /// the list with `name`/`command` trimmed.
 pub(crate) fn validate_mcp_servers(list: Vec<McpServerPref>) -> Result<Vec<McpServerPref>, String> {
-    if list.len() > 16 {
-        return Err("at most 16 mcp servers".to_string());
+    if list.len() > 32 {
+        return Err("at most 32 mcp servers".to_string());
     }
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::with_capacity(list.len());

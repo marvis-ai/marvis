@@ -503,6 +503,26 @@ test('json mode round-trips the disabled flag', async () => {
   expect(JSON.parse(textarea.value).mcpServers.fs.disabled).toBe(true);
 });
 
+test('editing a server renders the editor inline under its row, not the bottom slot', async () => {
+  servers = [
+    { name: 'alpha', command: 'npx', args: [], env: {} },
+    { name: 'beta', command: 'uvx', args: [], env: {} },
+  ];
+  await act(async () => root.render(<McpSection />));
+  // Rows render in order — the first Edit button belongs to alpha.
+  const firstEdit = Array.from(host.querySelectorAll('button')).find((b) => b.textContent === 'Edit') as HTMLButtonElement;
+  await act(async () => firstEdit.click());
+  const editor = host.querySelector('[data-mcp-editor]') as HTMLElement;
+  expect(editor).toBeTruthy();
+  // Inline placement: the editor sits inside the same row wrapper as alpha's
+  // row — its parent chain contains the alpha label before any beta row.
+  const wrapper = editor.parentElement;
+  expect(wrapper?.textContent).toContain('alpha');
+  expect(wrapper?.textContent).not.toContain('beta');
+  // And the bottom New server row is visible at the same time.
+  expect(host.textContent).toContain('New server');
+});
+
 /** The exact interleaving the review caught: the row list (and its
  *  switch) stays live while the form editor is open below it, so Edit
  *  → toggle → Save is a real user path. The save must carry the row's

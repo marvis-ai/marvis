@@ -240,6 +240,60 @@ export const McpSection = () => {
 
   const commandLine = (s: McpServerPref) => [s.command, ...(s.args ?? [])].join(' ');
 
+  /** The editor body, shared by both placements: inline under the row
+   *  being edited (existing server), or in the bottom slot (new server). */
+  const editorFields = editing ? (
+    <>
+      <div className='flex gap-2'>
+        <input
+          aria-label='Server name'
+          maxLength={32}
+          placeholder='Name — a-z 0-9 -'
+          className={cn(INPUT, 'w-40')}
+          value={editing.name}
+          onChange={(e) => setEditing({ ...editing, name: e.target.value })}
+        />
+        <input
+          aria-label='Server command'
+          placeholder='Command — e.g. npx'
+          className={INPUT}
+          value={editing.command}
+          onChange={(e) => setEditing({ ...editing, command: e.target.value })}
+        />
+      </div>
+      <textarea
+        aria-label='Server args'
+        placeholder={'Args — one per line, e.g.\n-y\n@modelcontextprotocol/server-filesystem'}
+        className={cn(INPUT, 'min-h-16 resize-y font-mono text-[11.5px] leading-relaxed')}
+        value={editing.argsText}
+        onChange={(e) => setEditing({ ...editing, argsText: e.target.value })}
+      />
+      <textarea
+        aria-label='Server env'
+        placeholder={'Env — KEY=VALUE per line (optional). Plaintext in config.toml — no real secrets.'}
+        className={cn(INPUT, 'min-h-10 resize-y font-mono text-[11.5px] leading-relaxed')}
+        value={editing.envText}
+        onChange={(e) => setEditing({ ...editing, envText: e.target.value })}
+      />
+      {saveError && <p className={PROV_ERR}>{saveError}</p>}
+      <div className='flex justify-end gap-2'>
+        <button
+          type='button'
+          className={cn(BTN_SM, BTN_OUTLINE)}
+          onClick={() => setEditing(null)}>
+          Cancel
+        </button>
+        <button
+          type='button'
+          className={cn(BTN_SM, BTN_PRIMARY)}
+          disabled={!editing.name.trim() || !editing.command.trim()}
+          onClick={save}>
+          {editingName === null ? 'Add server' : 'Save'}
+        </button>
+      </div>
+    </>
+  ) : null;
+
   return (
     <>
       <div className='mt-6 mb-2 flex items-center justify-between'>
@@ -381,6 +435,11 @@ export const McpSection = () => {
                   ))}
                 </div>
               )}
+              {editing && editingName === s.name && (
+                <div data-mcp-editor className={cn(PRF_ROW, 'flex-col items-stretch gap-2.5 border-b-0')}>
+                  {editorFields}
+                </div>
+              )}
             </div>
           );
         })}
@@ -390,55 +449,9 @@ export const McpSection = () => {
           </div>
         )}
 
-        {editing ? (
+        {editing && editingName === null ? (
           <div data-mcp-editor className={cn(PRF_ROW, 'flex-col items-stretch gap-2.5 border-b-0')}>
-            <div className='flex gap-2'>
-              <input
-                aria-label='Server name'
-                maxLength={32}
-                placeholder='Name — a-z 0-9 -'
-                className={cn(INPUT, 'w-40')}
-                value={editing.name}
-                onChange={(e) => setEditing({ ...editing, name: e.target.value })}
-              />
-              <input
-                aria-label='Server command'
-                placeholder='Command — e.g. npx'
-                className={INPUT}
-                value={editing.command}
-                onChange={(e) => setEditing({ ...editing, command: e.target.value })}
-              />
-            </div>
-            <textarea
-              aria-label='Server args'
-              placeholder={'Args — one per line, e.g.\n-y\n@modelcontextprotocol/server-filesystem'}
-              className={cn(INPUT, 'min-h-16 resize-y font-mono text-[11.5px] leading-relaxed')}
-              value={editing.argsText}
-              onChange={(e) => setEditing({ ...editing, argsText: e.target.value })}
-            />
-            <textarea
-              aria-label='Server env'
-              placeholder={'Env — KEY=VALUE per line (optional). Plaintext in config.toml — no real secrets.'}
-              className={cn(INPUT, 'min-h-10 resize-y font-mono text-[11.5px] leading-relaxed')}
-              value={editing.envText}
-              onChange={(e) => setEditing({ ...editing, envText: e.target.value })}
-            />
-            {saveError && <p className={PROV_ERR}>{saveError}</p>}
-            <div className='flex justify-end gap-2'>
-              <button
-                type='button'
-                className={cn(BTN_SM, BTN_OUTLINE)}
-                onClick={() => setEditing(null)}>
-                Cancel
-              </button>
-              <button
-                type='button'
-                className={cn(BTN_SM, BTN_PRIMARY)}
-                disabled={!editing.name.trim() || !editing.command.trim()}
-                onClick={save}>
-                {editingName === null ? 'Add server' : 'Save'}
-              </button>
-            </div>
+            {editorFields}
           </div>
         ) : (
           <div className={cn(PRF_ROW, 'border-b-0')}>

@@ -20,8 +20,8 @@ export const PrefRow = ({
   last?: boolean;
 }) => (
   <div className={cn(PRF_ROW, last && 'border-b-0')}>
-    <div>
-      <div className={PR_LABEL}>{label}</div>
+    <div className='min-w-0'>
+      <div className={cn(PR_LABEL, 'break-words')}>{label}</div>
       {sub !== undefined && <div className={PR_SUB}>{sub}</div>}
     </div>
     {children !== undefined && <span className={PR_CTL}>{children}</span>}

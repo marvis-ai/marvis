@@ -83,7 +83,7 @@ export const ToolsTab = () => {
             <PrefRow
               key={t.name}
               label={t.name}
-              sub={t.description}
+              sub={<span className='line-clamp-2'>{t.description}</span>}
               last={i === tools.length - 1}>
               {t.granted && (
                 <>

@@ -369,9 +369,11 @@ export const McpSection = () => {
                 </button>
               </PrefRow>
               {st && st.tools.length > 0 && (
-                <div className='border-b border-border px-3.5 pb-2'>
+                <div className='border-b border-border px-3.5 pb-2 break-words'>
                   {st.tools.map((t) => (
-                    <div key={t.name} className='py-0.5 text-[11.5px] text-muted-foreground'>
+                    <div
+                      key={t.name}
+                      className='line-clamp-2 py-0.5 text-[11.5px] text-muted-foreground'>
                       <code>{t.name}</code>
                       {t.description ? ` — ${t.description}` : ''}
                       {t.granted && ' · always allowed'}

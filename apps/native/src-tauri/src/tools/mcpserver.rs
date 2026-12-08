@@ -130,6 +130,12 @@ fn dispatch_frame(
             let tools: Vec<Value> = registry
                 .specs(&disabled)
                 .into_iter()
+                // The spec's non-goal: downstream `mcp:server:tool` names
+                // are never re-exposed through this server — CLIs can
+                // configure those servers themselves, chaining adds no
+                // capability. `specs` itself keeps the merge because the
+                // native loop needs it; the filter is the socket's own.
+                .filter(|spec| !spec.name.starts_with("mcp:"))
                 .map(|spec| {
                     json!({
                         "name": spec.name,
@@ -368,23 +374,110 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tools_list_omits_disabled_tools() {
-        // same as above but with screen_capture in [tools].disabled —
-        // the catalog switch governs the socket identically.
+    async fn tools_list_re_reads_disabled_per_request() {
+        // ONE connection, two lists, the toggle landing BETWEEN them —
+        // the catalog switch governs the socket identically, and a
+        // snapshot-at-connect implementation fails the second half.
         let (mut client, server) = tokio::io::duplex(64 * 1024);
-        let config = test_config(std::sync::Arc::new(|cfg: &mut Config| {
-            cfg.tools.disabled.push("screen_capture".into());
-        }));
+        let config = test_config(std::sync::Arc::new(|_| {}));
+        let shared = Arc::clone(&config);
         let _h = tokio::spawn(handle_connection(server, test_registry(), config));
+        let first = rpc(
+            &mut client,
+            serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+        )
+        .await;
+        let tools = first["result"]["tools"].as_array().unwrap();
+        assert!(tools.iter().any(|t| t["name"] == "screen_capture"));
+        assert_eq!(tools.len(), 8);
+
+        // The Settings toggle lands mid-connection — the next list on
+        // this same connection must already reflect it. Ordering is
+        // deterministic: the mutation happens-before the second request
+        // is written, and the connection answers in order of receipt.
+        shared.lock().tools.disabled.push("screen_capture".into());
+
+        let second = rpc(
+            &mut client,
+            serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+        )
+        .await;
+        let tools = second["result"]["tools"].as_array().unwrap();
+        assert!(!tools.iter().any(|t| t["name"] == "screen_capture"));
+        assert!(tools.iter().any(|t| t["name"] == "clipboard_read"));
+        assert_eq!(tools.len(), 7);
+    }
+
+    /// `python3` on PATH? Same probe as the mcp.rs lifecycle tests —
+    /// seeding a real downstream cache requires the fixture spawn, and
+    /// integration coverage degrades rather than fails.
+    fn python3_available() -> bool {
+        static HAVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *HAVE.get_or_init(|| {
+            std::process::Command::new("python3")
+                .arg("--version")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+        })
+    }
+
+    /// The mcp.rs fixture row — a real spawn is the only way a downstream
+    /// tool cache enters the service (`McpService`'s slots are private).
+    fn fake_row(name: &str) -> crate::config::McpServerPref {
+        crate::config::McpServerPref {
+            name: name.into(),
+            command: "python3".into(),
+            args: vec![format!(
+                "{}/tests/fixtures/fake_mcp_server.py",
+                env!("CARGO_MANIFEST_DIR")
+            )],
+            env: std::collections::BTreeMap::new(),
+            disabled: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn tools_list_never_re_exposes_downstream_mcp_tools() {
+        if !python3_available() {
+            eprintln!("python3 missing — skipping");
+            return;
+        }
+        // A live downstream server cached in the service — the registry
+        // merge the native loop relies on DOES carry its `mcp:` names…
+        let svc = Arc::new(crate::tools::mcp::McpService::new());
+        svc.ensure_all(&[fake_row("fake")], None).await;
+        let registry = Arc::new(ToolRegistry::new(svc));
+        assert!(
+            registry
+                .specs(&[])
+                .iter()
+                .any(|s| s.name.starts_with("mcp:")),
+            "the seed must carry downstream tools or this test is vacuous"
+        );
+        // …but the socket's tools/list filters them out — the spec's
+        // non-goal: chaining adds no capability, CLIs configure those
+        // servers themselves.
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
+        let config = test_config(std::sync::Arc::new(|_| {}));
+        let _h = tokio::spawn(handle_connection(server, registry, config));
         let r = rpc(
             &mut client,
             serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
         )
         .await;
         let tools = r["result"]["tools"].as_array().unwrap();
-        assert!(!tools.iter().any(|t| t["name"] == "screen_capture"));
-        assert!(tools.iter().any(|t| t["name"] == "clipboard_read"));
-        assert_eq!(tools.len(), 7);
+        assert!(
+            !tools
+                .iter()
+                .any(|t| t["name"].as_str().unwrap_or("").starts_with("mcp:")),
+            "downstream mcp: names leaked into tools/list: {tools:?}"
+        );
+        // The built-ins still advertise — exactly the catalog, nothing more.
+        assert!(tools.iter().any(|t| t["name"] == "screen_capture"));
+        assert_eq!(tools.len(), 8);
     }
 
     #[tokio::test]

@@ -868,7 +868,7 @@ pub(crate) struct McpServerStatus {
     pub name: String,
     pub command: String,
     pub args: Vec<String>,
-    /// `alive` | `dead` | `not_spawned`.
+    /// `alive` | `dead` | `not_spawned` | `disabled`.
     pub state: &'static str,
     /// The cached namespaced specs — non-empty only after a successful
     /// handshake, kept through death so the UI still shows what the
@@ -895,6 +895,11 @@ impl McpService {
     /// changed rows respawn, removed rows die. Never errors — per-server
     /// outcomes live in the slots.
     pub(crate) async fn ensure_all(&self, rows: &[McpServerPref], env_path: Option<&str>) {
+        // Disabled rows reconcile as absent — the removal path below
+        // tombstones their slots and kills any live child, and nothing
+        // spawns them back. Re-enabling is just the row returning.
+        let rows: Vec<McpServerPref> = rows.iter().filter(|r| !r.disabled).cloned().collect();
+        let rows: &[McpServerPref] = &rows;
         // Drop slots whose server left the config — tombstone first so an
         // in-progress lazy spawn can't publish afterward, then kill any
         // already-live child. Map lock before state lock, both synchronous.
@@ -1068,6 +1073,11 @@ impl McpService {
                     tools: Vec::new(),
                     error: None,
                 };
+                if row.disabled {
+                    let mut s = fallback();
+                    s.state = "disabled";
+                    return s;
+                }
                 let servers = self.servers.lock();
                 let Some(slot) = servers.get(&row.name) else {
                     return fallback();
@@ -1332,6 +1342,7 @@ mod tests {
                 env!("CARGO_MANIFEST_DIR")
             )],
             env: BTreeMap::new(),
+            disabled: false,
         }
     }
 
@@ -1341,6 +1352,7 @@ mod tests {
             command: command.into(),
             args: vec![],
             env: BTreeMap::new(),
+            disabled: false,
         }
     }
 
@@ -1666,6 +1678,41 @@ mod tests {
         svc.ensure_all(&[], None).await;
         assert!(!svc.is_known("mcp:fake:echo"));
         assert!(svc.specs().is_empty());
+    }
+
+    #[tokio::test]
+    async fn disabled_rows_never_spawn_and_kill_on_disable() {
+        if !python3_available() {
+            eprintln!("python3 missing — skipping");
+            return;
+        }
+        let svc = McpService::new();
+        let rows = vec![fake_row("fake")];
+        svc.ensure_all(&rows, None).await;
+        assert_eq!(svc.status(&rows)[0].state, "alive");
+
+        // The same row, now disabled: the next ensure kills the child and
+        // the status reads disabled — the removal machinery does the work.
+        let mut disabled_rows = vec![fake_row("fake")];
+        disabled_rows[0].disabled = true;
+        svc.ensure_all(&disabled_rows, None).await;
+        assert_eq!(svc.status(&disabled_rows)[0].state, "disabled");
+        assert!(svc.specs().is_empty());
+
+        // Re-enabling respawns lazily on the next ensure.
+        svc.ensure_all(&rows, None).await;
+        assert_eq!(svc.status(&rows)[0].state, "alive");
+    }
+
+    #[tokio::test]
+    async fn disabled_row_without_history_reports_disabled_not_spawned() {
+        let svc = McpService::new();
+        let mut rows = vec![row("off", "npx")];
+        rows[0].disabled = true;
+        svc.ensure_all(&rows, None).await;
+        let st = svc.status(&rows);
+        assert_eq!(st[0].state, "disabled");
+        assert!(st[0].tools.is_empty());
     }
 
     #[tokio::test]

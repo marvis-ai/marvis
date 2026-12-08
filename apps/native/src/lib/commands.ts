@@ -223,6 +223,8 @@ export interface McpServerPref {
   command: string;
   args?: string[];
   env?: Record<string, string>;
+  /** Toggled off in Settings — never spawned. Absent means live. */
+  disabled?: boolean;
 }
 
 /** `[mcp]` section — stdio MCP server rows. `skip_serializing_if` omits
@@ -431,7 +433,7 @@ export interface McpServerStatus {
   name: string;
   command: string;
   args: string[];
-  state: 'alive' | 'dead' | 'not_spawned';
+  state: 'alive' | 'dead' | 'not_spawned' | 'disabled';
   error: string | null;
   tools: McpToolStatus[];
 }

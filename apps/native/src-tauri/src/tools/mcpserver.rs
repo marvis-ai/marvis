@@ -747,6 +747,37 @@ mod tests {
         );
     }
 
+    /// The caller's `arguments` object is what the registry executes —
+    /// a passthrough regression to `{}` must fail loudly. `open_url` is
+    /// the safe probe: its scheme validation runs BEFORE any platform
+    /// opener (the builtins tests pin that ordering), so a non-http
+    /// sentinel never opens anything yet echoes verbatim in the tool
+    /// error. That exact echo is stronger than merely asserting the
+    /// "missing required argument" class of error is absent.
+    #[tokio::test]
+    async fn tools_call_passes_caller_arguments_to_the_executor() {
+        let (mut client, _h) = serve_pair_configured(std::sync::Arc::new(|cfg| {
+            cfg.tools.allowed.push("open_url".into());
+        }))
+        .await;
+        let r = call_tool(
+            &mut client,
+            1,
+            json!({"name": "open_url", "arguments": {"url": "file:///hello-pin"}}),
+        )
+        .await;
+        assert!(
+            r["error"].is_null(),
+            "tool validation failure is content, not transport: {r}"
+        );
+        assert_eq!(r["result"]["isError"], true);
+        let text = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert_eq!(
+            text,
+            r#"tool "open_url" failed: open_url: refusing non-http(s) URL "file:///hello-pin""#
+        );
+    }
+
     /// No grant, no session routing yet (Task 3 wires the card path) —
     /// the call is rejected as isError CONTENT naming the approval
     /// requirement, never a transport error and never a silent execute.

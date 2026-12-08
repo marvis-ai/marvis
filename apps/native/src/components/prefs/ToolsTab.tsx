@@ -74,7 +74,9 @@ export const ToolsTab = () => {
         the model; an always-allow grant skips the approval card — revoke it
         here to be asked again. MCP server tools appear here as <code>mcp:name:tool</code> once
         connected — they can't be individually disabled; remove or edit
-        their server below instead.
+        their server below instead. The same rows govern what agent CLIs
+        (codex/claude/devin) may call through Marvis's local MCP bridge —
+        same switches, same grants.
       </p>
 
       {tools.length > 0 && (

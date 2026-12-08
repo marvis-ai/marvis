@@ -174,6 +174,16 @@ pub fn attachments_dir() -> PathBuf {
     root().join("attachments")
 }
 
+/// `~/.marvis/mcp.sock` — the MCP bridge server's unix domain socket.
+/// Stable across restarts so shim invocations never need updating;
+/// the parent dir's 0700 mode is the same-user trust boundary (the
+/// approval gate, not the socket, is the security boundary).
+/// Unix-only like the server itself — Windows has no shim surface.
+#[cfg(unix)]
+pub fn mcp_sock() -> PathBuf {
+    root().join("mcp.sock")
+}
+
 /// `~/.marvis/portal_restore_token` — the XDG screencast portal's
 /// `PersistMode::ExplicitlyRevoked` token, letting later captures skip
 /// the consent dialog. Linux only; not a credential, but it lives under

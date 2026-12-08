@@ -8,6 +8,95 @@ use crate::*;
 pub(crate) const RING_MAX_FRAMES: usize = 120;
 pub(crate) const RING_MAX_BYTES: usize = 64 * 1024 * 1024;
 
+// ---------------------------------------------------------------------------
+// MCP bridge session routing — the types the ask pipeline (writer) and
+// the MCP socket server (reader) share. They live here rather than in
+// `tools/mcpserver.rs` because that module is `#[cfg(unix)]` while the
+// pipeline's registration path compiles on every platform, and because
+// `AppState` owns the map like every other cross-cutting share.
+// ---------------------------------------------------------------------------
+
+/// The owned share of one ask run's emit closure. The pipeline passes
+/// the borrowed form (`&(dyn Fn…)`) around internally; the sessions
+/// map needs the `'static` share because the bridge server may emit a
+/// card long after any synchronous borrow would end — the same closure,
+/// so a routed card is indistinguishable from a native loop's.
+pub(crate) type SharedEmit = std::sync::Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
+
+/// Everything the bridge server needs to route one cli-originated tool
+/// call through the native approval gate as if the cli's model had
+/// emitted a native call: the ask run's identity (`run` is the
+/// generation — the pending-key/`run`-tag id `ask_tool_respond` echoes
+/// back; `session_id` keys the conversation), the emit that lands the
+/// card in that exact Ask, and the run's cancel token so a stopped run
+/// denies instead of hanging. `registry`/`config`/`pending` are NOT
+/// duplicated here — the server holds those shares from startup.
+/// Clone is cheap (`Arc` + token + plain ids): the server clones the
+/// entry out under one short lock before any `.await` (rule 14).
+#[derive(Clone)]
+pub(crate) struct McpAskContext {
+    pub session_id: Option<i64>,
+    pub run: u64,
+    pub emit: SharedEmit,
+    pub cancel: tokio_util::sync::CancellationToken,
+}
+
+/// token → the ask that minted it. Written by the ask pipeline while a
+/// cli-candidate run is live (RAII — see [`McpSessionGuard`]), read by
+/// the bridge server per ungranted `tools/call`. Leaf lock: inserts/
+/// removes/lookups are synchronous and never nest inside another lock,
+/// and no guard is ever held across an `.await`.
+pub(crate) type McpSessions =
+    std::sync::Arc<Mutex<std::collections::HashMap<String, McpAskContext>>>;
+
+/// An empty shared sessions map — the `AppState` field's initializer
+/// and the test seam's constructor share the one obvious shape.
+pub(crate) fn new_mcp_sessions() -> McpSessions {
+    std::sync::Arc::new(Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Mint one routing token. Neither `uuid` nor `rand` is vendored
+/// (checked `Cargo.toml`), so this is a monotonic counter plus a
+/// nanosecond timestamp — collision-free within the process and
+/// unguessable enough for its job: the token is a routing key, not a
+/// credential (the approval gate is the security boundary, exactly as
+/// in the native loop — see the spec's security notes).
+pub(crate) fn mint_mcp_session_token() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("mcp-{nanos:x}-{n}")
+}
+
+/// RAII registration of one run's [`McpAskContext`] in the sessions
+/// map: construction inserts, drop removes — success, error, and
+/// cancel paths clean up identically with no removal bookkeeping at
+/// any call site.
+pub(crate) struct McpSessionGuard {
+    sessions: McpSessions,
+    token: String,
+}
+
+impl McpSessionGuard {
+    pub(crate) fn register(sessions: &McpSessions, token: String, context: McpAskContext) -> Self {
+        sessions.lock().insert(token.clone(), context);
+        Self {
+            sessions: std::sync::Arc::clone(sessions),
+            token,
+        }
+    }
+}
+
+impl Drop for McpSessionGuard {
+    fn drop(&mut self) {
+        self.sessions.lock().remove(&self.token);
+    }
+}
+
 /// Which UI state the bar may show. The card and capture exist only in
 /// `Main` — the single global hotkey (show/hide) is chrome-level and
 /// registered at startup either way. (Onboarding isn't a gate state —
@@ -68,6 +157,11 @@ pub struct AppState {
     /// same `Arc`; the field exists for `ensure_all`/`reload`/`status`,
     /// which the registry API doesn't cover).
     pub(crate) mcp: Arc<crate::tools::mcp::McpService>,
+    /// The MCP bridge session registry — token → the in-flight cli ask's
+    /// approval context. The pipeline writes it per cli-candidate run
+    /// (RAII guard); the socket server reads it per ungranted call.
+    /// Leaf lock like `alert`.
+    pub(crate) mcp_sessions: McpSessions,
     /// Serialized memory extraction (`[memory]`-gated) — shared with
     /// every ask send's `MemoryHook` schedule. Owned like `ask`/`listen`.
     pub(crate) memory: Arc<memory::MemoryService>,
@@ -142,6 +236,7 @@ impl AppState {
             compact: Arc::clone(&self.compact),
             tools: Arc::clone(&self.tools),
             mcp: Arc::clone(&self.mcp),
+            mcp_sessions: Arc::clone(&self.mcp_sessions),
             config: Arc::clone(&self.config),
             capture_running: self
                 .capture
@@ -217,6 +312,7 @@ impl AppState {
             ask: Arc::new(AskService::new()),
             tools: Arc::new(crate::tools::ToolRegistry::new(Arc::clone(&mcp))),
             mcp,
+            mcp_sessions: new_mcp_sessions(),
             memory: memory::MemoryService::new(),
             compact: ask::CompactService::new(),
             listen: Arc::new(ListenService::new()),
@@ -238,5 +334,87 @@ impl AppState {
             model_lists: Mutex::new(Default::default()),
             user_path: std::sync::Arc::new(tokio::sync::OnceCell::new()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_context() -> McpAskContext {
+        McpAskContext {
+            session_id: Some(1),
+            run: 7,
+            emit: std::sync::Arc::new(|_, _| {}),
+            cancel: tokio_util::sync::CancellationToken::new(),
+        }
+    }
+
+    #[test]
+    fn minted_tokens_are_unique_and_shaped() {
+        let a = mint_mcp_session_token();
+        let b = mint_mcp_session_token();
+        assert_ne!(
+            a, b,
+            "two mints must never collide — the token keys routing"
+        );
+        assert!(
+            a.starts_with("mcp-"),
+            "the shape the shim passes through: {a}"
+        );
+    }
+
+    #[test]
+    fn guard_register_inserts_and_drop_removes() {
+        let sessions = new_mcp_sessions();
+        let token = mint_mcp_session_token();
+        {
+            let _guard = McpSessionGuard::register(&sessions, token.clone(), test_context());
+            assert!(
+                sessions.lock().contains_key(&token),
+                "registration must be visible the moment the guard exists"
+            );
+        }
+        assert!(
+            !sessions.lock().contains_key(&token),
+            "the guard's drop must remove the entry — a dead run can't receive cards"
+        );
+    }
+
+    #[test]
+    fn guards_for_two_runs_are_independent() {
+        let sessions = new_mcp_sessions();
+        let token_a = mint_mcp_session_token();
+        let token_b = mint_mcp_session_token();
+        let guard_a = McpSessionGuard::register(&sessions, token_a.clone(), test_context());
+        let _guard_b = McpSessionGuard::register(&sessions, token_b.clone(), test_context());
+        assert_eq!(sessions.lock().len(), 2);
+        drop(guard_a);
+        let map = sessions.lock();
+        assert!(!map.contains_key(&token_a), "a's removal is exact");
+        assert!(map.contains_key(&token_b), "b's entry survives a's drop");
+    }
+
+    #[test]
+    fn cloned_context_shares_the_emit_and_cancel() {
+        // The server clones the entry out under one short lock before
+        // any await — the clone must carry the SAME cancel token (a
+        // stop on the run denies the routed call) and the same emit.
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let context = McpAskContext {
+            session_id: Some(3),
+            run: 9,
+            emit: std::sync::Arc::new(|_, _| {}),
+            cancel: cancel.clone(),
+        };
+        let cloned = context.clone();
+        assert_eq!(cloned.run, 9);
+        assert_eq!(cloned.session_id, Some(3));
+        assert!(!cloned.cancel.is_cancelled());
+        cancel.cancel();
+        assert!(
+            cloned.cancel.is_cancelled(),
+            "the clone shares the run's cancel — a stopped run denies instead of hanging"
+        );
     }
 }

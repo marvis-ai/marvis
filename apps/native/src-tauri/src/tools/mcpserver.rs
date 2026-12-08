@@ -16,12 +16,13 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 
 use crate::config::Config;
-use crate::tools::ToolRegistry;
+use crate::tools::{ToolContext, ToolOutput, ToolRegistry};
 
 /// The approval-routing session map — Task 3 keys each connection's
 /// captured preamble token to the ask that minted it. The value type
@@ -34,9 +35,14 @@ pub(crate) type Sessions = Arc<Mutex<std::collections::HashMap<String, ()>>>;
 /// response id is null per spec (there is nothing to echo).
 const PARSE_ERROR: i64 = -32700;
 
-/// JSON-RPC 2.0's method-not-found — unknown methods and, until
-/// Task 2 lands the approval-gated execution path, `tools/call`.
+/// JSON-RPC 2.0's method-not-found — unknown methods.
 const METHOD_NOT_FOUND: i64 = -32601;
+
+/// JSON-RPC 2.0's invalid-params — a `tools/call` frame whose `name`
+/// isn't a string or whose `arguments` isn't object-or-absent. These
+/// are PROTOCOL errors (the CLI spoke wrong), unlike tool failures,
+/// which are content the model reads.
+const INVALID_PARAMS: i64 = -32602;
 
 /// One frame = one compact JSON object + `\n`. Newline-delimited
 /// JSON-RPC — the exact mirror of the client codec's writer in
@@ -89,18 +95,119 @@ fn classify_first_line(msg: &Value) -> FirstLine {
     }
 }
 
-/// One request's full response frame — synchronous: every dispatch
-/// arm is a pure mapping or a sync registry read, so the parking_lot
-/// config guard never crosses an `.await` (rule 14 — the guard is
-/// taken and dropped inside `tools/list`'s one short block).
-/// `tools/call` is Task 2's execution path; until then it shares the
-/// unknown-method error rather than hanging the CLI's model.
-fn dispatch_frame(
+/// One `tools/call` result frame — `content` parts plus the explicit
+/// `isError` flag. Tool-level outcomes (unknown, disabled, ungranted,
+/// execution failure) are CONTENT the CLI's model reads and reacts to,
+/// never JSON-RPC error objects; only malformed call params earn the
+/// transport-level `-32602`.
+fn call_result_frame(id: &Value, content: Vec<Value>, is_error: bool) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": {
+            "content": content,
+            "isError": is_error,
+        },
+    })
+}
+
+/// The single-text-part isError frame every rejection/failure shares.
+fn call_error_frame(id: &Value, message: String) -> Value {
+    call_result_frame(id, vec![json!({ "type": "text", "text": message })], true)
+}
+
+/// `tools/call` — validate, gate, execute, map. The gate mirrors the
+/// native loop's precedence (`ask/tools.rs`): unknown → isError;
+/// disabled → isError even when granted; granted → execute with no
+/// approval surface. The ungranted arm is Task 2's conservative
+/// rejection — Task 3 replaces exactly that one block with the
+/// session-routed approval card. The config guard is taken and dropped
+/// inside its one short block, before any `.await` (rule 14).
+async fn tools_call_frame(
+    id: &Value,
+    params: Option<&Value>,
+    registry: &ToolRegistry,
+    config: &Mutex<Config>,
+    ctx: &ToolContext,
+) -> Value {
+    // Params validation — protocol-level, so these answer -32602
+    // error objects rather than tool results.
+    let Some(name) = params.and_then(|p| p.get("name")).and_then(Value::as_str) else {
+        return error_frame(
+            id,
+            INVALID_PARAMS,
+            "tools/call: params must carry a string \"name\"".into(),
+        );
+    };
+    let args = match params.and_then(|p| p.get("arguments")) {
+        None | Some(Value::Null) => json!({}),
+        Some(v) if v.is_object() => v.clone(),
+        Some(_) => {
+            return error_frame(
+                id,
+                INVALID_PARAMS,
+                "tools/call: \"arguments\" must be an object".into(),
+            )
+        }
+    };
+
+    // The gate. `mcp:`-prefixed names are never this server's tools —
+    // the same non-goal `tools/list` enforces: exposing downstream
+    // servers back through the bridge adds no capability, so they read
+    // as unknown here even when live and granted in the native loop.
+    if name.starts_with("mcp:") || !registry.is_known(name) {
+        return call_error_frame(id, format!("unknown tool {name:?} — not available"));
+    }
+    let (disabled, granted) = {
+        let cfg = config.lock();
+        (
+            cfg.tools.disabled.iter().any(|d| d == name),
+            cfg.tools.allowed.iter().any(|a| a == name),
+        )
+    };
+    if disabled {
+        return call_error_frame(id, format!("tool {name:?} is disabled"));
+    }
+    if !granted {
+        // Task 3 replaces this arm with the session-routed approval
+        // card (`resolve_call` against the connection's ask context).
+        // Until then the conservative default: nothing executes
+        // without either a grant or a visible approval, and there is
+        // no approval surface yet — reject honestly.
+        return call_error_frame(
+            id,
+            format!("tool {name:?} needs Marvis approval context — invoke through a Marvis Ask"),
+        );
+    }
+    match registry.execute(name, args, ctx).await {
+        Ok(ToolOutput {
+            content,
+            image_jpeg,
+        }) => {
+            let mut parts = vec![json!({ "type": "text", "text": content })];
+            if let Some(jpeg) = image_jpeg {
+                parts.push(json!({
+                    "type": "image",
+                    "data": B64.encode(jpeg),
+                    "mimeType": "image/jpeg",
+                }));
+            }
+            call_result_frame(id, parts, false)
+        }
+        Err(e) => call_error_frame(id, format!("tool {name:?} failed: {e}")),
+    }
+}
+
+/// One request's full response frame. Async since Task 2: `tools/call`
+/// awaits the registry's execution; every config read still happens in
+/// a short synchronous guard block dropped before the await (rule 14).
+async fn dispatch_frame(
     method: &str,
     id: &Value,
     params: Option<&Value>,
     registry: &ToolRegistry,
     config: &Mutex<Config>,
+    ctx: &ToolContext,
 ) -> Value {
     match method {
         "initialize" => {
@@ -150,11 +257,7 @@ fn dispatch_frame(
                 "result": { "tools": tools },
             })
         }
-        "tools/call" => error_frame(
-            id,
-            METHOD_NOT_FOUND,
-            "tools/call is not implemented yet".to_string(),
-        ),
+        "tools/call" => tools_call_frame(id, params, registry, config, ctx).await,
         _ => error_frame(id, METHOD_NOT_FOUND, format!("unknown method {method:?}")),
     }
 }
@@ -166,8 +269,12 @@ fn dispatch_frame(
 /// parse error and the connection stays up; EOF or a dead write half
 /// ends the task. The captured session token threads through the
 /// handler now and becomes Task 3's routing key.
-async fn handle_connection<S>(stream: S, registry: Arc<ToolRegistry>, config: Arc<Mutex<Config>>)
-where
+async fn handle_connection<S>(
+    stream: S,
+    registry: Arc<ToolRegistry>,
+    config: Arc<Mutex<Config>>,
+    ctx: ToolContext,
+) where
     S: AsyncRead + AsyncWrite + Unpin + Send,
 {
     let (read, mut write) = tokio::io::split(stream);
@@ -219,7 +326,8 @@ where
                     // the handshake's only one. No response, by spec.
                     continue;
                 };
-                let frame = dispatch_frame(method, id, msg.get("params"), &registry, &config);
+                let frame =
+                    dispatch_frame(method, id, msg.get("params"), &registry, &config, &ctx).await;
                 if write_frame(&mut write, &frame).await.is_err() {
                     break; // the peer hung up mid-conversation
                 }
@@ -238,10 +346,18 @@ where
 /// security boundary). A stale socket file from a dead instance makes
 /// the first bind fail `AddrInUse`: remove it and retry once, then
 /// log and give up — the feature disables for the session and the
-/// native loop is unaffected. Startup wiring lands in a later task;
-/// this task ships the module and its tests only.
+/// native loop is unaffected. `ctx` is the tool-execution context the
+/// startup wiring builds once (the pipeline's shape: app handle +
+/// `capture::shot_fullscreen`); every connection shares the clone.
+/// Startup wiring lands in a later task; this task ships the module
+/// and its tests only.
 #[allow(dead_code)]
-pub(crate) async fn serve(path: PathBuf, registry: Arc<ToolRegistry>, config: Arc<Mutex<Config>>) {
+pub(crate) async fn serve(
+    path: PathBuf,
+    registry: Arc<ToolRegistry>,
+    config: Arc<Mutex<Config>>,
+    ctx: ToolContext,
+) {
     if let Some(parent) = path.parent() {
         if !parent.exists() {
             if let Err(e) = std::fs::create_dir_all(parent) {
@@ -286,6 +402,7 @@ pub(crate) async fn serve(path: PathBuf, registry: Arc<ToolRegistry>, config: Ar
                     stream,
                     Arc::clone(&registry),
                     Arc::clone(&config),
+                    ctx.clone(),
                 ));
             }
             Err(e) => {
@@ -326,8 +443,58 @@ mod tests {
         let (client, server) = tokio::io::duplex(64 * 1024);
         let registry = test_registry();
         let config = test_config(std::sync::Arc::new(|_| {}));
-        let handle = tokio::spawn(handle_connection(server, registry, config));
+        let handle = tokio::spawn(handle_connection(server, registry, config, test_ctx()));
         (client, handle)
+    }
+
+    /// The fixture frame the stubbed `shot` seam returns — no display,
+    /// no permission, no OS call. Mirrors ask/tests.rs's `test_frame`.
+    fn test_frame() -> crate::capture::Frame {
+        crate::capture::Frame {
+            jpeg: vec![1, 2, 3],
+            width: 8,
+            height: 8,
+            ts: 0,
+            hash: 0,
+        }
+    }
+
+    /// `ToolContext` exactly as the tests need it: no `AppHandle` (it
+    /// has no test constructor — notify errors honestly on `None`) and
+    /// the shot seam stubbed to the fixture frame. `screen_capture` is
+    /// the one fully deterministic built-in through this seam — the
+    /// same reasoning ask/tests.rs documents for its granted-path test.
+    fn test_ctx() -> crate::tools::ToolContext {
+        crate::tools::ToolContext {
+            app: None,
+            shot: || Ok(Some(test_frame())),
+        }
+    }
+
+    /// `serve_pair` with a configured `[tools]` state — the tools/call
+    /// tests seed grants/disables before the connection spawns.
+    async fn serve_pair_configured(
+        configure: Arc<dyn Fn(&mut Config) + Send + Sync>,
+    ) -> (tokio::io::DuplexStream, tokio::task::JoinHandle<()>) {
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let registry = test_registry();
+        let config = test_config(configure);
+        let handle = tokio::spawn(handle_connection(server, registry, config, test_ctx()));
+        (client, handle)
+    }
+
+    /// One tools/call round-trip. `params` is whatever the test needs —
+    /// validation tests deliberately malformed ones.
+    async fn call_tool(
+        client: &mut tokio::io::DuplexStream,
+        id: i64,
+        params: serde_json::Value,
+    ) -> serde_json::Value {
+        rpc(
+            client,
+            serde_json::json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":params}),
+        )
+        .await
     }
 
     async fn rpc(
@@ -381,7 +548,12 @@ mod tests {
         let (mut client, server) = tokio::io::duplex(64 * 1024);
         let config = test_config(std::sync::Arc::new(|_| {}));
         let shared = Arc::clone(&config);
-        let _h = tokio::spawn(handle_connection(server, test_registry(), config));
+        let _h = tokio::spawn(handle_connection(
+            server,
+            test_registry(),
+            config,
+            test_ctx(),
+        ));
         let first = rpc(
             &mut client,
             serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
@@ -462,7 +634,7 @@ mod tests {
         // servers themselves.
         let (mut client, server) = tokio::io::duplex(64 * 1024);
         let config = test_config(std::sync::Arc::new(|_| {}));
-        let _h = tokio::spawn(handle_connection(server, registry, config));
+        let _h = tokio::spawn(handle_connection(server, registry, config, test_ctx()));
         let r = rpc(
             &mut client,
             serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
@@ -490,6 +662,287 @@ mod tests {
         .await;
         assert!(r["error"].is_object());
         assert_eq!(r["error"]["code"], -32601);
+    }
+
+    // ---- tools/call ----
+
+    /// A granted tool executes with no approval surface and the output
+    /// maps to MCP content: text part first, no error flag. The brief's
+    /// skeleton names `clipboard_write` as the granted example — here it
+    /// is `screen_capture` instead, deliberately: clipboard_write's
+    /// success path really spawns pbcopy/xclip (clobbering the user's
+    /// pasteboard on macOS dev machines, failing outright on the
+    /// headless ubuntu CI runner), while `screen_capture` through the
+    /// stubbed `shot` seam is the one fully deterministic built-in —
+    /// the exact reasoning ask/tests.rs documents for its own
+    /// granted-path test. The seeded grant, the fast path, and the
+    /// content assertions are the skeleton's intent unchanged.
+    #[tokio::test]
+    async fn tools_call_granted_executes_and_returns_text_content() {
+        let (mut client, _h) = serve_pair_configured(std::sync::Arc::new(|cfg| {
+            cfg.tools.allowed.push("screen_capture".into());
+        }))
+        .await;
+        // `arguments` absent entirely — the default {} applies.
+        let r = call_tool(&mut client, 1, json!({"name": "screen_capture"})).await;
+        assert!(
+            r["error"].is_null(),
+            "a granted call must answer a result, not a transport error: {r}"
+        );
+        let result = &r["result"];
+        assert_ne!(
+            result["isError"].as_bool(),
+            Some(true),
+            "isError must be absent/false on success: {r}"
+        );
+        let content = result["content"].as_array().unwrap();
+        assert_eq!(content[0]["type"], "text");
+        assert!(
+            content[0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("screenshot captured"),
+            "the tool's own output text rides the text part: {content:?}"
+        );
+    }
+
+    /// No grant, no session routing yet (Task 3 wires the card path) —
+    /// the call is rejected as isError CONTENT naming the approval
+    /// requirement, never a transport error and never a silent execute.
+    #[tokio::test]
+    async fn tools_call_ungranted_rejected_with_approval_context_message() {
+        let (mut client, _h) = serve_pair_configured(std::sync::Arc::new(|_| {})).await;
+        let r = call_tool(&mut client, 1, json!({"name": "screen_capture"})).await;
+        assert!(
+            r["error"].is_null(),
+            "rejection is content, not transport: {r}"
+        );
+        assert_eq!(r["result"]["isError"], true);
+        let text = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("needs Marvis approval context"),
+            "the rejection names the approval requirement: {text}"
+        );
+        assert!(
+            text.contains("invoke through a Marvis Ask"),
+            "the rejection names the supported path: {text}"
+        );
+        assert!(
+            text.contains("screen_capture"),
+            "the rejection names the tool: {text}"
+        );
+    }
+
+    /// Unknown tool: isError:true CONTENT, NOT a jsonrpc error object —
+    /// the CLI's model reads tool errors as tool results so it can
+    /// choose differently instead of the transport tearing down.
+    #[tokio::test]
+    async fn tools_call_unknown_tool_is_error_result_not_transport_error() {
+        let (mut client, _h) = serve_pair_configured(std::sync::Arc::new(|_| {})).await;
+        let r = call_tool(&mut client, 1, json!({"name": "bogus_tool"})).await;
+        assert!(
+            r["error"].is_null(),
+            "an unknown tool is a tool result, not a transport error: {r}"
+        );
+        assert_eq!(r["result"]["isError"], true);
+        let content = r["result"]["content"].as_array().unwrap();
+        assert_eq!(content[0]["type"], "text");
+        let text = content[0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("bogus_tool"),
+            "the error names the tool: {text}"
+        );
+    }
+
+    /// Disabled beats allowed — the same precedence as the native gate:
+    /// a tool in BOTH lists is still rejected.
+    #[tokio::test]
+    async fn tools_call_disabled_tool_rejected_even_when_granted() {
+        let (mut client, _h) = serve_pair_configured(std::sync::Arc::new(|cfg| {
+            cfg.tools.allowed.push("screen_capture".into());
+            cfg.tools.disabled.push("screen_capture".into());
+        }))
+        .await;
+        let r = call_tool(&mut client, 1, json!({"name": "screen_capture"})).await;
+        assert!(
+            r["error"].is_null(),
+            "rejection is content, not transport: {r}"
+        );
+        assert_eq!(r["result"]["isError"], true);
+        let text = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("disabled"), "the rejection says why: {text}");
+    }
+
+    /// ONE connection, two calls, the grant landing BETWEEN them — the
+    /// gate re-reads `[tools]` per call, so a snapshot-at-connect
+    /// implementation fails the second half. Mirrors the tools/list
+    /// re-read pin; same ordering argument (the mutation happens-before
+    /// the second request is written, answers arrive in order).
+    #[tokio::test]
+    async fn tools_call_re_reads_grants_per_call() {
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
+        let config = test_config(std::sync::Arc::new(|_| {}));
+        let shared = Arc::clone(&config);
+        let _h = tokio::spawn(handle_connection(
+            server,
+            test_registry(),
+            config,
+            test_ctx(),
+        ));
+        let first = call_tool(&mut client, 1, json!({"name": "screen_capture"})).await;
+        assert_eq!(
+            first["result"]["isError"], true,
+            "ungranted at first: {first}"
+        );
+
+        shared.lock().tools.allowed.push("screen_capture".into());
+
+        let second = call_tool(&mut client, 2, json!({"name": "screen_capture"})).await;
+        assert_ne!(
+            second["result"]["isError"].as_bool(),
+            Some(true),
+            "the mid-connection grant applies to the very next call: {second}"
+        );
+    }
+
+    /// The image part shape: `screen_capture`'s jpeg rides a second
+    /// content part as base64 with the jpeg mime type — the CLI's model
+    /// can actually see the capture. vec![1,2,3] encodes to "AQID" in
+    /// standard base64.
+    #[tokio::test]
+    async fn screen_capture_result_maps_jpeg_to_image_content() {
+        let (mut client, _h) = serve_pair_configured(std::sync::Arc::new(|cfg| {
+            cfg.tools.allowed.push("screen_capture".into());
+        }))
+        .await;
+        let r = call_tool(&mut client, 1, json!({"name": "screen_capture"})).await;
+        assert_ne!(r["result"]["isError"].as_bool(), Some(true), "{r}");
+        let content = r["result"]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 2, "text part + image part: {content:?}");
+        assert_eq!(content[0]["type"], "text");
+        assert_eq!(content[1]["type"], "image");
+        assert_eq!(content[1]["data"], "AQID");
+        assert_eq!(content[1]["mimeType"], "image/jpeg");
+    }
+
+    /// Protocol-level validation failures are JSON-RPC -32602 error
+    /// objects — unlike tool-level failures they mean the CLI spoke
+    /// wrong, so there is nothing for the model to read.
+    #[tokio::test]
+    async fn tools_call_invalid_params_are_jsonrpc_errors() {
+        let (mut client, _h) = serve_pair_configured(std::sync::Arc::new(|cfg| {
+            cfg.tools.allowed.push("screen_capture".into());
+        }))
+        .await;
+        for params in [
+            json!({}),                                              // name missing
+            json!({"name": 42}),                                    // name not a string
+            json!({"name": null}),                                  // name null
+            json!({"name": "screen_capture", "arguments": "nope"}), // arguments not an object
+            json!({"name": "screen_capture", "arguments": [1, 2]}),
+        ] {
+            let r = call_tool(&mut client, 1, params.clone()).await;
+            assert!(
+                r["error"].is_object(),
+                "params {params} must be a transport error, not a tool result: {r}"
+            );
+            assert_eq!(r["error"]["code"], -32602, "params {params}: {r}");
+        }
+        // No `params` key at all — same -32602, the `name` is unreachable.
+        let r = rpc(
+            &mut client,
+            serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call"}),
+        )
+        .await;
+        assert_eq!(r["error"]["code"], -32602, "{r}");
+    }
+
+    /// `arguments` present-but-null reads as absent — JSON-RPC's null≈
+    /// absent leniency; the call executes with the {} default.
+    #[tokio::test]
+    async fn tools_call_null_arguments_default_to_empty_object() {
+        let (mut client, _h) = serve_pair_configured(std::sync::Arc::new(|cfg| {
+            cfg.tools.allowed.push("screen_capture".into());
+        }))
+        .await;
+        let r = call_tool(
+            &mut client,
+            1,
+            json!({"name": "screen_capture", "arguments": null}),
+        )
+        .await;
+        assert!(r["error"].is_null(), "{r}");
+        assert_ne!(r["result"]["isError"].as_bool(), Some(true), "{r}");
+    }
+
+    /// A failure INSIDE execute — here clipboard_write's own validation
+    /// rejecting a missing "text" before any OS call runs (so no
+    /// pasteboard is touched) — surfaces as isError:true content with
+    /// the tool's message, single text part.
+    #[tokio::test]
+    async fn tools_call_tool_failure_is_error_content_not_transport() {
+        let (mut client, _h) = serve_pair_configured(std::sync::Arc::new(|cfg| {
+            cfg.tools.allowed.push("clipboard_write".into());
+        }))
+        .await;
+        let r = call_tool(
+            &mut client,
+            1,
+            json!({"name": "clipboard_write", "arguments": {}}),
+        )
+        .await;
+        assert!(
+            r["error"].is_null(),
+            "tool failure is content, not transport: {r}"
+        );
+        assert_eq!(r["result"]["isError"], true);
+        let content = r["result"]["content"].as_array().unwrap();
+        assert_eq!(
+            content.len(),
+            1,
+            "an error carries one text part: {content:?}"
+        );
+        assert_eq!(content[0]["type"], "text");
+        assert!(
+            content[0]["text"].as_str().unwrap().contains("text"),
+            "the tool's own error message rides the part: {content:?}"
+        );
+    }
+
+    /// The socket's non-goal holds for execution too, not just
+    /// advertising: downstream `mcp:` tools are never callable through
+    /// this server — even when one is live in the service AND granted
+    /// in config. Chaining adds no capability; CLIs configure those
+    /// servers themselves.
+    #[tokio::test]
+    async fn tools_call_never_executes_downstream_mcp_tools() {
+        if !python3_available() {
+            eprintln!("python3 missing — skipping");
+            return;
+        }
+        let svc = Arc::new(crate::tools::mcp::McpService::new());
+        svc.ensure_all(&[fake_row("fake")], None).await;
+        let registry = Arc::new(ToolRegistry::new(svc));
+        assert!(
+            registry.is_known("mcp:fake:echo"),
+            "the seed must carry the downstream tool or this test is vacuous"
+        );
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
+        let config = test_config(std::sync::Arc::new(|cfg| {
+            cfg.tools.allowed.push("mcp:fake:echo".into());
+        }));
+        let _h = tokio::spawn(handle_connection(server, registry, config, test_ctx()));
+        let r = call_tool(
+            &mut client,
+            1,
+            json!({"name": "mcp:fake:echo", "arguments": {"text": "hi"}}),
+        )
+        .await;
+        assert!(r["error"].is_null(), "{r}");
+        assert_eq!(
+            r["result"]["isError"], true,
+            "a granted downstream mcp: tool must still not execute through the socket: {r}"
+        );
     }
 
     #[tokio::test]
@@ -645,6 +1098,7 @@ mod tests {
             sock.clone(),
             test_registry(),
             test_config(std::sync::Arc::new(|_| {})),
+            test_ctx(),
         ));
         let stream = connect_retry(&sock).await;
         assert_initialize_roundtrip(stream).await;
@@ -658,6 +1112,7 @@ mod tests {
             sock.clone(),
             test_registry(),
             test_config(std::sync::Arc::new(|_| {})),
+            test_ctx(),
         ));
         let _stream = connect_retry(&sock).await;
         use std::os::unix::fs::PermissionsExt;

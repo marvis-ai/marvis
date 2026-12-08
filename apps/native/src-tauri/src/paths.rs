@@ -80,10 +80,10 @@ pub fn packaged_whisper_cli(executable_dir: &std::path::Path) -> PathBuf {
 /// `marvis_mcp_shim` beside the application executable — the MCP
 /// bridge shim CLIs spawn as their stdio MCP server. One name resolves
 /// in both layouts: cargo builds the bin target into `target/debug` in
-/// dev (already beside the dev executable), and Tauri's externalBin
-/// copy strips the target-triple suffix inside a packaged app, exactly
-/// like `packaged_whisper_cli`. Platform-neutral like the whisper
-/// helpers; the bridge itself is unix-only.
+/// dev (already beside the dev executable), and the bundler
+/// auto-includes non-main Cargo bin targets beside the packaged
+/// executable under their target names. Platform-neutral like the
+/// whisper helpers; the bridge itself is unix-only.
 #[allow(dead_code)] // Task 5 (per-CLI injection) resolves the shim through this.
 pub fn bundled_mcp_shim(executable_dir: &std::path::Path) -> PathBuf {
     executable_dir.join(format!("marvis_mcp_shim{EXE_SUFFIX}"))

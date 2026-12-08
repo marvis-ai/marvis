@@ -242,3 +242,59 @@ async fn unknown_argument_is_a_usage_error() {
     assert!(output.stdout.is_empty());
     std::fs::remove_dir_all(&home).ok();
 }
+
+#[tokio::test]
+async fn non_unicode_argument_is_a_usage_error_not_a_panic() {
+    // `std::env::args()` panics on non-Unicode argv; the shim must
+    // instead reject it as a clean usage error — a malformed spawn is
+    // still a spawn failure, and panic-text is not the contract.
+    use std::os::unix::ffi::OsStrExt;
+    let home = tmp_home();
+    let output = Command::new(SHIM)
+        .arg(std::ffi::OsStr::from_bytes(b"\xff\xfe"))
+        .env("HOME", &home)
+        .output()
+        .await
+        .expect("the shim spawns");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("unknown argument"),
+        "non-Unicode argv is a usage error, not a panic: {stderr}"
+    );
+    assert!(
+        !stderr.contains("panicked"),
+        "a panic would leak runtime text instead of the usage error: {stderr}"
+    );
+    assert!(output.stdout.is_empty());
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[tokio::test]
+async fn non_unicode_session_token_is_rejected_cleanly() {
+    // The token is machine-read JSON protocol data — lossy conversion
+    // would silently corrupt the server's routing key, so a non-UTF-8
+    // token is a clean usage error rather than a panic or a mangled
+    // preamble.
+    use std::os::unix::ffi::OsStrExt;
+    let home = tmp_home();
+    let output = Command::new(SHIM)
+        .arg("--session")
+        .arg(std::ffi::OsStr::from_bytes(b"tok\xff"))
+        .env("HOME", &home)
+        .output()
+        .await
+        .expect("the shim spawns");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("not valid UTF-8"),
+        "the error names the token problem: {stderr}"
+    );
+    assert!(
+        !stderr.contains("panicked"),
+        "a panic would leak runtime text instead of the usage error: {stderr}"
+    );
+    assert!(output.stdout.is_empty());
+    std::fs::remove_dir_all(&home).ok();
+}

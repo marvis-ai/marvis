@@ -7,8 +7,8 @@
 //! pipe. Nothing but protocol bytes ever lands on stdout — diagnostics
 //! are stderr-only. The socket server (`tools/mcpserver.rs`) is
 //! unix-only, so the real implementation is too; other platforms get
-//! an honest stub (the binary still compiles everywhere because Tauri's
-//! `externalBin` declaration is global across bundle targets).
+//! an honest stub (the binary still compiles everywhere — `tauri
+//! build` compiles every bin target for whatever platform it bundles).
 
 #[cfg(unix)]
 mod imp {
@@ -36,18 +36,25 @@ mod imp {
     /// `--session <token>` — manual argv parse, no clap for a byte pipe.
     /// Unknown args are a usage error, not a silent ignore: the CLI
     /// spawns the shim with exactly the args Marvis configured, so an
-    /// unexpected one is a real bug surfacing early.
+    /// unexpected one is a real bug surfacing early. `args_os` because
+    /// `args()` panics on non-Unicode argv — a malformed spawn is a
+    /// usage error, never a panic. The token itself must be UTF-8: it
+    /// is machine-read JSON protocol data, so lossy conversion would
+    /// silently corrupt the server's routing key instead of failing.
     fn parse_session() -> Result<Option<String>, String> {
         let mut session = None;
-        let mut args = std::env::args().skip(1);
+        let mut args = std::env::args_os().skip(1);
         while let Some(arg) = args.next() {
-            if arg == "--session" {
+            if arg.to_str() == Some("--session") {
                 let Some(token) = args.next() else {
                     return Err("--session needs a value".into());
                 };
+                let token = token
+                    .into_string()
+                    .map_err(|_| "session token is not valid UTF-8".to_string())?;
                 session = Some(token);
             } else {
-                return Err(format!("unknown argument {arg:?}"));
+                return Err(format!("unknown argument {:?}", arg.to_string_lossy()));
             }
         }
         Ok(session)

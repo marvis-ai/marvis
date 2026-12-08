@@ -18,7 +18,6 @@ usage() {
 Usage: build-marvis.sh [--check-only] [--require-staged] [--target TARGET]
        build-marvis.sh --stage ARTIFACT --target TARGET [--checksum CHECKSUM]
        build-marvis.sh --dev-stage --target TARGET
-       build-marvis.sh --shim-stage --target TARGET
 
 Build the pinned whisper.cpp whisper-cli executable for the runner's OS, or
 stage a CI artifact using Tauri's target-triple external-binary convention.
@@ -26,11 +25,9 @@ TARGET must be aarch64-apple-darwin, x86_64-apple-darwin,
 x86_64-pc-windows-msvc, or x86_64-unknown-linux-gnu.
 
 --dev-stage also cargo-builds the marvis_mcp_shim bin target so it sits
-beside the dev executable in target/debug; --shim-stage cargo-builds the
-shim in release for TARGET and copies it into binaries/ using the same
-external-binary naming, for release packaging (unlike the whisper
-artifacts it is built in the packaging job itself, so no checksum
-sidecar crosses a CI trust boundary).
+beside the dev executable in target/debug. Release packaging needs no
+shim staging: `tauri build` compiles every bin target (`--bins`) and the
+bundler auto-includes non-main Cargo binaries beside the executable.
 EOF
 }
 
@@ -122,56 +119,16 @@ artifact_for_target() {
   printf '%s/%s\n' "$OUTPUT_DIR" "whisper-cli-$1${suffix}"
 }
 
-# Same external-binary naming for the MCP shim: Tauri looks for
-# `marvis_mcp_shim-<triple>` next to `binaries/marvis_mcp_shim` and strips
-# the triple suffix inside the bundle.
-shim_artifact_for_target() {
-  local suffix=""
-  [[ "$(os_family_for_target "$1")" == "windows" ]] && suffix=".exe"
-  printf '%s/%s\n' "$OUTPUT_DIR" "marvis_mcp_shim-$1${suffix}"
-}
-
 # The shim is a cargo bin target of the app crate, so no prebuilt artifact
 # exists to copy — cargo itself is the source. `tauri dev` drives bare
 # `cargo run` for the app binary alone, which never builds the shim; this
 # explicit build is what puts `target/debug/marvis_mcp_shim` beside the
-# dev executable.
+# dev executable. Release needs no equivalent: `tauri build` compiles
+# every bin target and the bundler auto-includes non-main Cargo binaries.
 build_dev_shim() {
   (cd "${SCRIPT_DIR}/.." && cargo build --bin marvis_mcp_shim) \
     || fail "cargo build --bin marvis_mcp_shim failed"
   echo "Built development MCP shim at ${SCRIPT_DIR}/../target/debug/marvis_mcp_shim"
-}
-
-# Release packaging: compile the shim for the exact bundle target and copy
-# it into binaries/ for Tauri's externalBin. The copy is verbatim — the
-# executable bit cargo already set carries over. Two wrinkles, both in the
-# cargo invocation:
-#
-# - TAURI_CONFIG strips externalBin for THIS build only: tauri-build
-#   validates every externalBin artifact at compile time in release, but
-#   the shim's own artifact can't exist before the shim is built — a
-#   circular dependency. The override is the same mechanism build.rs uses
-#   to strip externalBin in debug, and arrays replace wholesale in a
-#   TAURI_CONFIG merge. The shim binary itself never reads externalBin —
-#   the subsequent `tauri build` validates and copies both sidecars for
-#   the app with the full config.
-# - `--features tauri/custom-protocol` mirrors what `tauri build` passes
-#   (`build_options` always adds it) so the dependency tree compiles once
-#   and the subsequent `tauri build` in the same CI job reuses the cache
-#   instead of rebuilding every crate with a different feature graph.
-stage_shim() {
-  local target="$1"
-  local suffix=""
-  [[ "$(os_family_for_target "$target")" == "windows" ]] && suffix=".exe"
-  local built="${SCRIPT_DIR}/../target/${target}/release/marvis_mcp_shim${suffix}"
-  (cd "${SCRIPT_DIR}/.." && TAURI_CONFIG='{"bundle":{"externalBin":[]}}' \
-    cargo build --release --target "$target" --features tauri/custom-protocol --bin marvis_mcp_shim) \
-    || fail "cargo build --release --target ${target} --bin marvis_mcp_shim failed"
-  [[ -f "$built" ]] || fail "shim build did not produce ${built}"
-  mkdir -p "$OUTPUT_DIR"
-  cp "$built" "$(shim_artifact_for_target "$target")"
-  chmod 755 "$(shim_artifact_for_target "$target")"
-  echo "Staged $(shim_artifact_for_target "$target")"
 }
 
 # Executable-format validation: `file` when the runner ships it (macOS,
@@ -307,7 +264,6 @@ validate_metadata
 CHECK_ONLY=false
 REQUIRE_STAGED=false
 DEV_STAGE=false
-SHIM_STAGE=false
 stage_path=""
 stage_checksum=""
 target=""
@@ -321,9 +277,6 @@ while (($#)); do
       ;;
     --dev-stage)
       DEV_STAGE=true
-      ;;
-    --shim-stage)
-      SHIM_STAGE=true
       ;;
     --stage)
       (($# >= 2)) || fail "--stage requires a value"
@@ -377,13 +330,6 @@ if [[ -n "$stage_path" ]]; then
 fi
 
 [[ -z "$stage_checksum" ]] || fail "--checksum requires --stage"
-
-if [[ "$SHIM_STAGE" == true ]]; then
-  [[ "$CHECK_ONLY" == false ]] || fail "--shim-stage cannot be combined with --check-only"
-  [[ "$DEV_STAGE" == false ]] || fail "--shim-stage cannot be combined with --dev-stage"
-  stage_shim "$target"
-  exit 0
-fi
 
 if [[ "$DEV_STAGE" == true ]]; then
   [[ "$CHECK_ONLY" == false ]] || fail "--dev-stage cannot be combined with --check-only"

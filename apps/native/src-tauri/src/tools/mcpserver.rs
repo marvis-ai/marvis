@@ -1497,6 +1497,77 @@ mod tests {
         );
     }
 
+    /// The stranded-approval lifecycle the run-end cancel exists for:
+    /// the card is LIVE and the gate genuinely parked on the user's
+    /// click when the run ends underneath it — the cli's MCP timeout
+    /// fired or it crashed, so nobody is ever answering, yet the run
+    /// completed naturally (no user-stop, no gate-exit). Firing the
+    /// run's token mid-wait is exactly what kick's drop guard does when
+    /// the task's `send_chain` completes; the parked select must then
+    /// resolve Deny, answer the connection with isError content, and
+    /// drain the pending entry — so `ask_runs` can't resync the stale
+    /// card into a remount, where a very-late click would execute in
+    /// the dead run's context. The pre-cancelled test above can't pin
+    /// this: its token fired before the call even arrived.
+    #[tokio::test]
+    async fn run_end_mid_wait_denies_and_drains_the_stranded_approval() {
+        let fixture = routing_fixture();
+        // Registration exactly as the pipeline's guard, except the test
+        // keeps its own clone of the run's token — firing it IS the
+        // simulated natural run end (the same shared token state the
+        // kick task's drop guard cancels).
+        let events: Events = Arc::new(Mutex::new(Vec::new()));
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let capture = Arc::clone(&events);
+        let token = crate::mint_mcp_session_token();
+        let _guard = crate::McpSessionGuard::register(
+            &fixture.sessions,
+            token.clone(),
+            crate::McpAskContext {
+                session_id: Some(1),
+                run: 11,
+                emit: Arc::new(move |name, payload| {
+                    capture.lock().push((name.to_string(), payload));
+                }),
+                cancel: cancel.clone(),
+            },
+        );
+        let mut client = connect_and_call(&fixture, Some(&token)).await;
+        let card = await_card(&events).await;
+        let call_id = card["call_id"].as_str().unwrap().to_string();
+        // Genuinely parked: the entry is live, nobody has answered —
+        // the exact strand shape when the cli stops waiting. (An
+        // already-resolved select would have drained the entry BEFORE
+        // its answer frame could exist, so presence proves the wait.)
+        let key = crate::ask::tools::pending_key(11, &call_id);
+        assert!(
+            fixture.pending.lock().contains_key(&key),
+            "the approval must be mid-wait when the run ends"
+        );
+        // Run end — the natural-completion case: no user ever clicks.
+        cancel.cancel();
+        let r = tokio::time::timeout(Duration::from_secs(2), read_frame(&mut client))
+            .await
+            .expect("the stranded call never resolved — the run-end cancel didn't reach the gate");
+        assert!(
+            r["error"].is_null(),
+            "run-end denial is content, not transport: {r}"
+        );
+        assert_eq!(
+            r["result"]["isError"], true,
+            "the stranded call resolves as a denial: {r}"
+        );
+        let text = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("declined"),
+            "run end reads back as the decline the model can react to: {text}"
+        );
+        assert!(
+            fixture.pending.lock().is_empty(),
+            "the pending entry drained — no stale card resyncs into a remounting chat"
+        );
+    }
+
     /// Registration lifecycle through the server: while the guard lives
     /// the call routes; once it drops (the run ended) the SAME call
     /// falls to the zero-entry rejection — the map never outlives the

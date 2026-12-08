@@ -978,6 +978,28 @@ impl AskService {
             } else {
                 None
             };
+            // The run-end cancel: fire the run's token when this task's
+            // scope ends, however it ends — success, chain error,
+            // user-stop, a panic unwind, or runtime shutdown dropping
+            // the task. `retire`/`retire_all` fire it for stop/gate-exit
+            // only, so without this a bridged approval outliving its run
+            // (the cli's MCP timeout or a crash strands the card
+            // mid-wait) parked in `resolve_call`'s select FOREVER: the
+            // pending entry leaked, the connection task hung, and a
+            // remounting chat resynced the stale card — whose late click
+            // then executed in the dead run's context. The webview's
+            // invariant is that pending approvals die WITH their run;
+            // this guard makes "end" as true as "cancel" — the gate's
+            // cancel arm wins the parked select, the denial answers the
+            // connection, and the entry drains. Nothing post-run reads
+            // the token otherwise (the detached title/memory/compaction
+            // sidecars never receive it; `claim` mints a fresh one per
+            // run) and cancel is idempotent, so the user-stop path is
+            // untouched. Declared AFTER `_mcp_session_guard` so it drops
+            // FIRST (reverse declaration order): a call routing
+            // mid-teardown meets the already-fired token and denies
+            // outright instead of hanging one select-cycle behind it.
+            let _run_end_cancel = cancel.clone().drop_guard();
             let screen_input = ScreenInput {
                 ring: &ring,
                 capture_running,

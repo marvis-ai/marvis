@@ -150,6 +150,9 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.3.14
+      - name: Build and stage the MCP shim
+        working-directory: apps/native/src-tauri
+        run: bash scripts/build-marvis.sh --shim-stage --target aarch64-apple-darwin
       - name: Build arm64 release app (ad-hoc signed)
         working-directory: apps/native
         run: bun install --frozen-lockfile && bun run tauri build --target aarch64-apple-darwin
@@ -197,6 +200,9 @@ jobs:
           bun-version: 1.3.14
       - name: Add x86_64 Rust target
         run: rustup target add x86_64-apple-darwin
+      - name: Build and stage the MCP shim
+        working-directory: apps/native/src-tauri
+        run: bash scripts/build-marvis.sh --shim-stage --target x86_64-apple-darwin
       - name: Build x86_64 release app (ad-hoc signed)
         working-directory: apps/native
         run: bun install --frozen-lockfile && bun run tauri build --target x86_64-apple-darwin
@@ -236,6 +242,9 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.3.14
+      - name: Build and stage the MCP shim
+        working-directory: apps/native/src-tauri
+        run: bash scripts/build-marvis.sh --shim-stage --target x86_64-pc-windows-msvc
       - name: Build windows release app (msi + nsis)
         working-directory: apps/native
         run: bun install --frozen-lockfile && bun run tauri build --target x86_64-pc-windows-msvc --bundles msi,nsis
@@ -281,6 +290,9 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.3.14
+      - name: Build and stage the MCP shim
+        working-directory: apps/native/src-tauri
+        run: bash scripts/build-marvis.sh --shim-stage --target x86_64-unknown-linux-gnu
       - name: Build linux release app (AppImage + deb)
         working-directory: apps/native
         run: bun install --frozen-lockfile && bun run tauri build --target x86_64-unknown-linux-gnu --bundles appimage,deb

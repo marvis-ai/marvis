@@ -52,11 +52,12 @@ from pathlib import Path
 config_path = Path(sys.argv[1])
 config = json.loads(config_path.read_text())
 external_bin = config.get("bundle", {}).get("externalBin", [])
-if "binaries/whisper-cli" not in external_bin:
-    raise SystemExit(
-        "check-task-2-packaging.sh: tauri.conf.json must declare "
-        'bundle.externalBin "binaries/whisper-cli"'
-    )
+for required in ("binaries/whisper-cli", "binaries/marvis_mcp_shim"):
+    if required not in external_bin:
+        raise SystemExit(
+            "check-task-2-packaging.sh: tauri.conf.json must declare "
+            f'bundle.externalBin "{required}"'
+        )
 PY
 
 python3 - "$FIXTURE" <<'PY'

@@ -5,6 +5,10 @@
 
 pub(crate) mod builtins;
 pub(crate) mod mcp;
+// Unix-only: the bridge socket is a unix domain socket — the app is
+// macOS-first and Windows has no socket surface for the shim.
+#[cfg(unix)]
+pub(crate) mod mcpserver;
 
 use std::collections::HashMap;
 

@@ -168,6 +168,14 @@ export const McpSection = () => {
     return result;
   };
 
+  // Discard the draft when its row disappears from the confirmed list,
+  // including when the removal arrives through config refresh.
+  if (editing && editingName !== null && !servers.some((s) => s.name === editingName)) {
+    setEditing(null);
+    setEditingName(null);
+    setSaveError('');
+  }
+
   const startNew = () => {
     setEditingName(null);
     setSaveError('');

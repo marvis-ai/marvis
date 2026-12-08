@@ -13,7 +13,8 @@
 //! The module is unix-only: the socket is a unix domain socket, the
 //! app is macOS-first, and Windows has no shim surface.
 
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
@@ -340,17 +341,84 @@ async fn handle_connection<S>(
     }
 }
 
-/// The listener loop: bind the socket, accept, one task per
-/// connection. The parent dir is created 0700 when missing (the
-/// socket is a same-user trust boundary — the approval gate is the
-/// security boundary). A stale socket file from a dead instance makes
-/// the first bind fail `AddrInUse`: remove it and retry once, then
-/// log and give up — the feature disables for the session and the
-/// native loop is unaffected. `ctx` is the tool-execution context the
-/// startup wiring builds once (the pipeline's shape: app handle +
-/// `capture::shot_fullscreen`); every connection shares the clone.
-/// Startup wiring lands in a later task; this task ships the module
-/// and its tests only.
+/// Secure the directory before creating any socket or startup lock.
+fn prepare_socket_dir(parent: &Path) -> io::Result<()> {
+    use std::fs::{self, DirBuilder};
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(parent)?;
+    let metadata = fs::symlink_metadata(parent)?;
+    if !metadata.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "socket parent is not a directory",
+        ));
+    }
+    if metadata.permissions().mode() & 0o7777 != 0o700 {
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
+    }
+    let metadata = fs::symlink_metadata(parent)?;
+    if !metadata.is_dir() || metadata.permissions().mode() & 0o7777 != 0o700 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "socket directory mode is not 0700",
+        ));
+    }
+    Ok(())
+}
+
+async fn bind_socket(path: &Path) -> io::Result<(std::fs::File, tokio::net::UnixListener)> {
+    use std::fs::{self, OpenOptions};
+    use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+    use tokio::net::{UnixListener, UnixStream};
+
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "socket path needs a parent directory",
+            )
+        })?;
+    prepare_socket_dir(parent)?;
+
+    // Acquire before the first bind and hold for the listener's lifetime:
+    // on macOS a full accept queue can also refuse a connection. Never
+    // unlink the lock file, so every contender locks the same inode.
+    let lock = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(parent.join(".mcp-socket.lock"))?;
+    lock.try_lock()?;
+
+    let listener = match UnixListener::bind(path) {
+        Err(e) if e.kind() == io::ErrorKind::AddrInUse => {
+            if !fs::symlink_metadata(path)?.file_type().is_socket() {
+                return Err(e);
+            }
+            // Check for a live listener that predates the startup lock.
+            match UnixStream::connect(path).await {
+                Ok(_) => Err(e),
+                Err(probe) if probe.kind() == io::ErrorKind::ConnectionRefused => {
+                    fs::remove_file(path)?;
+                    UnixListener::bind(path)
+                }
+                Err(probe) => Err(probe),
+            }
+        }
+        result => result,
+    }?;
+    Ok((lock, listener))
+}
+
+/// Bind the socket, then accept with one task per connection. Startup failures
+/// disable the bridge for this session without affecting the native loop.
 #[allow(dead_code)]
 pub(crate) async fn serve(
     path: PathBuf,
@@ -358,38 +426,11 @@ pub(crate) async fn serve(
     config: Arc<Mutex<Config>>,
     ctx: ToolContext,
 ) {
-    if let Some(parent) = path.parent() {
-        if !parent.exists() {
-            if let Err(e) = std::fs::create_dir_all(parent) {
-                log::warn!(
-                    "mcpserver: create {} failed: {e} — the MCP bridge is disabled this session",
-                    parent.display()
-                );
-                return;
-            }
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
-        }
-    }
-    let listener = match tokio::net::UnixListener::bind(&path) {
-        Ok(listener) => listener,
-        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-            // Stale socket — remove once, retry once, then give up.
-            let _ = std::fs::remove_file(&path);
-            match tokio::net::UnixListener::bind(&path) {
-                Ok(listener) => listener,
-                Err(e) => {
-                    log::warn!(
-                        "mcpserver: bind {} failed after the stale-socket retry: {e} — the MCP bridge is disabled this session",
-                        path.display()
-                    );
-                    return;
-                }
-            }
-        }
+    let (_lock, listener) = match bind_socket(&path).await {
+        Ok(bound) => bound,
         Err(e) => {
             log::warn!(
-                "mcpserver: bind {} failed: {e} — the MCP bridge is disabled this session",
+                "mcpserver: start {} failed: {e} — the MCP bridge is disabled this session",
                 path.display()
             );
             return;
@@ -1091,9 +1132,8 @@ mod tests {
     async fn serve_replaces_a_stale_socket_file() {
         let dir = test_temp_dir();
         let sock = dir.join("mcp.sock");
-        // A dead instance's leftover at the socket path — bind fails
-        // AddrInUse, so serve removes it once and retries.
-        std::fs::write(&sock, b"stale").unwrap();
+        // A dropped listener leaves a socket inode but refuses connections.
+        drop(std::os::unix::net::UnixListener::bind(&sock).unwrap());
         tokio::spawn(serve(
             sock.clone(),
             test_registry(),
@@ -1102,6 +1142,55 @@ mod tests {
         ));
         let stream = connect_retry(&sock).await;
         assert_initialize_roundtrip(stream).await;
+    }
+
+    #[tokio::test]
+    async fn startup_preserves_a_live_listener_and_secures_an_existing_parent() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let dir = test_temp_dir();
+        let sock = dir.join("mcp.sock");
+        let _live = tokio::net::UnixListener::bind(&sock).unwrap();
+        let original_inode = std::fs::symlink_metadata(&sock).unwrap().ino();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(
+            bind_socket(&sock).await.unwrap_err().kind(),
+            io::ErrorKind::AddrInUse
+        );
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o7777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::symlink_metadata(&sock).unwrap().ino(),
+            original_inode
+        );
+        let _client = tokio::net::UnixStream::connect(&sock).await.unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn startup_does_not_touch_the_socket_while_another_startup_holds_the_lock() {
+        let dir = test_temp_dir();
+        let sock = dir.join("mcp.sock");
+        drop(std::os::unix::net::UnixListener::bind(&sock).unwrap());
+        let lock = std::fs::File::create(dir.join(".mcp-socket.lock")).unwrap();
+        lock.try_lock().unwrap();
+
+        assert_eq!(
+            bind_socket(&sock).await.unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert!(sock.exists());
+        drop(lock);
+        let (_lock, _listener) = bind_socket(&sock).await.unwrap();
+        assert_eq!(
+            bind_socket(&sock).await.unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        let _client = tokio::net::UnixStream::connect(&sock).await.unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

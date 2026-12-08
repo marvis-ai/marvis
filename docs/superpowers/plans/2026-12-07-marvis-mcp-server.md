@@ -295,7 +295,13 @@ Behavior (implement exactly):
 2. Connect `tokio::net::UnixStream` to `~/.marvis/mcp.sock` (resolve `~` via `$HOME` — no dirs crate unless already vendored; check).
 3. Failure → eprintln exactly: `marvis-mcp-shim: cannot connect to Marvis (is Marvis running?)` + exit 1.
 4. If session given: write `{"marvis_session":"<token>"}\n` first.
-5. `tokio::io::copy` in both directions via `tokio::join!` — stdin→socket, socket→stdout. Either direction EOF → exit 0.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:b1f5d60550b9fd915a241f78492577a038578800ea74062aef0338fba1cc9488 -->
+
+5. Race the stdin→socket and socket→stdout copies with `tokio::select!`. On the first EOF, drop the pending copy and both socket halves, then exit 0 without waiting for the other direction. Exit the shim process explicitly after cleanup so an outstanding Tokio stdin read cannot keep runtime shutdown waiting. If a copy fails first, report the error on stderr and exit 1.
+
+<!-- /coderabbit-ai-generated:v1 -->
 6. No logging to stdout EVER (it is the protocol pipe); diagnostics to stderr only.
 
 - [ ] **Step 2: Integration test**

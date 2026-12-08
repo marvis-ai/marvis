@@ -252,16 +252,17 @@ describe('parseMcpServersJson', () => {
     expect(rows![0].disabled).toBe(true);
   });
 
-  test('disabled true and enabled false both mark the row; absent means live', () => {
+  test('Boolean disabled takes precedence; otherwise enabled false marks the row', () => {
     const { rows } = parseMcpServersJson(
       JSON.stringify({
-        a: { command: 'x', disabled: true },
+        a: { command: 'x', disabled: true, enabled: true },
         b: { command: 'x', enabled: false },
-        c: { command: 'x', enabled: true },
+        c: { command: 'x', disabled: false, enabled: false },
         d: { command: 'x' },
+        e: { command: 'x', disabled: 'false', enabled: false },
       }),
     );
-    expect(rows!.map((r) => r.disabled ?? false)).toEqual([true, true, false, false]);
+    expect(rows!.map((r) => r.disabled ?? false)).toEqual([true, true, false, false, true]);
   });
 
   test('names normalize to the lowercase hyphen charset', () => {
@@ -270,6 +271,11 @@ describe('parseMcpServersJson', () => {
     );
     expect(error).toBeUndefined();
     expect(rows!.map((r) => r.name)).toEqual(['minimax', 'my-server']);
+  });
+
+  test('JSON round trips preserve existing tool namespaces', () => {
+    const original = ['-local', 'local-', '---', 'local'].map((name) => row(name, 'x'));
+    expect(parseMcpServersJson(serializeMcpServers(original))).toEqual({ rows: original });
   });
 
   test('names normalizing empty or colliding are errors naming the original keys', () => {

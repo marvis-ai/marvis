@@ -209,12 +209,18 @@ test('a never-spawned server reads as not started', async () => {
   expect(host.textContent).toContain('not started');
 });
 
-test('removing a server writes the filtered list', async () => {
+test('removing the server being edited writes the filtered list and closes the editor', async () => {
   servers = [
     { name: 'filesystem', command: 'npx', args: [], env: {} },
     { name: 'other', command: 'x', args: [], env: {} },
   ];
   await act(async () => root.render(<McpSection />));
+  const edit = Array.from(host.querySelectorAll('button')).find(
+    (b) => b.textContent === 'Edit',
+  ) as HTMLButtonElement;
+  await act(async () => edit.click());
+  expect(host.querySelector('[data-mcp-editor]')).not.toBeNull();
+  expect(jsonToggle().disabled).toBe(true);
   const trash = host.querySelector(
     'button[aria-label="Remove filesystem"]',
   ) as HTMLButtonElement;
@@ -225,6 +231,8 @@ test('removing a server writes the filtered list', async () => {
   const args = write![1] as { key: string; value: McpServerPref[] };
   expect(args.key).toBe('mcp.servers');
   expect(args.value.map((s) => s.name)).toEqual(['other']);
+  expect(host.querySelector('[data-mcp-editor]')).toBeNull();
+  expect(jsonToggle().disabled).toBe(false);
 });
 
 test('the editor parses args lines and KEY=VALUE env into the write', async () => {

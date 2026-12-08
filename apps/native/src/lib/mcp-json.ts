@@ -61,13 +61,11 @@ export const parseMcpServersJson = (
     }
     const e = entry as Record<string, unknown>;
 
-    // Name normalization: lowercase, invalid runs collapse to one
-    // hyphen, edges trimmed. The namespace charset is machine-level —
-    // pasting "My Server" should not be a spelling test.
-    const name = rawName
-      .toLowerCase()
-      .replace(/[^a-z0-9-]+/g, '-')
-      .replace(/^-+|-+$/g, '');
+    // Keep valid namespace keys verbatim, including edge hyphens, so
+    // a JSON round trip does not rename tools or detach their grants.
+    const name = /[^a-z0-9-]/.test(rawName)
+      ? rawName.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '')
+      : rawName;
     if (!name) {
       fail(`"${rawName}" normalizes to an empty server name`);
       continue;
@@ -143,8 +141,8 @@ export const parseMcpServersJson = (
       fail(`"${rawName}": "env" must be an object of string values`);
       continue;
     }
-    // disabled wins; enabled:false is the same fact in the other dialect.
-    const disabled = e.disabled === true || (e.disabled === undefined && e.enabled === false);
+    // A Boolean disabled wins; otherwise fall back to the enabled dialect.
+    const disabled = typeof e.disabled === 'boolean' ? e.disabled : e.enabled === false;
     seen.set(name, rawName);
     rows.push({
       name,

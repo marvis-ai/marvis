@@ -282,7 +282,15 @@ pub async fn generate_summary(
     keystore: &Keystore,
     user_path: Option<&str>,
 ) -> anyhow::Result<ListenSummary> {
-    let candidates = crate::provider_candidates(config, keystore, user_path);
+    // No MCP bridge token (`None`): a listen summary spawns cli
+    // providers OUTSIDE any Ask approval context — nothing registers
+    // into the bridge sessions map for it, so an injected cli's
+    // ungranted tool calls could only ever fall to the server's
+    // tokenless single-entry fallback and surface their approval card
+    // in an unrelated active ask. Worse, the summary cli has no human
+    // watching that card in context. Unbridged clis keep their native
+    // behavior here — the bridge is an Ask-run feature.
+    let candidates = crate::provider_candidates(config, keystore, user_path, None);
     let previous = match db.summary_latest(session_id) {
         Ok(summary) => summary.map(|summary| ListenSummary {
             tldr: summary.tldr,

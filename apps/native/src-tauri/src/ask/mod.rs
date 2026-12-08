@@ -794,7 +794,7 @@ impl AskService {
                 Arc::new(move || config.lock().memory.enabled)
             };
             (
-                crate::provider_candidates(&cfg, &ks, deps.user_path),
+                crate::provider_candidates(&cfg, &ks, deps.user_path, Some(&mcp_token)),
                 crate::vision_candidate(&cfg, &ks),
                 cfg.app.main_language.clone(),
                 instruction,

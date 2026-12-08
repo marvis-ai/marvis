@@ -110,11 +110,24 @@ pub(crate) struct ProviderCandidate {
 /// `user_path` is the login-shell PATH capture when available — cli
 /// resolution searches it and the built providers carry it into their
 /// spawns; `None` (startup race, tests) degrades to the process PATH.
+/// `mcp_token` is the ask run's bridge session token — `Some` only from
+/// the kick pre-flight, which mints it before this call, so the argv
+/// injection into every cli candidate carries the exact key the run's
+/// sessions-map registration uses. `None` (display resolutions, listen
+/// summaries) builds unbridged providers: their clis must not pick up
+/// Marvis's tools — a summary run has no approval context to route to,
+/// and a tokenless call could otherwise hijack an unrelated live ask's
+/// single-entry fallback.
 pub(crate) fn provider_candidates(
     cfg: &Config,
     ks: &Keystore,
     user_path: Option<&str>,
+    mcp_token: Option<&str>,
 ) -> Vec<ProviderCandidate> {
+    // The bridge resolves lazily on the FIRST cli candidate — never for
+    // cli-free chains, and at most once per call (the shim-exists probe
+    // and its warn would otherwise repeat per candidate).
+    let mut bridge: Option<Option<llm::agents::McpBridge>> = None;
     cfg.providers
         .order
         .iter()
@@ -134,6 +147,9 @@ pub(crate) fn provider_candidates(
                 llm::agents::resolve_binary(&entry, spec, user_path)?;
                 let workdir = cfg.agents.workdir_for(id);
                 let effort = cfg.providers.effort_for(id);
+                let bridge = bridge
+                    .get_or_insert_with(|| llm::agents::mcp_bridge(mcp_token))
+                    .clone();
                 return llm::agents::make_agent_provider(
                     kind,
                     model.clone(),
@@ -141,6 +157,7 @@ pub(crate) fn provider_candidates(
                     entry,
                     workdir,
                     user_path,
+                    bridge,
                 )
                 .map(|provider| ProviderCandidate {
                     id: id.clone(),
@@ -366,7 +383,10 @@ pub(crate) fn model_get_selected(state: State<'_, AppState>) -> serde_json::Valu
     let cfg = state.config.lock();
     let ks = state.keystore.lock();
     let user_path = state.user_path.get().map(String::as_str);
-    match provider_candidates(&cfg, &ks, user_path).into_iter().next() {
+    match provider_candidates(&cfg, &ks, user_path, None)
+        .into_iter()
+        .next()
+    {
         Some(c) => json!({ "provider": c.id, "model": c.model }),
         None => serde_json::Value::Null,
     }
@@ -398,7 +418,9 @@ pub(crate) fn model_set_selected(
         }
         let ks = state.keystore.lock();
         let user_path = state.user_path.get().map(String::as_str);
-        let resolved = provider_candidates(&cfg, &ks, user_path).into_iter().next();
+        let resolved = provider_candidates(&cfg, &ks, user_path, None)
+            .into_iter()
+            .next();
         (cfg.clone(), resolved)
     };
     let _ = app.emit("config:changed", &updated);

@@ -625,7 +625,7 @@ fn deepgram_is_key_only_and_never_enters_llm_chain() {
         ks.set_key("deepgram", "dg-test-key").unwrap();
     }
     let (cfg, ks) = (state.config.lock(), state.keystore.lock());
-    assert!(provider_candidates(&cfg, &ks, None)
+    assert!(provider_candidates(&cfg, &ks, None, None)
         .iter()
         .all(|c| c.id != "deepgram"));
     assert_eq!(
@@ -657,7 +657,7 @@ fn provider_chain_respects_order_enablement_and_usability() {
         cfg.providers.disabled = vec!["gemini".into()];
     }
     let (cfg, ks) = (state.config.lock(), state.keystore.lock());
-    let chain = provider_candidates(&cfg, &ks, None);
+    let chain = provider_candidates(&cfg, &ks, None, None);
     let ids: Vec<&str> = chain.iter().map(|c| c.id.as_str()).collect();
     // openai (keyed) first; gemini disabled; anthropic/openrouter
     // dropped (no key); ollama/compatible dropped (no model set:
@@ -694,7 +694,7 @@ fn provider_chain_falls_back_past_unusable_providers() {
         cfg.providers.disabled = vec!["gemini".into()];
     }
     let (cfg, ks) = (state.config.lock(), state.keystore.lock());
-    let chain = provider_candidates(&cfg, &ks, None);
+    let chain = provider_candidates(&cfg, &ks, None, None);
     let ids: Vec<&str> = chain.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(ids, vec!["anthropic"]);
     assert_eq!(chain[0].model, "claude-sonnet-4-5");
@@ -728,7 +728,7 @@ fn provider_chain_keeps_keyless_providers_with_models() {
         cfg.compat.base_url = "http://localhost:8000/v1".into();
     }
     let (cfg, ks) = (state.config.lock(), state.keystore.lock());
-    let ids: Vec<String> = provider_candidates(&cfg, &ks, None)
+    let ids: Vec<String> = provider_candidates(&cfg, &ks, None, None)
         .into_iter()
         .map(|c| c.id)
         .collect();
@@ -759,7 +759,7 @@ fn provider_chain_requires_a_base_url_for_compatible() {
             .insert("compatible".into(), "llama-3.3-70b".into());
     }
     let (cfg, ks) = (state.config.lock(), state.keystore.lock());
-    let ids: Vec<String> = provider_candidates(&cfg, &ks, None)
+    let ids: Vec<String> = provider_candidates(&cfg, &ks, None, None)
         .into_iter()
         .map(|c| c.id)
         .collect();
@@ -784,14 +784,14 @@ fn provider_chain_resolves_cli_agents_through_user_path() {
     }
     let (cfg, ks) = (state.config.lock(), state.keystore.lock());
     let search = bin_dir.to_string_lossy().to_string();
-    let ids: Vec<String> = provider_candidates(&cfg, &ks, Some(&search))
+    let ids: Vec<String> = provider_candidates(&cfg, &ks, Some(&search), None)
         .into_iter()
         .map(|c| c.id)
         .collect();
     assert_eq!(ids, vec!["claude-code"]);
     // A capture that covers nothing (the gui app's bare reality before
     // shellenv) drops the cli — same binary, same config.
-    let ids: Vec<String> = provider_candidates(&cfg, &ks, Some(""))
+    let ids: Vec<String> = provider_candidates(&cfg, &ks, Some(""), None)
         .into_iter()
         .map(|c| c.id)
         .collect();

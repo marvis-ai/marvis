@@ -671,6 +671,7 @@ pub(crate) fn mcp_bridge(_session_token: Option<&str>) -> Option<McpBridge> {
 /// login-shell PATH the spawn carries: several clis are shell shims
 /// that exec `node` by name, so even an absolute-resolved binary dies
 /// when the child inherits the GUI app's bare system PATH.
+#[derive(Clone)]
 pub struct AgentProvider {
     spec: &'static AgentSpec,
     bin: PathBuf,
@@ -1192,6 +1193,14 @@ pub fn make_agent_provider(
 }
 
 impl Provider for AgentProvider {
+    fn detached_adapter(&self) -> Option<std::sync::Arc<dyn Provider>> {
+        self.mcp_bridge.as_ref()?;
+        Some(std::sync::Arc::new(Self {
+            mcp_bridge: None,
+            ..self.clone()
+        }))
+    }
+
     fn stream_chat<'a>(
         &'a self,
         msgs: &'a [ChatMessage],

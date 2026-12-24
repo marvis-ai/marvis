@@ -635,9 +635,8 @@ impl AskService {
         pool.lock().set_chat_open(app, false);
     }
 
-    /// `leave_main` teardown — a gate exit is not a view leave: cancel
-    /// EVERY run so no stream keeps writing after the app leaves the
-    /// surface that owns it. Each live run's tagged `idle` still goes
+    /// Onboarding reset cancels every run, including detached runs.
+    /// Each live run's tagged `idle` still goes
     /// out (mirrors settle; the webview's dead-packet filters retire
     /// its strays) — a finished run's rows already persisted where it
     /// belongs.

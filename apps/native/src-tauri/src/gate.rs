@@ -57,6 +57,12 @@ pub(crate) fn transition_with_screen(app: &AppHandle, verified: Option<bool>) {
         None => app_gate(&state),
     };
     let old_gate = std::mem::replace(&mut *state.gate.lock(), new_gate);
+    // Screen revocation still leaves Main, but the Ask pipeline drops
+    // the revoked frame and can finish with text. Onboarding reset
+    // retires those runs even if screen revocation already closed Main.
+    if new_gate == Gate::NeedsPermission && !state.onboarding_done() {
+        state.ask.retire_all(app);
+    }
     if old_gate != new_gate {
         if new_gate == Gate::Main {
             enter_main(app);
@@ -91,11 +97,8 @@ pub(crate) fn enter_main(app: &AppHandle) {
 /// card, stop dictation, stop + drop capture, hide the alert toast.
 pub(crate) fn leave_main(app: &AppHandle) {
     let state = app.state::<AppState>();
-    // A gate exit is teardown, not a view leave — retire every live
-    // run (each tagged `idle` still emits so mirrors and packet
-    // filters settle), then collapse. Listen is independent of card
-    // visibility; only `listen_stop` stops it.
-    state.ask.retire_all(app);
+    // Detach the view before stopping capture. A text-only Ask can
+    // finish in the background; onboarding reset retires it separately.
     state.ask.close(app, &state.pool);
     // Dictation is bound to the ask input that leaving Main hides — an
     // invisible session must not keep the microphone. (Its epoch also

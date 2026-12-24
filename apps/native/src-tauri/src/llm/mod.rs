@@ -459,6 +459,12 @@ impl LlmError {
 /// spend; `validate` performs a cheap authenticated call so settings
 /// can verify key + model.
 pub trait Provider: Send + Sync {
+    /// Replace an adapter that carries run-scoped state before sharing it
+    /// with detached work. Stateless adapters can reuse the original Arc.
+    fn detached_adapter(&self) -> Option<std::sync::Arc<dyn Provider>> {
+        None
+    }
+
     fn stream_chat<'a>(
         &'a self,
         msgs: &'a [ChatMessage],

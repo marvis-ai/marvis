@@ -1267,6 +1267,36 @@ mod tests {
 
     // ---- session routing: the approval card path ----
 
+    #[tokio::test]
+    async fn disabling_a_tool_during_approval_blocks_execution_and_grants() {
+        use crate::ask::tools::ToolDecision;
+
+        for decision in [ToolDecision::AllowOnce, ToolDecision::Always] {
+            let fixture = routing_fixture();
+            let (_guard, token, events) = register_ask(&fixture.sessions, 42);
+            let mut client = connect_and_call(&fixture, Some(&token)).await;
+
+            let card = await_card(&events).await;
+            let call_id = card["call_id"].as_str().unwrap();
+            fixture
+                .shares
+                .config
+                .lock()
+                .tools
+                .disabled
+                .push("screen_capture".into());
+            answer_card(&fixture.pending, 42, call_id, decision);
+
+            let result = read_frame(&mut client).await;
+            assert_eq!(result["result"]["isError"], true, "{result}");
+            assert!(result["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("disabled"));
+            assert!(fixture.shares.config.lock().tools.allowed.is_empty());
+        }
+    }
+
     /// The core routing proof: an ungranted call on a connection whose
     /// preamble token keys a live registration emits the SAME `ask:tool`
     /// card the native loop emits — into that ask's captured emit — and

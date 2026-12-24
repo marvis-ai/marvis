@@ -601,16 +601,21 @@ pub(crate) async fn send_chain(
                 // `idle` already went out, the run never waits on it,
                 // and a `stop` after this point can't recall it (an
                 // ended session still gets named).
+                let detached_provider = || {
+                    cand.provider
+                        .detached_adapter()
+                        .unwrap_or_else(|| Arc::clone(&cand.provider))
+                };
                 if let Some(sidecar) = title {
                     sidecar.schedule(
-                        Arc::clone(&cand.provider),
+                        detached_provider(),
                         session_id,
                         pre_history_token.clone(),
                         text.to_string(),
                     );
                 }
                 if let (Some(hook), Some(plan)) = (compact, compact_plan) {
-                    hook.maybe_schedule(Arc::clone(&cand.provider), plan);
+                    hook.maybe_schedule(detached_provider(), plan);
                 }
                 return Ok(reply.full);
             }

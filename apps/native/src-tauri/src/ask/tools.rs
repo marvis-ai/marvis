@@ -122,6 +122,16 @@ fn arg_summary(args: &Value) -> String {
 /// `pub(crate)`: the MCP bridge server shares the gate — a cli-origin
 /// call's execution path is identical to the native loop's.
 pub(crate) async fn execute_call(tc: &ToolRunConfig, call: &ToolCall) -> ToolResult {
+    if tc
+        .config
+        .lock()
+        .tools
+        .disabled
+        .iter()
+        .any(|d| d == &call.name)
+    {
+        return err_result(call, format!("tool {:?} is disabled", call.name));
+    }
     match tc
         .registry
         .execute(&call.name, call.arguments.clone(), &tc.ctx)
@@ -214,6 +224,9 @@ pub(crate) async fn resolve_call(
             // this-run-only; the call still executes either way.
             let snapshot = {
                 let mut cfg = tc.config.lock();
+                if cfg.tools.disabled.iter().any(|d| d == &call.name) {
+                    return err_result(call, format!("tool {:?} is disabled", call.name));
+                }
                 if !cfg.tools.allowed.iter().any(|a| a == &call.name) {
                     cfg.tools.allowed.push(call.name.clone());
                 }

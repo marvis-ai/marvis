@@ -15,7 +15,8 @@ pub(crate) fn open_devtools(webview: tauri::WebviewWindow) {
 // Commands — permissions / capture
 // ---------------------------------------------------------------------------
 
-/// Reconcile grants made in System Settings before returning the bar gate.
+/// Reconcile screen access before returning the bar gate. Screen loss
+/// closes the capture UI while allowing an in-flight Ask to finish.
 #[tauri::command]
 pub(crate) async fn permissions_status(app: AppHandle) -> Result<serde_json::Value, String> {
     // Enumerating ScreenCaptureKit content can itself show a consent dialog.

@@ -924,3 +924,54 @@ fn mcp_servers_cap_is_32() {
     let too_many: Vec<_> = (0..33).map(|i| server(&format!("s{i}"), "npx")).collect();
     assert!(validate_mcp_servers(too_many).is_err());
 }
+
+#[test]
+fn upgrade_from_017_preserves_preferences_and_history() {
+    use crate::storage::Db;
+    let dir = tempfile_dir();
+    let path = dir.join("config.toml");
+    let db_path = dir.join("marvis.db");
+    // 0.1.7 uses the same SQLite schema, without tools or MCP in TOML.
+    std::fs::write(
+        &path,
+        r#"
+[app]
+onboarding_done = true
+appearance = "dark"
+main_language = "zh"
+[recording]
+auto_screenshots = false
+[compat]
+base_url = "http://localhost:8080"
+"#,
+    )
+    .unwrap();
+    let db = Db::at(&db_path).unwrap();
+    let ask = db.session_get_or_create_active("ask").unwrap();
+    db.message_add(ask, "user", "old question").unwrap();
+    let listen = db.session_get_or_create_active("listen").unwrap();
+    db.transcript_add(listen, "me", "old meeting", None, None)
+        .unwrap();
+    drop(db);
+
+    let mut cfg = Config::load_from(&path).unwrap();
+    assert!(cfg.tools.allowed.is_empty());
+    assert!(cfg.mcp.servers.is_empty());
+    cfg.tools.allowed.push("screen_capture".into());
+    cfg.save_to(&path).unwrap();
+    let saved = Config::load_from(&path).unwrap();
+    assert!(saved.app.onboarding_done);
+    assert_eq!(saved.app.appearance, "dark");
+    assert_eq!(saved.app.main_language, "zh");
+    assert!(!saved.recording.auto_screenshots);
+    assert_eq!(saved.compat.base_url, "http://localhost:8080");
+    assert_eq!(saved.tools.allowed, ["screen_capture"]);
+    let db = Db::at(&db_path).unwrap();
+    assert_eq!(db.messages_for(ask).unwrap()[0].content, "old question");
+    assert_eq!(
+        db.transcripts_for(listen, None).unwrap()[0].content,
+        "old meeting"
+    );
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+}

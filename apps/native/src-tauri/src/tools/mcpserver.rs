@@ -1366,6 +1366,54 @@ mod tests {
     /// naming the decline — the cli's model can choose differently
     /// instead of hanging, and the transport never errors.
     #[tokio::test]
+    async fn always_persists_and_revocation_applies_on_the_same_connection() {
+        // Always uses the production config path. Isolate HOME in a child
+        // process so no other test can observe it or touch real grants.
+        const MARKER: &str = "MARVIS_GRANT_TEST_HOME";
+        let Some(home) = std::env::var_os(MARKER) else {
+            let home = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+            std::fs::create_dir(&home).unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("always_persists_and_revocation_applies_on_the_same_connection")
+                .env("HOME", &home)
+                .env(MARKER, &home)
+                .status()
+                .unwrap();
+            std::fs::remove_dir_all(home).unwrap();
+            assert!(status.success());
+            return;
+        };
+        let path = crate::paths::config_file();
+        assert!(path.starts_with(Path::new(&home)));
+        let fixture = routing_fixture();
+        let (guard, token, events) = register_ask(&fixture.sessions, 42);
+        let mut client = connect_and_call(&fixture, Some(&token)).await;
+        let card = await_card(&events).await;
+        answer_card(
+            &fixture.pending,
+            42,
+            card["call_id"].as_str().unwrap(),
+            crate::ask::tools::ToolDecision::Always,
+        );
+        assert_eq!(
+            read_frame(&mut client).await["result"]["content"][1]["type"],
+            "image"
+        );
+        drop(guard);
+        let mut saved = Config::load_from(&path).unwrap();
+        assert_eq!(saved.tools.allowed, ["screen_capture"]);
+        *fixture.shares.config.lock() = saved.clone();
+        let args = json!({"name":"screen_capture"});
+        let allowed = call_tool(&mut client, 2, args.clone()).await;
+        assert_eq!(allowed["result"]["content"][1]["type"], "image");
+        saved.tools.allowed.clear();
+        saved.save_to(&path).unwrap();
+        *fixture.shares.config.lock() = Config::load_from(&path).unwrap();
+        let denied = call_tool(&mut client, 3, args).await;
+        assert_eq!(denied["result"]["isError"], true);
+    }
+
+    #[tokio::test]
     async fn routed_card_deny_returns_iserror_content() {
         let fixture = routing_fixture();
         let (_guard, token, events) = register_ask(&fixture.sessions, 7);

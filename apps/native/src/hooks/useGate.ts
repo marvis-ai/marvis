@@ -20,10 +20,6 @@ import {
   useTauriEvent,
 } from '@/lib/events';
 
-/** Mirrors `app_gate` in lib.rs so the first render doesn't wait on `app:state`. */
-const gateFor = (screen: boolean): Gate =>
-  screen ? 'main' : 'needs_permission';
-
 export const useGate = () => {
   const [gate, setGate] = useState<Gate | null>(null);
   const [bootError, setBootError] = useState(false);
@@ -32,7 +28,7 @@ export const useGate = () => {
   const bootstrap = useCallback(async () => {
     try {
       const perms = await permissionsStatus();
-      setGate(gateFor(perms.screen));
+      setGate(perms.gate);
       setBootError(false);
     } catch {
       setBootError(true);
@@ -43,6 +39,18 @@ export const useGate = () => {
     void bootstrap();
   }, [bootstrap]);
 
+  useEffect(() => {
+    if (gate !== 'needs_permission' || busy) return;
+    // The floating bar can stay unfocused after a Settings change.
+    const timer = window.setInterval(() => void bootstrap(), 2000);
+    const recheck = () => void bootstrap();
+    window.addEventListener('focus', recheck);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', recheck);
+    };
+  }, [gate, busy, bootstrap]);
+
   useTauriEvent<AppStatePayload>(EV_APP_STATE, (p) => setGate(p.gate));
   // Mid-session screen-permission revocation (ask.rs detects it when a
   // stale frame would have shipped): collapse the card — a pure view
@@ -50,6 +58,7 @@ export const useGate = () => {
   useTauriEvent<{ permission: string }>(EV_CAPTURE_PERMISSION_NEEDED, () => {
     void windowSetChatOpen(false).catch(() => {});
     setGate('needs_permission');
+    void bootstrap();
   });
 
   const grantScreen = async () => {
@@ -58,8 +67,11 @@ export const useGate = () => {
     }
     setBusy(true);
     try {
-      await permissionsRequestScreen();
+      const granted = await permissionsRequestScreen();
       await bootstrap();
+      if (!granted) {
+        raise('Screen access unavailable. Quit and reopen the same app after granting access.');
+      }
     } catch {
       raise('Permission request failed');
     } finally {

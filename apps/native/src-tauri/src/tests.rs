@@ -999,3 +999,18 @@ fn mcp_commands_are_registered_and_disable_rejects_mcp_names() {
         "tool_set_disabled must reject mcp:-prefixed names"
     );
 }
+
+#[test]
+fn permission_status_is_passive() {
+    let body = include_str!("commands/permissions.rs")
+        .split("fn permissions_status(")
+        .nth(1)
+        .unwrap()
+        .split("#[tauri::command]")
+        .next()
+        .unwrap();
+    assert!(body.contains("permissions::screen_status"));
+    for prompt in ["screen_request", "verify_screen", "SCShareableContent::get"] {
+        assert!(!body.contains(prompt), "passive status calls {prompt}");
+    }
+}

@@ -15,28 +15,46 @@ pub(crate) fn open_devtools(webview: tauri::WebviewWindow) {
 // Commands — permissions / capture
 // ---------------------------------------------------------------------------
 
-/// `{"screen": bool, "mic": "notDetermined"|"restricted"|"denied"|"authorized"}`.
+/// Reconcile grants made in System Settings before returning the bar gate.
 #[tauri::command]
-pub(crate) fn permissions_status() -> serde_json::Value {
-    json!({
-        "screen": permissions::screen_status(),
-        "mic": permissions::mic_status(),
-    })
+pub(crate) async fn permissions_status(app: AppHandle) -> Result<serde_json::Value, String> {
+    // Enumerating ScreenCaptureKit content can itself show a consent dialog.
+    // Mount, focus and timer checks must remain passive.
+    let screen = tauri::async_runtime::spawn_blocking(permissions::screen_status)
+        .await
+        .map_err(|_| "Permission check failed".to_string())?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.clone()
+        .run_on_main_thread(move || {
+            let state = app.state::<AppState>();
+            let current = *state.gate.lock();
+            let expected = screen && state.onboarding_done();
+            if expected != (current == Gate::Main) {
+                transition_with_screen(&app, Some(screen));
+            }
+            let gate = *state.gate.lock();
+            let _ = tx.send(json!({
+                "gate": gate.name(),
+                "screen": screen,
+                "mic": permissions::mic_status(),
+            }));
+        })
+        .map_err(|_| "Permission check unavailable".to_string())?;
+    rx.await
+        .map_err(|_| "Permission check interrupted".to_string())
 }
 
-/// `CGRequestScreenCaptureAccess` may show the system prompt, so it runs
-/// on a blocking thread; the gate is re-evaluated afterwards.
+/// Ask only on an explicit user gesture. Reconcile on the main thread.
 #[tauri::command]
 pub(crate) async fn permissions_request_screen(app: AppHandle) -> bool {
-    let granted = tauri::async_runtime::spawn_blocking(permissions::screen_request)
-        .await
-        .unwrap_or(false);
-    // `transition_gate` → `enter_main`/`leave_main` is window work —
-    // this command resumes on a tokio worker after the await, so hop
-    // to the main thread (the pool's getters park the caller on the
-    // main queue, which is the ABBA deadlock the window-event
-    // `try_lock`s exist to avoid).
-    run_on_main(&app, "permissions_request_screen", transition_gate);
+    let granted = tauri::async_runtime::spawn_blocking(|| {
+        permissions::screen_status() || permissions::screen_request()
+    })
+    .await
+    .unwrap_or(false);
+    run_on_main(&app, "permissions_request_screen", move |app| {
+        transition_with_screen(app, Some(granted));
+    });
     granted
 }
 

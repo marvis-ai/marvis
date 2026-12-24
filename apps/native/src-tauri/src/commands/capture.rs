@@ -89,7 +89,7 @@ pub(crate) fn capture_pick_and_start(app: AppHandle) {
             SCContentSharingPickerMode::SingleDisplay,
             SCContentSharingPickerMode::SingleApplication,
         ]);
-        cfg.set_excluded_bundle_ids(&["com.getmarvis.marvis"]);
+        cfg.set_excluded_bundle_ids(&["com.getmarvis.marvis", "com.getmarvis.marvis.dev"]);
         SCContentSharingPicker::show(&cfg, move |outcome| {
             match outcome {
                 SCPickerOutcome::Picked(result) => {

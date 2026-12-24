@@ -55,21 +55,9 @@ pub(crate) fn new_mcp_sessions() -> McpSessions {
     std::sync::Arc::new(Mutex::new(std::collections::HashMap::new()))
 }
 
-/// Mint one routing token. Neither `uuid` nor `rand` is vendored
-/// (checked `Cargo.toml`), so this is a monotonic counter plus a
-/// nanosecond timestamp — collision-free within the process and
-/// unguessable enough for its job: the token is a routing key, not a
-/// credential (the approval gate is the security boundary, exactly as
-/// in the native loop — see the spec's security notes).
+/// Random per-Ask routing key. Approval remains a separate gate.
 pub(crate) fn mint_mcp_session_token() -> String {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    format!("mcp-{nanos:x}-{n}")
+    format!("mcp-{}", uuid::Uuid::new_v4())
 }
 
 /// RAII registration of one run's [`McpAskContext`] in the sessions
@@ -359,7 +347,7 @@ mod tests {
             "two mints must never collide — the token keys routing"
         );
         assert!(
-            a.starts_with("mcp-"),
+            a.starts_with("mcp-") && uuid::Uuid::parse_str(&a[4..]).unwrap().get_version_num() == 4,
             "the shape the shim passes through: {a}"
         );
     }

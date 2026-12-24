@@ -19,6 +19,7 @@ use super::{
 };
 use crate::config::AgentEntry;
 
+mod devin_bridge;
 mod models;
 mod parsers;
 
@@ -665,96 +666,6 @@ pub(crate) fn mcp_bridge(_session_token: Option<&str>) -> Option<McpBridge> {
     None
 }
 
-/// `devin mcp list` output names registered servers as bullet rows —
-/// `  • name` when enabled, `  ✗ name  (disabled)` otherwise (shapes
-/// recorded against devin 3000.15.14). Presence in ANY state counts as
-/// registered: re-adding would error on the duplicate, and a
-/// user-disabled row is the user's own choice. Exact-name match —
-/// `marvis-foo` is not us.
-fn devin_mcp_list_has_server(output: &str, name: &str) -> bool {
-    output.lines().any(|line| {
-        let trimmed = line.trim_start();
-        trimmed
-            .strip_prefix('•')
-            .or_else(|| trimmed.strip_prefix('✗'))
-            .map(str::trim_start)
-            .is_some_and(|rest| rest.split_whitespace().next() == Some(name))
-    })
-}
-
-/// Once-per-process gate — registration is a persistent user-config
-/// mutation, so the check runs at most once per app run no matter how
-/// many devin asks are constructed.
-static DEVIN_MCP_CHECKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// devin has no per-invocation MCP surface (verified: `devin mcp add`
-/// writes config files), so the bridge reaches it through persistent
-/// registration — additive and reversible (`devin mcp remove marvis`).
-/// `--scope user` is deliberate: the default `local` scope writes
-/// `.devin/mcp_config.local.json` into whatever project cwd the add
-/// runs in — polluting user repos — while the registration's purpose
-/// is global (devin usage inside AND outside Marvis). Because the
-/// registration is static it carries no `--session` token: devin's
-/// calls arrive tokenless and route through the server's single-entry
-/// fallback, which the devin ask's registration covers.
-///
-/// Fire-and-forget on a plain std thread: construction is synchronous
-/// and runs in contexts where a tokio runtime can't be assumed, and
-/// the ~1s subprocess pair must not stall the ask pre-flight. The
-/// first-ever devin ask can therefore race its own registration —
-/// the ask proceeds regardless (degraded, not broken) and every later
-/// run is covered. Failures log and continue the ask without the
-/// bridge; a daemon-down failure simply retries next app run.
-pub(crate) fn ensure_devin_mcp_registered(bin: &Path, shim_path: &Path, search_path: Option<&str>) {
-    use std::sync::atomic::Ordering;
-    if DEVIN_MCP_CHECKED.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let bin = bin.to_path_buf();
-    let shim_path = shim_path.to_path_buf();
-    let search_path = search_path.map(str::to_string);
-    std::thread::spawn(move || {
-        // The login-shell PATH rides along like the provider's own
-        // spawns — the devin binary may itself be a shim that execs
-        // `node` by name.
-        let command = || {
-            let mut cmd = std::process::Command::new(&bin);
-            if let Some(path) = &search_path {
-                cmd.env("PATH", path);
-            }
-            cmd
-        };
-        match command().args(["mcp", "list"]).output() {
-            Ok(out) if out.status.success() => {
-                let stdout = String::from_utf8_lossy(&out.stdout);
-                if devin_mcp_list_has_server(&stdout, "marvis") {
-                    log::info!("mcp bridge: devin registration already present");
-                    return;
-                }
-                let add = command()
-                    .args(["mcp", "add", "marvis", "--scope", "user", "--"])
-                    .arg(shim_path.as_os_str())
-                    .output();
-                match add {
-                    Ok(out) if out.status.success() => {
-                        log::info!("mcp bridge: registered marvis in devin's user config");
-                    }
-                    Ok(out) => log::warn!(
-                        "mcp bridge: `devin mcp add` failed: {}",
-                        String::from_utf8_lossy(&out.stderr).trim()
-                    ),
-                    Err(e) => log::warn!("mcp bridge: `devin mcp add` spawn failed: {e}"),
-                }
-            }
-            Ok(out) => log::warn!(
-                "mcp bridge: `devin mcp list` failed: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ),
-            Err(e) => log::warn!("mcp bridge: `devin mcp list` spawn failed: {e}"),
-        }
-    });
-}
-
 /// One CLI agent adapter. `bin` is the resolved path at construction —
 /// a missing binary can't produce a provider at all. `env_path` is the
 /// login-shell PATH the spawn carries: several clis are shell shims
@@ -1024,6 +935,19 @@ impl AgentProvider {
                 _ => None,
             });
 
+        // Only the selected Devin adapter may change Devin's persistent config.
+        if self.spec.bin == "devin" {
+            if let Some(bridge) = &self.mcp_bridge {
+                devin_bridge::ensure(
+                    &self.bin,
+                    &bridge.shim_path,
+                    self.env_path.as_deref(),
+                    Path::new(&self.workdir),
+                )
+                .await;
+            }
+        }
+
         // stdin stays closed for TempFile agents (devin reads the prompt
         // file, not stdin — an open write end makes it wait for EOF).
         let mut cmd = tokio::process::Command::new(&self.bin);
@@ -1255,16 +1179,6 @@ pub fn make_agent_provider(
 ) -> Option<Box<dyn Provider>> {
     let spec = spec_for(kind)?;
     let bin = resolve_binary(&entry, spec, search_path)?;
-    // devin's only bridge surface is the persistent registration — the
-    // first ask-context construction kicks off the once-per-run check.
-    // It needs the bridge solely as proof that the shim is staged (the
-    // registration points at it); the token plays no part because the
-    // static registration can never carry one.
-    if kind == ProviderKind::Devin {
-        if let Some(bridge) = &mcp_bridge {
-            ensure_devin_mcp_registered(&bin, &bridge.shim_path, search_path);
-        }
-    }
     Some(Box::new(AgentProvider::new(
         spec,
         bin,
@@ -2951,23 +2865,5 @@ gemini-3.1-flash-lite (gemini-3.1-flash-lite)
         std::fs::remove_file(&shim).unwrap();
         assert!(mcp_bridge_in(&dir, Some("mcp-x-1")).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn devin_mcp_list_parse_matches_server_names_exactly() {
-        // Shapes recorded against devin 3000.15.14 — enabled rows lead
-        // with `•`, disabled rows with `✗` and a `(disabled)` suffix.
-        let output = "Configured MCP servers\n\n  • codegraph\n    Command: codegraph serve\n\n  • marvis\n    Command: /app/marvis_mcp_shim\n    Source: ~/.config/devin/mcp_config.json\n";
-        assert!(devin_mcp_list_has_server(output, "marvis"));
-        // A disabled registration is still a registration — re-adding
-        // would error on the duplicate.
-        let disabled =
-            "Configured MCP servers\n\n  ✗ marvis  (disabled)\n    Command: /app/marvis_mcp_shim\n";
-        assert!(devin_mcp_list_has_server(disabled, "marvis"));
-        // Absent, and no false positive on merely similar names.
-        assert!(!devin_mcp_list_has_server(output, "missing"));
-        let similar = "Configured MCP servers\n\n  • marvis-foo\n    Command: /x\n";
-        assert!(!devin_mcp_list_has_server(similar, "marvis"));
-        assert!(!devin_mcp_list_has_server("", "marvis"));
     }
 }

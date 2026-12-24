@@ -53,6 +53,7 @@ dependencies = [
  "tokio-tungstenite",
  "tokio-util",
  "toml 0.8.2",
+ "uuid",
  "wasapi",
  "windows 0.62.2",
  "windows-capture",

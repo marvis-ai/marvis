@@ -10,7 +10,11 @@ use crate::*;
 /// fire underneath it — finishing onboarding re-evaluates through
 /// `config_set` → `transition_gate`.
 pub(crate) fn app_gate(state: &AppState) -> Gate {
-    let ready = state.config.lock().app.onboarding_done && permissions::screen_status();
+    gate_for(state.onboarding_done(), permissions::screen_status())
+}
+
+fn gate_for(done: bool, screen: bool) -> Gate {
+    let ready = done && screen;
     if ready {
         Gate::Main
     } else {
@@ -37,6 +41,10 @@ pub(crate) fn run_on_main(
 /// emit `app:state` `{"gate": ...}` — called after every mutation that can
 /// change the gate and once at startup.
 pub(crate) fn transition_gate(app: &AppHandle) {
+    transition_with_screen(app, None);
+}
+
+pub(crate) fn transition_with_screen(app: &AppHandle, verified: Option<bool>) {
     let state = app.state::<AppState>();
     // Serialize the whole transition: the gate read+swap, the Main
     // side-effects, and the `app:state` emit are one critical section.
@@ -44,7 +52,10 @@ pub(crate) fn transition_gate(app: &AppHandle) {
     // callback are the other `gate_transition` holders — all follow
     // the field's documented lock order, so this cannot deadlock.
     let _transition = state.gate_transition.lock();
-    let new_gate = app_gate(&state);
+    let new_gate = match verified {
+        Some(screen) => gate_for(state.onboarding_done(), screen),
+        None => app_gate(&state),
+    };
     let old_gate = std::mem::replace(&mut *state.gate.lock(), new_gate);
     if old_gate != new_gate {
         if new_gate == Gate::Main {
@@ -105,4 +116,11 @@ pub(crate) fn leave_main(app: &AppHandle) {
     let pool = state.pool.lock();
     pool.hide_alert();
     pool.hide_picker();
+}
+
+#[test]
+fn verified_screen_still_requires_onboarding() {
+    assert_eq!(gate_for(false, true), Gate::NeedsPermission);
+    assert_eq!(gate_for(true, false), Gate::NeedsPermission);
+    assert_eq!(gate_for(true, true), Gate::Main);
 }

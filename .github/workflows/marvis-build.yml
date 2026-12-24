@@ -289,6 +289,11 @@ jobs:
         run: |
           ls target/x86_64-unknown-linux-gnu/release/bundle/appimage/*.AppImage
           ls target/x86_64-unknown-linux-gnu/release/bundle/deb/*.deb
+          for package in target/x86_64-unknown-linux-gnu/release/bundle/deb/*.deb; do
+            unpacked="$(mktemp -d)"
+            dpkg-deb -x "$package" "$unpacked"
+            test -x "$unpacked/usr/bin/marvis_mcp_shim"
+          done
       - name: Upload linux bundles
         uses: actions/upload-artifact@v7
         with:

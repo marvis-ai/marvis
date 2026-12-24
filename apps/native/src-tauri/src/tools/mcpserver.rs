@@ -22,7 +22,7 @@ use std::sync::Arc;
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 
 use crate::ask::tools::{resolve_call, PendingApproval, ToolRunConfig};
 use crate::config::Config;
@@ -361,6 +361,9 @@ async fn dispatch_frame(
     }
 }
 
+// Inbound JSON only, including the newline. Outbound screenshots are unaffected.
+const MAX_REQUEST_BYTES: usize = 1024 * 1024;
+
 /// One connection's serve loop: optional preamble, then one JSON
 /// object per line. Messages with a `method` but no `id` are
 /// notifications — ignored by spec; method-less messages are
@@ -383,11 +386,15 @@ where
     let mut session_token: Option<String> = None;
     loop {
         line.clear();
-        // Same accepted residual as the client codec: a malicious peer
-        // can grow this line buffer unboundedly — the socket is a
-        // same-user trust boundary behind the approval gate.
-        match reader.read_line(&mut line).await {
-            Ok(0) => break, // EOF — the shim hung up
+        // Stop even if the peer never sends a newline. Close on overflow so
+        // a trailing fragment cannot be interpreted as a separate request.
+        let mut frame = (&mut reader).take((MAX_REQUEST_BYTES + 1) as u64);
+        match frame.read_line(&mut line).await {
+            Ok(0) => break,
+            Ok(n) if n > MAX_REQUEST_BYTES => {
+                log::debug!("mcpserver: request exceeds byte limit");
+                break;
+            }
             Ok(_) => {
                 let trimmed = line.trim();
                 if trimmed.is_empty() {
@@ -1654,6 +1661,27 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("marvis"));
+    }
+
+    #[tokio::test]
+    async fn request_limit_resets_per_line_and_stops_unterminated_input() {
+        let (mut client, server) = serve_pair().await;
+        let mut ping = br#"{"jsonrpc":"2.0","method":"ping","id":1}"#.to_vec();
+        ping.resize(MAX_REQUEST_BYTES - 1, b' ');
+        ping.push(b'\n');
+        for _ in 0..2 {
+            client.write_all(&ping).await.unwrap();
+            assert_eq!(read_frame(&mut client).await["result"], json!({}));
+        }
+
+        client
+            .write_all(&vec![b' '; MAX_REQUEST_BYTES + 1])
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), server)
+            .await
+            .expect("oversized input must close without waiting for EOF")
+            .unwrap();
     }
 
     #[tokio::test]

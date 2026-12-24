@@ -84,8 +84,15 @@ From the repo root:
 
 ```bash
 bun install          # install workspace deps
-bun run build:dev    # stage a dev whisper-cli if present, then vite + tauri dev
+bun run build:dev    # stage a dev whisper-cli, then launch the debug app
 ```
+
+On macOS, `build:dev` launches **Marvis Dev** (`com.getmarvis.marvis.dev`).
+Grant screen recording and microphone access to **Marvis Dev** separately
+from the installed **Marvis**. Ad-hoc signatures can change after a rebuild.
+To relaunch without rebuilding, run `open 'src-tauri/target/debug/bundle/macos/Marvis Dev.app'` from `apps/native`.
+Other platforms continue to use `tauri dev` with hot reload. Release `.app`
+bundles use the same plist through Tauri bundling.
 
 If `src-tauri/binaries/whisper-cli-<target>` already exists, `build:dev` copies
 that validated artifact beside `target/debug/Marvis` so the debug app reports

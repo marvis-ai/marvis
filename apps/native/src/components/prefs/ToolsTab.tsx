@@ -72,9 +72,11 @@ export const ToolsTab = () => {
       <p className={SUB}>
         Actions Marvis can take during an Ask. Switch one off to hide it from
         the model; an always-allow grant skips the approval card — revoke it
-        here to be asked again. MCP server tools appear here as <code>mcp:name:tool</code> once
-        connected — they can't be individually disabled; remove or edit
-        their server below instead.
+        here to be asked again. On macOS and Linux, Codex, Claude Code and Devin
+        can use enabled built-in tools through Marvis’s local MCP bridge.
+        The same grants apply. External tools appear as <code>mcp:name:tool</code>
+        {' '}and stay outside the bridge. Manage them by switching their server
+        on or off below.
       </p>
 
       {tools.length > 0 && (

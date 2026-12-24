@@ -35,6 +35,25 @@ fn main() {
 
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let target_env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    let profile = std::env::var("PROFILE").unwrap_or_default();
+
+    // `tauri dev` launches the debug executable directly instead of making a
+    // `.app`, so bundle.macOS.infoPlist is not present when macOS evaluates
+    // privacy-sensitive APIs. Embed the same plist in the debug Mach-O binary
+    // so screen-recording and microphone requests have their usage strings in
+    // development too. Release bundles still get the plist through Tauri's
+    // normal macOS bundling path.
+    if target_os == "macos" && profile == "debug" {
+        let info_plist = std::path::PathBuf::from(
+            std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is always set"),
+        )
+        .join("Info.plist");
+        println!("cargo:rerun-if-changed={}", info_plist.display());
+        println!(
+            "cargo:rustc-link-arg=-Wl,-sectcreate,__TEXT,__info_plist,{}",
+            info_plist.display()
+        );
+    }
 
     // Mirror screencapturekit's rpath args into OUR binaries: the crate's
     // `cargo:rustc-link-arg` only reaches its own build units, not the

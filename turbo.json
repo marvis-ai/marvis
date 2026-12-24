@@ -16,6 +16,7 @@
       "cache": false
     },
     "build:dev": {
+      "passThroughEnv": ["MARVIS_DEV_SIGNING_IDENTITY"],
       "persistent": true,
       "cache": false
     }

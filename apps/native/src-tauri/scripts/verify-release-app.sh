@@ -20,13 +20,17 @@ esac
 
 main="$APP_PATH/Contents/MacOS/Marvis"
 whisper="$APP_PATH/Contents/MacOS/whisper-cli"
+shim="$APP_PATH/Contents/MacOS/marvis_mcp_shim"
 [[ -x "$main" ]] || fail "missing executable app binary: $main"
 [[ -x "$whisper" ]] || fail "missing executable bundled whisper-cli: $whisper"
+[[ -x "$shim" ]] || fail "missing executable bundled marvis_mcp_shim: $shim"
 
 main_description="$(file -b "$main")"
 whisper_description="$(file -b "$whisper")"
+shim_description="$(file -b "$shim")"
 [[ "$main_description" == *"$expected_arch"* ]] || fail "app architecture mismatch: $main_description"
 [[ "$whisper_description" == *"$expected_arch"* ]] || fail "whisper architecture mismatch: $whisper_description"
+[[ "$shim_description" == *"$expected_arch"* ]] || fail "shim architecture mismatch: $shim_description"
 
 # Never report a release as signed based only on a signing identity setting;
 # codesign performs the verification of the produced app contents. A real
@@ -35,10 +39,10 @@ whisper_description="$(file -b "$whisper")"
 # would reject an ad-hoc seal outright.
 if [[ "${APPLE_SIGNING_IDENTITY:-}" == "-" || -z "${APPLE_SIGNING_IDENTITY:-}" ]]; then
   codesign --verify --verbose=2 "$APP_PATH"
-  echo "Ad-hoc signature and ${expected_arch} app/Whisper architecture verification passed"
+  echo "Ad-hoc signature and ${expected_arch} app/Whisper/shim architecture verification passed"
 else
   codesign --verify --deep --strict --verbose=2 "$APP_PATH"
-  echo "Strict signature and ${expected_arch} app/Whisper architecture verification passed"
+  echo "Strict signature and ${expected_arch} app/Whisper/shim architecture verification passed"
 fi
 
 # The bundler seals every signature with the hardened runtime — ad-hoc

@@ -119,7 +119,19 @@ fn arg_summary(args: &Value) -> String {
 /// Run one approved call. The registry bounds the output; every
 /// failure (spawn panic, OS error, tool-side `Err`) becomes an
 /// `is_error` result the model can read — never a run failure.
-async fn execute_call(tc: &ToolRunConfig, call: &ToolCall) -> ToolResult {
+/// `pub(crate)`: the MCP bridge server shares the gate — a cli-origin
+/// call's execution path is identical to the native loop's.
+pub(crate) async fn execute_call(tc: &ToolRunConfig, call: &ToolCall) -> ToolResult {
+    if tc
+        .config
+        .lock()
+        .tools
+        .disabled
+        .iter()
+        .any(|d| d == &call.name)
+    {
+        return err_result(call, format!("tool {:?} is disabled", call.name));
+    }
     match tc
         .registry
         .execute(&call.name, call.arguments.clone(), &tc.ctx)
@@ -142,7 +154,10 @@ async fn execute_call(tc: &ToolRunConfig, call: &ToolCall) -> ToolResult {
 /// Per-call pipeline: known/enabled check → grant check → card →
 /// decision → execute. NEVER fails the run — every failure mode is an
 /// `is_error` ToolResult the model can read.
-async fn resolve_call(
+/// `pub(crate)`: the MCP bridge server shares the gate — a cli-origin
+/// call resolves through the exact same card path, with the emitting
+/// ask's run/session/emit/cancel transplanted from its session entry.
+pub(crate) async fn resolve_call(
     tc: &ToolRunConfig,
     call: &ToolCall,
     emit: &(dyn Fn(&str, serde_json::Value) + Send + Sync),
@@ -209,6 +224,9 @@ async fn resolve_call(
             // this-run-only; the call still executes either way.
             let snapshot = {
                 let mut cfg = tc.config.lock();
+                if cfg.tools.disabled.iter().any(|d| d == &call.name) {
+                    return err_result(call, format!("tool {:?} is disabled", call.name));
+                }
                 if !cfg.tools.allowed.iter().any(|a| a == &call.name) {
                     cfg.tools.allowed.push(call.name.clone());
                 }

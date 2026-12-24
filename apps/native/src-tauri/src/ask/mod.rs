@@ -226,6 +226,11 @@ pub struct Deps<'a> {
     /// first act is `ensure_all` (lazy spawn/respawn) before the spec
     /// build, and the registry shares the same service for execution.
     pub mcp: Arc<crate::tools::mcp::McpService>,
+    /// The MCP bridge session registry — `Arc`'d like `tools`/`mcp`:
+    /// a cli-candidate run publishes its approval context (token →
+    /// session/run/emit/cancel) into it from the spawned stream task,
+    /// so the socket server routes the call's card into this Ask.
+    pub mcp_sessions: crate::McpSessions,
     /// The live config share — `kick` snapshots it for the chain AND
     /// hands the memory hook a closure re-reading `[memory].enabled`
     /// at extraction time.
@@ -630,9 +635,8 @@ impl AskService {
         pool.lock().set_chat_open(app, false);
     }
 
-    /// `leave_main` teardown — a gate exit is not a view leave: cancel
-    /// EVERY run so no stream keeps writing after the app leaves the
-    /// surface that owns it. Each live run's tagged `idle` still goes
+    /// Onboarding reset cancels every run, including detached runs.
+    /// Each live run's tagged `idle` still goes
     /// out (mirrors settle; the webview's dead-packet filters retire
     /// its strays) — a finished run's rows already persisted where it
     /// belongs.
@@ -734,6 +738,14 @@ impl AskService {
             }
         }
 
+        // The MCP bridge session token — minted per run BEFORE the chain
+        // resolves so it can reach BOTH consumers of the run's identity:
+        // the sessions-map registration in the spawned task below, and
+        // (Task 5) the cli provider construction inside `provider_candidates`,
+        // whose argv injection must carry the same token the registration
+        // keys on. Minting unconditionally costs nothing (a counter plus a
+        // timestamp); a chain without cli candidates simply never uses it.
+        let mcp_token = crate::mint_mcp_session_token();
         // The failover chain: `providers.order` minus disabled/unusable.
         // An empty chain is the "no usable provider" error — nothing to
         // fall back TO, so the card links straight to settings. The
@@ -781,7 +793,7 @@ impl AskService {
                 Arc::new(move || config.lock().memory.enabled)
             };
             (
-                crate::provider_candidates(&cfg, &ks, deps.user_path),
+                crate::provider_candidates(&cfg, &ks, deps.user_path, Some(&mcp_token)),
                 crate::vision_candidate(&cfg, &ks),
                 cfg.app.main_language.clone(),
                 instruction,
@@ -810,6 +822,17 @@ impl AskService {
             );
             return true;
         }
+        // A chain carrying a cli candidate publishes its approval context
+        // into the MCP bridge sessions map for the run's lifetime — the
+        // socket server routes ungranted cli-originated calls into THIS
+        // ask's card. Devin counts too: its static shim registration can
+        // never carry the token, so its calls arrive tokenless and the
+        // server's single-entry fallback can only find the devin ask if
+        // the ask registered. `from_str` misses (mock/test ids) read as
+        // HTTP here, matching the per-candidate cli check in `send_chain`.
+        let has_cli = candidates
+            .iter()
+            .any(|c| crate::ProviderKind::from_str(&c.id).is_some_and(|k| k.is_cli()));
         // Session resolution moved UP from `send_chain`: the run
         // registers under its session BEFORE spawning, so the
         // per-session busy gate and the emit fold key on it from t=0.
@@ -883,6 +906,10 @@ impl AskService {
         let config = Arc::clone(&deps.config);
         let user_path = deps.user_path.map(str::to_string);
         let pending_tools = Arc::clone(&svc.pending_tools);
+        // The bridge session registry share — the spawned task publishes
+        // the run's approval context into it when the chain carries a cli
+        // candidate (RAII: the guard's drop at task end removes it).
+        let mcp_sessions = Arc::clone(&deps.mcp_sessions);
         // `None` when the id didn't resolve — a stale/deleted preset
         // must not persist `preset = "u:dead"` on the user row or claim
         // provenance it never had in the `loading` emits (the send
@@ -895,19 +922,83 @@ impl AskService {
             // clobbering a newer send. The `session_id` tag rides in
             // from `send_chain`'s emit wrapper (resolved upstream);
             // `run` tags here so one injection covers every packet.
-            let emit = {
+            // `Arc`'d rather than a plain closure: the MCP bridge
+            // registration below hands a share into the sessions map
+            // (the server may emit this run's approval card long after
+            // any synchronous borrow would end), while `send_chain`
+            // still reads it through the same `&dyn Fn` seam.
+            let emit: crate::SharedEmit = {
                 // The closure owns its own `app` clone — like `svc`, it
                 // moves — so the tool build below can still clone the
                 // task's handle into the MCP ctx and run config.
                 let app = app.clone();
-                move |name: &str, mut payload: serde_json::Value| {
+                Arc::new(move |name: &str, mut payload: serde_json::Value| {
                     payload["run"] = gen.into();
                     if !svc.fold_emit(session_id, gen, name, &payload) {
                         return;
                     }
                     let _ = app.emit_to(BAR_LABEL, name, payload);
-                }
+                })
             };
+            // The MCP bridge session registration — BEFORE anything else
+            // in the run so a cli candidate's shim can connect the moment
+            // the cli spawns inside the chain. The guard lives in the
+            // task scope: its drop (run end — success, error, or cancel;
+            // never across an await, the lock is leaf and synchronous)
+            // removes the entry, so the map never outlives the approval
+            // context it routes to. `card_emit` mirrors `send_chain`'s
+            // session-tagging wrapper exactly — a card routed through it
+            // is indistinguishable from a native loop's `ask:tool` packet
+            // (same run/session tags, same fold gate). Degenerate edge:
+            // when kick's session resolution hiccuped to `None` but
+            // `send_chain`'s fallback resolves one, the card emits lack
+            // the tag the stream packets carry — accepted, documented in
+            // the task report; production resolves the session pre-spawn.
+            let _mcp_session_guard = if has_cli {
+                let card_emit: crate::SharedEmit = {
+                    let emit = Arc::clone(&emit);
+                    Arc::new(move |name: &str, mut payload: serde_json::Value| {
+                        if let Some(sid) = session_id {
+                            payload["session_id"] = sid.into();
+                        }
+                        emit(name, payload);
+                    })
+                };
+                Some(crate::McpSessionGuard::register(
+                    &mcp_sessions,
+                    mcp_token,
+                    crate::McpAskContext {
+                        session_id,
+                        run: gen,
+                        emit: card_emit,
+                        cancel: cancel.clone(),
+                    },
+                ))
+            } else {
+                None
+            };
+            // The run-end cancel: fire the run's token when this task's
+            // scope ends, however it ends — success, chain error,
+            // user-stop, a panic unwind, or runtime shutdown dropping
+            // the task. `retire`/`retire_all` fire it for stop/gate-exit
+            // only, so without this a bridged approval outliving its run
+            // (the cli's MCP timeout or a crash strands the card
+            // mid-wait) parked in `resolve_call`'s select FOREVER: the
+            // pending entry leaked, the connection task hung, and a
+            // remounting chat resynced the stale card — whose late click
+            // then executed in the dead run's context. The webview's
+            // invariant is that pending approvals die WITH their run;
+            // this guard makes "end" as true as "cancel" — the gate's
+            // cancel arm wins the parked select, the denial answers the
+            // connection, and the entry drains. Nothing post-run reads
+            // the token otherwise (the detached title/memory/compaction
+            // sidecars never receive it; `claim` mints a fresh one per
+            // run) and cancel is idempotent, so the user-stop path is
+            // untouched. Declared AFTER `_mcp_session_guard` so it drops
+            // FIRST (reverse declaration order): a call routing
+            // mid-teardown meets the already-fired token and denies
+            // outright instead of hanging one select-cycle behind it.
+            let _run_end_cancel = cancel.clone().drop_guard();
             let screen_input = ScreenInput {
                 ring: &ring,
                 capture_running,
@@ -950,7 +1041,7 @@ impl AskService {
                 candidates,
                 vision,
                 db.as_ref(),
-                &emit,
+                &*emit,
                 &screen_input,
                 &cancel,
                 ChainOpts {

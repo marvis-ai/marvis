@@ -34,6 +34,7 @@ export type PermissionState =
 
 /** `permissions_status` return. */
 export interface PermissionsStatus {
+  gate: Gate;
   screen: boolean;
   mic: PermissionState;
 }

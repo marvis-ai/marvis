@@ -218,6 +218,7 @@ pub fn run() {
                 ask: Arc::new(AskService::new()),
                 tools: Arc::new(tools::ToolRegistry::new(Arc::clone(&mcp))),
                 mcp,
+                mcp_sessions: new_mcp_sessions(),
                 memory: memory::MemoryService::new(),
                 compact: ask::CompactService::new(),
                 listen: Arc::new(ListenService::new()),
@@ -239,6 +240,30 @@ pub fn run() {
             // binaries and return hundreds of rows, so the first prefs
             // open shouldn't pay that cost cold.
             commands::spawn_agents_refresh(app.handle());
+            // The MCP bridge server — unix only, fire-and-forget on the
+            // async runtime like the agents refresh. A bind failure
+            // degrades to a warn-and-disable inside `serve` (the native
+            // loop never depends on the socket). The shares mirror the
+            // ask pipeline's construction: the same registry/config the
+            // native gate reads, the SAME `pending_tools` map
+            // `ask_tool_respond` resolves through, and a `ToolContext`
+            // built exactly like the pipeline's (app handle +
+            // `shot_fullscreen`).
+            #[cfg(unix)]
+            {
+                let state = handle.state::<AppState>();
+                let shares = tools::mcpserver::GateShares {
+                    registry: Arc::clone(&state.tools),
+                    config: Arc::clone(&state.config),
+                    ctx: tools::ToolContext {
+                        app: Some(handle.clone()),
+                        shot: capture::shot_fullscreen,
+                    },
+                    sessions: Arc::clone(&state.mcp_sessions),
+                    pending: Arc::clone(&state.ask.pending_tools),
+                };
+                tauri::async_runtime::spawn(tools::mcpserver::serve(paths::mcp_sock(), shares));
+            }
             deeplink::init(handle, deeplink_dispatch(handle))?;
             // Warn-and-continue like hotkeys: a missing tray must never
             // wedge startup.

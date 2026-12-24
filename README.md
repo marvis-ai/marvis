@@ -46,9 +46,18 @@ your device except the requests you send to the providers you choose.
 - **Tools with approval** — Ask can act, not just answer: read/write the
   clipboard, open URLs and apps, notify, list windows, insert text, and
   capture the screen — plus any tools configured MCP (stdio) servers
-  publish. Every call shows an in-bar approval card
+  publish. Calls without a grant show an in-bar approval card
   (Allow once / Always allow / Deny); grants persist in `config.toml`
-  and are revocable in Settings → Tools. Bounded at 8 calls per reply.
+  and are revocable in Settings → Tools. The native Ask loop allows 8 calls per reply.
+- **Marvis as a local MCP server** — on macOS and Linux, Codex and Claude
+  Code receive a per-Ask bridge to enabled built-in tools. External MCP
+  servers are excluded. Devin uses a persistent user registration checked
+  before each Devin Ask. Disable it with `devin mcp disable marvis --scope user`.
+  Removing the entry allows the next Devin Ask to recreate it.
+  The socket at `~/.marvis/mcp.sock` is accessible to other processes running
+  as your user. Always-allowed tools can run without a prompt even outside
+  an Ask. A caller without a matching session (including Devin) needs exactly
+  one active CLI-capable Ask to display an approval card.
 - **Listen** — dual-channel meeting capture: mic ("me") + system audio
   ("them") → streaming speech-to-text → live transcript with speaker labels
   → rolling AI summaries every 5 turns.

@@ -19,6 +19,7 @@ use super::{
 };
 use crate::config::AgentEntry;
 
+mod devin_bridge;
 mod models;
 mod parsers;
 
@@ -548,11 +549,129 @@ const IMAGE_UNSUPPORTED_PATTERNS: &[&str] = &[
     "multimodal is not supported",
 ];
 
+/// The MCP bridge wiring for one ask run: the shim the cli spawns as
+/// its stdio MCP server, plus the run's session token — the routing
+/// key the socket server matches to this run's approval context.
+/// Present only on cli providers constructed inside an ask chain (the
+/// kick path); listen summaries and display resolutions build unbridged
+/// providers.
+#[derive(Debug, Clone)]
+pub struct McpBridge {
+    pub shim_path: PathBuf,
+    pub session_token: String,
+}
+
+/// Quote `s` as a TOML basic string — the shape codex's `-c
+/// dotted.key=<value>` overrides parse, so a shim path with spaces
+/// (`/Applications/Marvis Bundle/…` — the Open Design precedent in this
+/// user base) or quotes survives. Control characters take their named
+/// escapes, the rest `\u00XX`; realistic paths never carry either, but
+/// correctness is cheaper than a corrupt silent config.
+fn toml_basic_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\x08' => out.push_str("\\b"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\x0c' => out.push_str("\\f"),
+            '\r' => out.push_str("\\r"),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                out.push_str(&format!("\\u{:04X}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The bridge's argv payload per cli — codex as `-c` dotted-key TOML
+/// overrides (the surface the effort override already validates),
+/// claude as `--mcp-config` inline compact JSON. Both shapes verified
+/// empirically against the installed binaries (codex 0.172.0, claude
+/// 2.1.332): codex spawns the server eagerly at `exec` startup, claude
+/// spawns it before the prompt — and neither re-splits space-carrying
+/// values. Empty for every other cli: devin's only surface is the
+/// persistent registration, gemini/opencode/pi are out of scope for v1.
+fn bridge_argv(spec: &AgentSpec, bridge: &McpBridge) -> Vec<String> {
+    let shim = bridge.shim_path.to_string_lossy();
+    match spec.bin {
+        "codex" => {
+            let command = toml_basic_string(&shim);
+            let token = toml_basic_string(&bridge.session_token);
+            vec![
+                "-c".into(),
+                format!("mcp_servers.marvis.command={command}"),
+                "-c".into(),
+                format!("mcp_servers.marvis.args=[\"--session\",{token}]"),
+            ]
+        }
+        "claude" => {
+            // Compact serialization matters: the flag is variadic
+            // (`--mcp-config <configs...>`), so whitespace outside the
+            // JSON string values would invite downstream re-splitting.
+            let config = serde_json::json!({
+                "mcpServers": {
+                    "marvis": {
+                        "command": shim,
+                        "args": ["--session", bridge.session_token],
+                    }
+                }
+            });
+            vec!["--mcp-config".into(), config.to_string()]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// `dir`-parameterized core of [`mcp_bridge`] — the testable seam.
+/// Platform-neutral like [`crate::paths::bundled_mcp_shim`]; the
+/// platform gate rides on the outer resolver.
+pub(crate) fn mcp_bridge_in(
+    executable_dir: &Path,
+    session_token: Option<&str>,
+) -> Option<McpBridge> {
+    let token = session_token?;
+    let shim_path = crate::paths::bundled_mcp_shim(executable_dir);
+    if !shim_path.is_file() {
+        log::warn!(
+            "mcp bridge: shim not staged at {} — cli injection off for this run",
+            shim_path.display()
+        );
+        return None;
+    }
+    Some(McpBridge {
+        shim_path,
+        session_token: token.to_string(),
+    })
+}
+
+/// The bridge for one ask run: the shim staged beside the executable
+/// plus the run's session token. `None` — degraded, never fatal — when
+/// the token is absent (non-ask constructions), the shim isn't staged
+/// (rare/dev edge), or the executable dir can't resolve. Unix-only like
+/// the socket server and the real shim: Windows has no bridge surface.
+#[cfg(unix)]
+pub(crate) fn mcp_bridge(session_token: Option<&str>) -> Option<McpBridge> {
+    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    mcp_bridge_in(&dir, session_token)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn mcp_bridge(_session_token: Option<&str>) -> Option<McpBridge> {
+    None
+}
+
 /// One CLI agent adapter. `bin` is the resolved path at construction —
 /// a missing binary can't produce a provider at all. `env_path` is the
 /// login-shell PATH the spawn carries: several clis are shell shims
 /// that exec `node` by name, so even an absolute-resolved binary dies
 /// when the child inherits the GUI app's bare system PATH.
+#[derive(Clone)]
 pub struct AgentProvider {
     spec: &'static AgentSpec,
     bin: PathBuf,
@@ -561,6 +680,7 @@ pub struct AgentProvider {
     entry: AgentEntry,
     workdir: String,
     env_path: Option<String>,
+    mcp_bridge: Option<McpBridge>,
 }
 
 impl AgentProvider {
@@ -575,9 +695,14 @@ impl AgentProvider {
             entry: AgentEntry::default(),
             workdir: "/tmp".into(),
             env_path: None,
+            mcp_bridge: None,
         }
     }
 
+    // One caller (`make_agent_provider`) plus one test — a parameters
+    // struct would relocate the same fields one level up with no
+    // readability gain, so the constructor keeps the flat list.
+    #[allow(clippy::too_many_arguments)]
     fn new(
         spec: &'static AgentSpec,
         bin: PathBuf,
@@ -586,6 +711,7 @@ impl AgentProvider {
         entry: AgentEntry,
         workdir: String,
         env_path: Option<String>,
+        mcp_bridge: Option<McpBridge>,
     ) -> Self {
         Self {
             spec,
@@ -595,6 +721,7 @@ impl AgentProvider {
             entry,
             workdir,
             env_path,
+            mcp_bridge,
         }
     }
 
@@ -727,6 +854,12 @@ impl AgentProvider {
             }
             _ => {}
         }
+        // The MCP bridge wiring — codex/claude only, nothing for the
+        // others (`bridge_argv` is empty there). Lands BEFORE
+        // `extra_args` so the user's own overrides keep the final word.
+        if let Some(bridge) = &self.mcp_bridge {
+            args.extend(bridge_argv(self.spec, bridge));
+        }
         args.extend(self.entry.extra_args.iter().cloned());
         args
     }
@@ -802,6 +935,19 @@ impl AgentProvider {
                 }
                 _ => None,
             });
+
+        // Only the selected Devin adapter may change Devin's persistent config.
+        if self.spec.bin == "devin" {
+            if let Some(bridge) = &self.mcp_bridge {
+                devin_bridge::ensure(
+                    &self.bin,
+                    &bridge.shim_path,
+                    self.env_path.as_deref(),
+                    Path::new(&self.workdir),
+                )
+                .await;
+            }
+        }
 
         // stdin stays closed for TempFile agents (devin reads the prompt
         // file, not stdin — an open write end makes it wait for EOF).
@@ -1020,6 +1166,9 @@ fn map_exit_error(code: Option<i32>, stderr: &str, stdout: &str, spec: &AgentSpe
 /// `search_path` serves double duty: it is the PATH the resolution
 /// searches AND the env the provider's spawns carry (the shim problem
 /// — see `AgentProvider::env_path`), so both sides always agree.
+/// `mcp_bridge` is the ask run's injection payload — `None` outside
+/// ask-chain constructions (display resolutions, listen summaries,
+/// tests), where spawned clis must NOT pick up Marvis's tools.
 pub fn make_agent_provider(
     kind: ProviderKind,
     model: String,
@@ -1027,6 +1176,7 @@ pub fn make_agent_provider(
     entry: AgentEntry,
     workdir: String,
     search_path: Option<&str>,
+    mcp_bridge: Option<McpBridge>,
 ) -> Option<Box<dyn Provider>> {
     let spec = spec_for(kind)?;
     let bin = resolve_binary(&entry, spec, search_path)?;
@@ -1038,10 +1188,19 @@ pub fn make_agent_provider(
         entry,
         workdir,
         search_path.map(String::from),
+        mcp_bridge,
     )))
 }
 
 impl Provider for AgentProvider {
+    fn detached_adapter(&self) -> Option<std::sync::Arc<dyn Provider>> {
+        self.mcp_bridge.as_ref()?;
+        Some(std::sync::Arc::new(Self {
+            mcp_bridge: None,
+            ..self.clone()
+        }))
+    }
+
     fn stream_chat<'a>(
         &'a self,
         msgs: &'a [ChatMessage],
@@ -1402,6 +1561,7 @@ printf '%s\n' '{{"type":"text","part":{{"id":"p1","text":"ok"}}}}'
             AgentEntry::default(),
             "/tmp".into(),
             Some(sentinel.to_string()),
+            None,
         );
         let mut tokens = Vec::new();
         let reply = p
@@ -2510,5 +2670,209 @@ gemini-3.1-flash-lite (gemini-3.1-flash-lite)
             p.line(r#"{"type":"error","error":{"message":"boom"}}"#),
             Err(LlmError::Cli(_))
         ));
+    }
+
+    // -------------------------------------------------------------------
+    // MCP bridge injection — the per-CLI argv wiring that points codex/
+    // claude at the shim as their stdio MCP server, carrying the ask
+    // run's session token. Devin/gemini/opencode/pi take no argv change
+    // (devin's surface is the persistent registration, the rest are out
+    // of scope for v1).
+    // -------------------------------------------------------------------
+
+    fn test_bridge() -> McpBridge {
+        // The shim path deliberately contains a space — the
+        // `/Applications/Open Design…` precedent in this user base.
+        McpBridge {
+            shim_path: PathBuf::from("/Applications/Marvis Bundle/marvis_mcp_shim"),
+            session_token: "mcp-deadbeef-7".into(),
+        }
+    }
+
+    fn bridged(spec: &'static AgentSpec) -> AgentProvider {
+        AgentProvider {
+            mcp_bridge: Some(test_bridge()),
+            ..AgentProvider::for_test(spec, "/bin/cat".into())
+        }
+    }
+
+    /// Parse one codex `-c` override value (`dotted.key=<toml>`) as a
+    /// standalone TOML document — exactly what codex's config layer does
+    /// with it — and return the document.
+    fn parse_codex_override(value: &str) -> toml::Value {
+        value
+            .parse::<toml::Table>()
+            .unwrap_or_else(|e| panic!("override {value:?} must parse as TOML: {e}"))
+            .into()
+    }
+
+    #[test]
+    fn codex_argv_injects_the_bridge_as_dotted_key_overrides() {
+        let args = bridged(&CODEX_SPEC).argv(None, &ImageArgs::default());
+        let command_pos = args
+            .iter()
+            .position(|a| a.starts_with("mcp_servers.marvis.command="))
+            .unwrap_or_else(|| panic!("command override missing: {args:?}"));
+        let args_pos = args
+            .iter()
+            .position(|a| a.starts_with("mcp_servers.marvis.args="))
+            .unwrap_or_else(|| panic!("args override missing: {args:?}"));
+        // Both overrides ride behind their own `-c`, the surface the
+        // effort override already validated.
+        assert_eq!(args[command_pos - 1], "-c");
+        assert_eq!(args[args_pos - 1], "-c");
+        // The values parse as TOML fragments and carry the EXACT shim
+        // path and session token — the routing key the socket server
+        // keys this run's approval context on.
+        let command = parse_codex_override(&args[command_pos]);
+        assert_eq!(
+            command["mcp_servers"]["marvis"]["command"].as_str(),
+            Some("/Applications/Marvis Bundle/marvis_mcp_shim")
+        );
+        let argv = parse_codex_override(&args[args_pos]);
+        assert_eq!(
+            argv["mcp_servers"]["marvis"]["args"]
+                .as_array()
+                .map(|a| a.iter().map(|v| v.as_str().unwrap()).collect::<Vec<_>>()),
+            Some(vec!["--session", "mcp-deadbeef-7"])
+        );
+    }
+
+    #[test]
+    fn codex_argv_without_bridge_carries_no_mcp_overrides() {
+        let args = AgentProvider::for_test(&CODEX_SPEC, "/bin/cat".into())
+            .argv(None, &ImageArgs::default());
+        assert!(
+            !args.iter().any(|a| a.contains("mcp_servers")),
+            "argv: {args:?}"
+        );
+    }
+
+    #[test]
+    fn codex_injection_toml_escapes_quotes_and_backslashes() {
+        // A hostile-but-legal path: the TOML fragment must still parse
+        // back to the exact string.
+        let nasty = McpBridge {
+            shim_path: PathBuf::from("/opt/quo\"ted/back\\slash/marvis_mcp_shim"),
+            session_token: "mcp-token".into(),
+        };
+        let p = AgentProvider {
+            mcp_bridge: Some(nasty),
+            ..AgentProvider::for_test(&CODEX_SPEC, "/bin/cat".into())
+        };
+        let args = p.argv(None, &ImageArgs::default());
+        let command = args
+            .iter()
+            .find(|a| a.starts_with("mcp_servers.marvis.command="))
+            .expect("command override");
+        let parsed = parse_codex_override(command);
+        assert_eq!(
+            parsed["mcp_servers"]["marvis"]["command"].as_str(),
+            Some("/opt/quo\"ted/back\\slash/marvis_mcp_shim")
+        );
+    }
+
+    #[test]
+    fn claude_argv_injects_the_bridge_as_inline_mcp_config_json() {
+        let args = bridged(&CLAUDE_SPEC).argv(None, &ImageArgs::default());
+        let positions: Vec<usize> = args
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| *a == "--mcp-config")
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(positions.len(), 1, "exactly one --mcp-config: {args:?}");
+        let json = &args[positions[0] + 1];
+        let parsed: serde_json::Value =
+            serde_json::from_str(json).unwrap_or_else(|e| panic!("inline JSON parses: {e}"));
+        assert_eq!(
+            parsed,
+            serde_json::json!({
+                "mcpServers": {
+                    "marvis": {
+                        "command": "/Applications/Marvis Bundle/marvis_mcp_shim",
+                        "args": ["--session", "mcp-deadbeef-7"],
+                    }
+                }
+            })
+        );
+        // Compact serialization — no whitespace outside the string
+        // values themselves (the space in the shim path rides INSIDE a
+        // JSON string, verified against the installed claude). The flag
+        // is variadic (`--mcp-config <configs...>`), so structural
+        // whitespace would invite downstream re-splitting. serde_json's
+        // canonical re-serialization is compact by default, so equality
+        // with the original payload proves the shape.
+        assert_eq!(
+            json,
+            &serde_json::to_string(&parsed).unwrap(),
+            "compact canonical JSON: {json}"
+        );
+    }
+
+    #[test]
+    fn claude_argv_without_bridge_carries_no_mcp_config() {
+        let args = AgentProvider::for_test(&CLAUDE_SPEC, "/bin/cat".into())
+            .argv(None, &ImageArgs::default());
+        assert!(!args.iter().any(|a| a == "--mcp-config"), "argv: {args:?}");
+    }
+
+    #[test]
+    fn unbridged_clis_take_no_argv_change_from_the_bridge() {
+        // devin's surface is the persistent registration, not argv;
+        // gemini/opencode/pi are out of scope for v1. Their argv must be
+        // byte-identical with and without the bridge.
+        for spec in [&DEVIN_SPEC, &GEMINI_SPEC, &OPENCODE_SPEC, &PI_SPEC] {
+            let prompt_file =
+                (spec.prompt_via == PromptVia::TempFile).then_some(Path::new("/tmp/p"));
+            let plain = AgentProvider::for_test(spec, "/bin/cat".into())
+                .argv(prompt_file, &ImageArgs::default());
+            let injected = bridged(spec).argv(prompt_file, &ImageArgs::default());
+            assert_eq!(plain, injected, "{} argv must not change", spec.bin);
+            assert!(
+                !injected
+                    .iter()
+                    .any(|a| a.contains("marvis_mcp_shim") || a.contains("mcp")),
+                "{} argv must not reference the bridge: {injected:?}",
+                spec.bin
+            );
+        }
+    }
+
+    #[test]
+    fn bridge_injection_lands_before_extra_args() {
+        // `extra_args` always land last — the user's own overrides keep
+        // the final word, injection included.
+        let entry = AgentEntry {
+            extra_args: vec!["--user-flag".into()],
+            ..Default::default()
+        };
+        for spec in [&CODEX_SPEC, &CLAUDE_SPEC] {
+            let p = AgentProvider {
+                mcp_bridge: Some(test_bridge()),
+                entry: entry.clone(),
+                ..AgentProvider::for_test(spec, "/bin/cat".into())
+            };
+            let args = p.argv(None, &ImageArgs::default());
+            assert_eq!(args.last().map(String::as_str), Some("--user-flag"));
+        }
+    }
+
+    #[test]
+    fn mcp_bridge_in_requires_a_token_and_an_existing_shim() {
+        let dir = std::env::temp_dir().join(format!("marvis-bridge-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // No token → no bridge, even with the shim staged.
+        let shim = crate::paths::bundled_mcp_shim(&dir);
+        std::fs::write(&shim, "#!/bin/sh\n").unwrap();
+        assert!(mcp_bridge_in(&dir, None).is_none());
+        // Shim staged + token → the bridge carries both verbatim.
+        let bridge = mcp_bridge_in(&dir, Some("mcp-x-1")).expect("shim is staged");
+        assert_eq!(bridge.shim_path, shim);
+        assert_eq!(bridge.session_token, "mcp-x-1");
+        // Shim missing → degraded, no bridge.
+        std::fs::remove_file(&shim).unwrap();
+        assert!(mcp_bridge_in(&dir, Some("mcp-x-1")).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

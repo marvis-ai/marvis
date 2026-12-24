@@ -5,6 +5,9 @@ description = "Private and Personal AI for all on desktop"
 authors = ["Allen Chan <chenillen@gmail.com>"]
 license = "Apache-2.0"
 edition = "2021"
+# `tauri dev` invokes bare `cargo run` — with the MCP shim as a second
+# bin target, cargo can't pick the app binary without this.
+default-run = "Marvis"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -19,6 +22,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+uuid = { version = "1", features = ["v4"] }
 tauri = { version = "2", features = [
     "tray-icon",
     "image-png",

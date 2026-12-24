@@ -7,12 +7,14 @@
 //! in order of receipt (CLIs issue them serially in practice). The
 //! shim may open with a one-line session preamble
 //! (`{"marvis_session":"…"}`) — consumed here before protocol parsing,
-//! never JSON-RPC — so later approval routing can key the connection
-//! to the ask that spawned the CLI.
+//! never JSON-RPC — keying every ungranted `tools/call` on the
+//! connection to the ask that minted the token, so the approval card
+//! lands in the exact Ask conversation that spawned the CLI.
 //!
 //! The module is unix-only: the socket is a unix domain socket, the
 //! app is macOS-first, and Windows has no shim surface.
 
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -20,17 +22,31 @@ use std::sync::Arc;
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 
+use crate::ask::tools::{resolve_call, PendingApproval, ToolRunConfig};
 use crate::config::Config;
+use crate::llm::ToolCall;
 use crate::tools::{ToolContext, ToolOutput, ToolRegistry};
+use crate::McpSessions;
 
-/// The approval-routing session map — Task 3 keys each connection's
-/// captured preamble token to the ask that minted it. The value type
-/// lands with the gate integration; the alias pins the seam's name so
-/// the listener's final shape settles without renames.
-#[allow(dead_code)]
-pub(crate) type Sessions = Arc<Mutex<std::collections::HashMap<String, ()>>>;
+/// Everything the server shares into every connection task — the gate
+/// inputs the ungranted path needs beyond the execution surface
+/// (`registry`/`config`/`ctx`, held since the execution task): the
+/// session routing map the ask pipeline writes per cli-candidate run,
+/// and the pending-approval map the card's answer resolves through
+/// (the SAME `AskService::pending_tools` share the native loop uses —
+/// `ask_tool_respond` can't tell a cli-origin card from a native one).
+/// Clone is cheap (Arcs + the `ToolContext`'s own Arc/fn-ptr fields)
+/// and happens once per connection, never per call.
+#[derive(Clone)]
+pub(crate) struct GateShares {
+    pub registry: Arc<ToolRegistry>,
+    pub config: Arc<Mutex<Config>>,
+    pub ctx: ToolContext,
+    pub sessions: McpSessions,
+    pub pending: Arc<Mutex<HashMap<String, PendingApproval>>>,
+}
 
 /// JSON-RPC 2.0's parse error — a line that isn't JSON at all. The
 /// response id is null per spec (there is nothing to echo).
@@ -117,19 +133,119 @@ fn call_error_frame(id: &Value, message: String) -> Value {
     call_result_frame(id, vec![json!({ "type": "text", "text": message })], true)
 }
 
+/// The MCP content parts one execution maps to — text first, then the
+/// jpeg as base64 image content when the tool captured one. Shared by
+/// the granted fast path (`ToolOutput`) and the gated path
+/// (`ToolResult`) — both carry the same two fields.
+fn content_parts(content: String, image_jpeg: Option<Vec<u8>>) -> Vec<Value> {
+    let mut parts = vec![json!({ "type": "text", "text": content })];
+    if let Some(jpeg) = image_jpeg {
+        parts.push(json!({
+            "type": "image",
+            "data": B64.encode(jpeg),
+            "mimeType": "image/jpeg",
+        }));
+    }
+    parts
+}
+
+/// The ungranted arm — the session-routed approval card. The call
+/// resolves through the native loop's own [`resolve_call`] with the
+/// emitting ask's transplanted run/session/emit/cancel, so the card
+/// lands in the exact Ask conversation that spawned the cli and its
+/// answer comes back through the same `ask_tool_respond` oneshot.
+/// Routing: the connection's preamble token keys the map directly;
+/// a missing/unknown token falls back per spec — exactly one live
+/// entry routes there (the call had to come from the only in-flight
+/// cli ask), zero entries rejects with the approval-context message,
+/// multiple rejects naming the ambiguity (front-most is unknowable).
+/// Deny/cancel inside the gate reads back as isError content the
+/// cli's model can react to — never a hang, never a transport error.
+async fn ungranted_call_frame(
+    id: &Value,
+    name: &str,
+    args: Value,
+    shares: &GateShares,
+    conn_token: Option<&str>,
+) -> Value {
+    // One short locked read — the context clones out (`Arc` + ids) and
+    // the guard drops inside this block, before any `.await` (rule 14).
+    let (context, entries) = {
+        let map = shares.sessions.lock();
+        let direct = conn_token.and_then(|token| map.get(token).cloned());
+        let entries = map.len();
+        let fallback = if direct.is_none() && entries == 1 {
+            map.values().next().cloned()
+        } else {
+            None
+        };
+        (direct.or(fallback), entries)
+    };
+    let Some(context) = context else {
+        if entries > 1 {
+            return call_error_frame(
+                id,
+                format!(
+                    "tool {name:?} needs approval but {entries} Marvis asks are in flight — \
+                     the approval card can't be routed unambiguously; grant the tool in \
+                     Settings → Tools or retry with a single ask running"
+                ),
+            );
+        }
+        return call_error_frame(
+            id,
+            format!("tool {name:?} needs Marvis approval context — invoke through a Marvis Ask"),
+        );
+    };
+    // The gate's run config: registry/config/pending/ctx are the
+    // server's startup shares; run/session/emit/cancel transplant from
+    // the routed ask's entry. `specs`/`max_calls` are loop-level
+    // fields the gate never reads (advertising and budgeting belong
+    // to the native stream, not to one routed call) — inert here.
+    // `app` mirrors the pipeline's construction: the same handle the
+    // ctx carries, for the `Always` grant's `config:changed` emit.
+    static MCP_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let call = ToolCall {
+        // Process-unique call id — pending keys are run-scoped, but two
+        // connections serving one run could reuse the same JSON-RPC id.
+        id: format!(
+            "mcp-{}",
+            MCP_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ),
+        name: name.to_string(),
+        arguments: args,
+    };
+    let tc = ToolRunConfig {
+        specs: Vec::new(),
+        registry: Arc::clone(&shares.registry),
+        ctx: shares.ctx.clone(),
+        pending: Arc::clone(&shares.pending),
+        run: context.run,
+        session_id: context.session_id,
+        config: Arc::clone(&shares.config),
+        app: shares.ctx.app.clone(),
+        max_calls: 0,
+    };
+    let result = resolve_call(&tc, &call, context.emit.as_ref(), &context.cancel).await;
+    call_result_frame(
+        id,
+        content_parts(result.content, result.image_jpeg),
+        result.is_error,
+    )
+}
+
 /// `tools/call` — validate, gate, execute, map. The gate mirrors the
 /// native loop's precedence (`ask/tools.rs`): unknown → isError;
 /// disabled → isError even when granted; granted → execute with no
-/// approval surface. The ungranted arm is Task 2's conservative
-/// rejection — Task 3 replaces exactly that one block with the
-/// session-routed approval card. The config guard is taken and dropped
-/// inside its one short block, before any `.await` (rule 14).
+/// approval surface and no sessions lookup at all; ungranted → the
+/// session-routed approval card ([`ungranted_call_frame`]). The config
+/// guard is taken and dropped inside its one short block, before any
+/// `.await` (rule 14).
 async fn tools_call_frame(
     id: &Value,
     params: Option<&Value>,
-    registry: &ToolRegistry,
-    config: &Mutex<Config>,
-    ctx: &ToolContext,
+    shares: &GateShares,
+    conn_token: Option<&str>,
 ) -> Value {
     // Params validation — protocol-level, so these answer -32602
     // error objects rather than tool results.
@@ -156,11 +272,11 @@ async fn tools_call_frame(
     // the same non-goal `tools/list` enforces: exposing downstream
     // servers back through the bridge adds no capability, so they read
     // as unknown here even when live and granted in the native loop.
-    if name.starts_with("mcp:") || !registry.is_known(name) {
+    if name.starts_with("mcp:") || !shares.registry.is_known(name) {
         return call_error_frame(id, format!("unknown tool {name:?} — not available"));
     }
     let (disabled, granted) = {
-        let cfg = config.lock();
+        let cfg = shares.config.lock();
         (
             cfg.tools.disabled.iter().any(|d| d == name),
             cfg.tools.allowed.iter().any(|a| a == name),
@@ -170,31 +286,13 @@ async fn tools_call_frame(
         return call_error_frame(id, format!("tool {name:?} is disabled"));
     }
     if !granted {
-        // Task 3 replaces this arm with the session-routed approval
-        // card (`resolve_call` against the connection's ask context).
-        // Until then the conservative default: nothing executes
-        // without either a grant or a visible approval, and there is
-        // no approval surface yet — reject honestly.
-        return call_error_frame(
-            id,
-            format!("tool {name:?} needs Marvis approval context — invoke through a Marvis Ask"),
-        );
+        return ungranted_call_frame(id, name, args, shares, conn_token).await;
     }
-    match registry.execute(name, args, ctx).await {
+    match shares.registry.execute(name, args, &shares.ctx).await {
         Ok(ToolOutput {
             content,
             image_jpeg,
-        }) => {
-            let mut parts = vec![json!({ "type": "text", "text": content })];
-            if let Some(jpeg) = image_jpeg {
-                parts.push(json!({
-                    "type": "image",
-                    "data": B64.encode(jpeg),
-                    "mimeType": "image/jpeg",
-                }));
-            }
-            call_result_frame(id, parts, false)
-        }
+        }) => call_result_frame(id, content_parts(content, image_jpeg), false),
         Err(e) => call_error_frame(id, format!("tool {name:?} failed: {e}")),
     }
 }
@@ -206,9 +304,8 @@ async fn dispatch_frame(
     method: &str,
     id: &Value,
     params: Option<&Value>,
-    registry: &ToolRegistry,
-    config: &Mutex<Config>,
-    ctx: &ToolContext,
+    shares: &GateShares,
+    conn_token: Option<&str>,
 ) -> Value {
     match method {
         "initialize" => {
@@ -234,8 +331,9 @@ async fn dispatch_frame(
             // Re-read per request — a Settings toggle applies on the
             // next CLI call without restarting anything. One short
             // locked read, cloned out, guard dropped (rule 14).
-            let disabled = config.lock().tools.disabled.clone();
-            let tools: Vec<Value> = registry
+            let disabled = shares.config.lock().tools.disabled.clone();
+            let tools: Vec<Value> = shares
+                .registry
                 .specs(&disabled)
                 .into_iter()
                 // The spec's non-goal: downstream `mcp:server:tool` names
@@ -258,39 +356,45 @@ async fn dispatch_frame(
                 "result": { "tools": tools },
             })
         }
-        "tools/call" => tools_call_frame(id, params, registry, config, ctx).await,
+        "tools/call" => tools_call_frame(id, params, shares, conn_token).await,
         _ => error_frame(id, METHOD_NOT_FOUND, format!("unknown method {method:?}")),
     }
 }
+
+// Inbound JSON only, including the newline. Outbound screenshots are unaffected.
+const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 
 /// One connection's serve loop: optional preamble, then one JSON
 /// object per line. Messages with a `method` but no `id` are
 /// notifications — ignored by spec; method-less messages are
 /// responses or noise a server never answers. Malformed JSON earns a
 /// parse error and the connection stays up; EOF or a dead write half
-/// ends the task. The captured session token threads through the
-/// handler now and becomes Task 3's routing key.
-async fn handle_connection<S>(
-    stream: S,
-    registry: Arc<ToolRegistry>,
-    config: Arc<Mutex<Config>>,
-    ctx: ToolContext,
-) where
+/// ends the task. The captured session token keys every ungranted
+/// `tools/call` on this connection into the sessions map — one shim
+/// serves one cli run, so the token can't change mid-connection.
+async fn handle_connection<S>(stream: S, shares: GateShares)
+where
     S: AsyncRead + AsyncWrite + Unpin + Send,
 {
     let (read, mut write) = tokio::io::split(stream);
     let mut reader = BufReader::new(read);
     let mut line = String::new();
     let mut first = true;
-    // Task 3 consumes this — Task 1 captures it structurally only.
-    let mut _session_token: Option<String> = None;
+    // The preamble's routing token — `None` for a tokenless shim (a
+    // devin persistent registration, or a shim launched outside Marvis):
+    // ungranted calls then take the spec's fallback routing instead.
+    let mut session_token: Option<String> = None;
     loop {
         line.clear();
-        // Same accepted residual as the client codec: a malicious peer
-        // can grow this line buffer unboundedly — the socket is a
-        // same-user trust boundary behind the approval gate.
-        match reader.read_line(&mut line).await {
-            Ok(0) => break, // EOF — the shim hung up
+        // Stop even if the peer never sends a newline. Close on overflow so
+        // a trailing fragment cannot be interpreted as a separate request.
+        let mut frame = (&mut reader).take((MAX_REQUEST_BYTES + 1) as u64);
+        match frame.read_line(&mut line).await {
+            Ok(0) => break,
+            Ok(n) if n > MAX_REQUEST_BYTES => {
+                log::debug!("mcpserver: request exceeds byte limit");
+                break;
+            }
             Ok(_) => {
                 let trimmed = line.trim();
                 if trimmed.is_empty() {
@@ -300,7 +404,7 @@ async fn handle_connection<S>(
                     first = false;
                     if let Ok(msg) = serde_json::from_str::<Value>(trimmed) {
                         if let FirstLine::Preamble(token) = classify_first_line(&msg) {
-                            _session_token = token;
+                            session_token = token;
                             continue;
                         }
                     }
@@ -327,8 +431,14 @@ async fn handle_connection<S>(
                     // the handshake's only one. No response, by spec.
                     continue;
                 };
-                let frame =
-                    dispatch_frame(method, id, msg.get("params"), &registry, &config, &ctx).await;
+                let frame = dispatch_frame(
+                    method,
+                    id,
+                    msg.get("params"),
+                    &shares,
+                    session_token.as_deref(),
+                )
+                .await;
                 if write_frame(&mut write, &frame).await.is_err() {
                     break; // the peer hung up mid-conversation
                 }
@@ -419,13 +529,7 @@ async fn bind_socket(path: &Path) -> io::Result<(std::fs::File, tokio::net::Unix
 
 /// Bind the socket, then accept with one task per connection. Startup failures
 /// disable the bridge for this session without affecting the native loop.
-#[allow(dead_code)]
-pub(crate) async fn serve(
-    path: PathBuf,
-    registry: Arc<ToolRegistry>,
-    config: Arc<Mutex<Config>>,
-    ctx: ToolContext,
-) {
+pub(crate) async fn serve(path: PathBuf, shares: GateShares) {
     let (_lock, listener) = match bind_socket(&path).await {
         Ok(bound) => bound,
         Err(e) => {
@@ -439,12 +543,7 @@ pub(crate) async fn serve(
     loop {
         match listener.accept().await {
             Ok((stream, _addr)) => {
-                tokio::spawn(handle_connection(
-                    stream,
-                    Arc::clone(&registry),
-                    Arc::clone(&config),
-                    ctx.clone(),
-                ));
+                tokio::spawn(handle_connection(stream, shares.clone()));
             }
             Err(e) => {
                 // Accept errors are per-connection (fd exhaustion and
@@ -478,13 +577,27 @@ mod tests {
         Arc::new(Mutex::new(cfg))
     }
 
+    /// The shares bundle every connection test builds — a fresh registry,
+    /// empty sessions/pending maps, and the seeded `[tools]` config.
+    /// Routing tests build theirs by hand to pre-seed the sessions map.
+    fn test_shares(configure: Arc<dyn Fn(&mut Config) + Send + Sync>) -> GateShares {
+        GateShares {
+            registry: test_registry(),
+            config: test_config(configure),
+            ctx: test_ctx(),
+            sessions: crate::new_mcp_sessions(),
+            pending: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
     /// In-memory duplex pipe stand-in for the socket — the server's
     /// connection handler is transport-agnostic over AsyncRead+AsyncWrite.
     async fn serve_pair() -> (tokio::io::DuplexStream, tokio::task::JoinHandle<()>) {
         let (client, server) = tokio::io::duplex(64 * 1024);
-        let registry = test_registry();
-        let config = test_config(std::sync::Arc::new(|_| {}));
-        let handle = tokio::spawn(handle_connection(server, registry, config, test_ctx()));
+        let handle = tokio::spawn(handle_connection(
+            server,
+            test_shares(std::sync::Arc::new(|_| {})),
+        ));
         (client, handle)
     }
 
@@ -518,9 +631,7 @@ mod tests {
         configure: Arc<dyn Fn(&mut Config) + Send + Sync>,
     ) -> (tokio::io::DuplexStream, tokio::task::JoinHandle<()>) {
         let (client, server) = tokio::io::duplex(64 * 1024);
-        let registry = test_registry();
-        let config = test_config(configure);
-        let handle = tokio::spawn(handle_connection(server, registry, config, test_ctx()));
+        let handle = tokio::spawn(handle_connection(server, test_shares(configure)));
         (client, handle)
     }
 
@@ -542,13 +653,148 @@ mod tests {
         client: &mut tokio::io::DuplexStream,
         frame: serde_json::Value,
     ) -> serde_json::Value {
-        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        write_rpc(client, frame).await;
+        read_frame(client).await
+    }
+
+    /// Write one frame without waiting for the answer — the routed-card
+    /// tests must interleave test-side work (answer the approval) before
+    /// the response can arrive, so write/read split apart.
+    async fn write_rpc(client: &mut tokio::io::DuplexStream, frame: serde_json::Value) {
         let mut bytes = serde_json::to_vec(&frame).unwrap();
         bytes.push(b'\n');
         client.write_all(&bytes).await.unwrap();
+    }
+
+    /// One response frame off the connection.
+    async fn read_frame(client: &mut tokio::io::DuplexStream) -> serde_json::Value {
         let mut line = String::new();
         BufReader::new(client).read_line(&mut line).await.unwrap();
         serde_json::from_str(&line).unwrap()
+    }
+
+    // ---- session routing (the approval-card path) ----
+
+    type Events = Arc<Mutex<Vec<(String, serde_json::Value)>>>;
+
+    /// Everything a routing test drives: the connection's shares plus
+    /// the pieces the test pokes at — the sessions map registrations
+    /// go into, the pending map cards resolve through, and per-ask
+    /// event captures the cards land in.
+    struct RoutingFixture {
+        shares: GateShares,
+        sessions: crate::McpSessions,
+        pending: Arc<Mutex<HashMap<String, PendingApproval>>>,
+    }
+
+    /// Shares wired like production minus the AppHandle (no test ctor):
+    /// empty sessions/pending the test seeds per scenario.
+    fn routing_fixture() -> RoutingFixture {
+        let sessions = crate::new_mcp_sessions();
+        let pending = Arc::new(Mutex::new(HashMap::new()));
+        RoutingFixture {
+            shares: GateShares {
+                registry: test_registry(),
+                config: test_config(std::sync::Arc::new(|_| {})),
+                ctx: test_ctx(),
+                sessions: Arc::clone(&sessions),
+                pending: Arc::clone(&pending),
+            },
+            sessions,
+            pending,
+        }
+    }
+
+    /// Register one ask's approval context exactly as the pipeline's
+    /// guard does, with the emit captured into a fresh event vec —
+    /// returns the guard (the test holds it for the run's lifetime),
+    /// the token, and the capture.
+    fn register_ask(
+        sessions: &crate::McpSessions,
+        run: u64,
+    ) -> (crate::McpSessionGuard, String, Events) {
+        let events: Events = Arc::new(Mutex::new(Vec::new()));
+        let token = crate::mint_mcp_session_token();
+        let capture = Arc::clone(&events);
+        let emit: crate::SharedEmit = Arc::new(move |name, payload| {
+            capture.lock().push((name.to_string(), payload));
+        });
+        let guard = crate::McpSessionGuard::register(
+            sessions,
+            token.clone(),
+            crate::McpAskContext {
+                session_id: Some(1),
+                run,
+                emit,
+                cancel: tokio_util::sync::CancellationToken::new(),
+            },
+        );
+        (guard, token, events)
+    }
+
+    /// Wait for the routed `ask:tool` card to land in the capture —
+    /// the server resolves approvals on its own task, so the test
+    /// polls with a bounded timeout rather than racing the emit.
+    async fn await_card(events: &Events) -> serde_json::Value {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                {
+                    let captured = events.lock();
+                    if let Some((_, payload)) = captured.iter().find(|(name, _)| name == "ask:tool")
+                    {
+                        return payload.clone();
+                    }
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the approval card never emitted")
+    }
+
+    /// The card's answer, exactly as `ask_tool_respond` resolves it:
+    /// remove the pending entry keyed `run:call_id` and send the
+    /// decision down its oneshot.
+    fn answer_card(
+        pending: &Arc<Mutex<HashMap<String, PendingApproval>>>,
+        run: u64,
+        call_id: &str,
+        decision: crate::ask::tools::ToolDecision,
+    ) {
+        let key = crate::ask::tools::pending_key(run, call_id);
+        let entry = pending
+            .lock()
+            .remove(&key)
+            .unwrap_or_else(|| panic!("no pending approval under {key}"));
+        entry
+            .tx
+            .send(decision)
+            .expect("the gate's receiver is live");
+    }
+
+    /// Connect the fixture's connection task and optionally hand it the
+    /// shim's session preamble, then write an ungranted `screen_capture`
+    /// call — the shared setup every routing scenario starts from.
+    async fn connect_and_call(
+        fixture: &RoutingFixture,
+        preamble_token: Option<&str>,
+    ) -> tokio::io::DuplexStream {
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
+        // Dropping the join handle detaches — the connection task runs
+        // for the test's duration like every other serve_pair here.
+        let _handle = tokio::spawn(handle_connection(server, fixture.shares.clone()));
+        if let Some(token) = preamble_token {
+            client
+                .write_all(format!("{{\"marvis_session\":\"{token}\"}}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+        write_rpc(
+            &mut client,
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"screen_capture"}}),
+        )
+        .await;
+        client
     }
 
     #[tokio::test]
@@ -587,14 +833,9 @@ mod tests {
         // the catalog switch governs the socket identically, and a
         // snapshot-at-connect implementation fails the second half.
         let (mut client, server) = tokio::io::duplex(64 * 1024);
-        let config = test_config(std::sync::Arc::new(|_| {}));
-        let shared = Arc::clone(&config);
-        let _h = tokio::spawn(handle_connection(
-            server,
-            test_registry(),
-            config,
-            test_ctx(),
-        ));
+        let shares = test_shares(std::sync::Arc::new(|_| {}));
+        let shared = Arc::clone(&shares.config);
+        let _h = tokio::spawn(handle_connection(server, shares));
         let first = rpc(
             &mut client,
             serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
@@ -674,8 +915,14 @@ mod tests {
         // non-goal: chaining adds no capability, CLIs configure those
         // servers themselves.
         let (mut client, server) = tokio::io::duplex(64 * 1024);
-        let config = test_config(std::sync::Arc::new(|_| {}));
-        let _h = tokio::spawn(handle_connection(server, registry, config, test_ctx()));
+        let shares = GateShares {
+            registry,
+            config: test_config(std::sync::Arc::new(|_| {})),
+            ctx: test_ctx(),
+            sessions: crate::new_mcp_sessions(),
+            pending: Arc::new(Mutex::new(HashMap::new())),
+        };
+        let _h = tokio::spawn(handle_connection(server, shares));
         let r = rpc(
             &mut client,
             serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
@@ -744,6 +991,37 @@ mod tests {
                 .unwrap()
                 .contains("screenshot captured"),
             "the tool's own output text rides the text part: {content:?}"
+        );
+    }
+
+    /// The caller's `arguments` object is what the registry executes —
+    /// a passthrough regression to `{}` must fail loudly. `open_url` is
+    /// the safe probe: its scheme validation runs BEFORE any platform
+    /// opener (the builtins tests pin that ordering), so a non-http
+    /// sentinel never opens anything yet echoes verbatim in the tool
+    /// error. That exact echo is stronger than merely asserting the
+    /// "missing required argument" class of error is absent.
+    #[tokio::test]
+    async fn tools_call_passes_caller_arguments_to_the_executor() {
+        let (mut client, _h) = serve_pair_configured(std::sync::Arc::new(|cfg| {
+            cfg.tools.allowed.push("open_url".into());
+        }))
+        .await;
+        let r = call_tool(
+            &mut client,
+            1,
+            json!({"name": "open_url", "arguments": {"url": "file:///hello-pin"}}),
+        )
+        .await;
+        assert!(
+            r["error"].is_null(),
+            "tool validation failure is content, not transport: {r}"
+        );
+        assert_eq!(r["result"]["isError"], true);
+        let text = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert_eq!(
+            text,
+            r#"tool "open_url" failed: open_url: refusing non-http(s) URL "file:///hello-pin""#
         );
     }
 
@@ -822,14 +1100,9 @@ mod tests {
     #[tokio::test]
     async fn tools_call_re_reads_grants_per_call() {
         let (mut client, server) = tokio::io::duplex(64 * 1024);
-        let config = test_config(std::sync::Arc::new(|_| {}));
-        let shared = Arc::clone(&config);
-        let _h = tokio::spawn(handle_connection(
-            server,
-            test_registry(),
-            config,
-            test_ctx(),
-        ));
+        let shares = test_shares(std::sync::Arc::new(|_| {}));
+        let shared = Arc::clone(&shares.config);
+        let _h = tokio::spawn(handle_connection(server, shares));
         let first = call_tool(&mut client, 1, json!({"name": "screen_capture"})).await;
         assert_eq!(
             first["result"]["isError"], true,
@@ -969,10 +1242,16 @@ mod tests {
             "the seed must carry the downstream tool or this test is vacuous"
         );
         let (mut client, server) = tokio::io::duplex(64 * 1024);
-        let config = test_config(std::sync::Arc::new(|cfg| {
-            cfg.tools.allowed.push("mcp:fake:echo".into());
-        }));
-        let _h = tokio::spawn(handle_connection(server, registry, config, test_ctx()));
+        let shares = GateShares {
+            registry,
+            config: test_config(std::sync::Arc::new(|cfg| {
+                cfg.tools.allowed.push("mcp:fake:echo".into());
+            })),
+            ctx: test_ctx(),
+            sessions: crate::new_mcp_sessions(),
+            pending: Arc::new(Mutex::new(HashMap::new())),
+        };
+        let _h = tokio::spawn(handle_connection(server, shares));
         let r = call_tool(
             &mut client,
             1,
@@ -983,6 +1262,432 @@ mod tests {
         assert_eq!(
             r["result"]["isError"], true,
             "a granted downstream mcp: tool must still not execute through the socket: {r}"
+        );
+    }
+
+    // ---- session routing: the approval card path ----
+
+    #[tokio::test]
+    async fn disabling_a_tool_during_approval_blocks_execution_and_grants() {
+        use crate::ask::tools::ToolDecision;
+
+        for decision in [ToolDecision::AllowOnce, ToolDecision::Always] {
+            let fixture = routing_fixture();
+            let (_guard, token, events) = register_ask(&fixture.sessions, 42);
+            let mut client = connect_and_call(&fixture, Some(&token)).await;
+
+            let card = await_card(&events).await;
+            let call_id = card["call_id"].as_str().unwrap();
+            fixture
+                .shares
+                .config
+                .lock()
+                .tools
+                .disabled
+                .push("screen_capture".into());
+            answer_card(&fixture.pending, 42, call_id, decision);
+
+            let result = read_frame(&mut client).await;
+            assert_eq!(result["result"]["isError"], true, "{result}");
+            assert!(result["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("disabled"));
+            assert!(fixture.shares.config.lock().tools.allowed.is_empty());
+        }
+    }
+
+    /// The core routing proof: an ungranted call on a connection whose
+    /// preamble token keys a live registration emits the SAME `ask:tool`
+    /// card the native loop emits — into that ask's captured emit — and
+    /// pends instead of answering. `AllowOnce` then executes through the
+    /// shared gate: success content, no error flag, and the pending map
+    /// drained exactly like a native card's resolution.
+    #[tokio::test]
+    async fn routed_card_emits_into_the_registering_ask_and_allow_once_executes() {
+        let fixture = routing_fixture();
+        let (_guard, token, events) = register_ask(&fixture.sessions, 42);
+        let mut client = connect_and_call(&fixture, Some(&token)).await;
+
+        let card = await_card(&events).await;
+        assert_eq!(card["tool"], "screen_capture");
+        let call_id = card["call_id"]
+            .as_str()
+            .expect("the card carries its call id");
+        assert!(
+            call_id.starts_with("mcp-"),
+            "cli-origin call ids are server-minted, never the model's: {call_id}"
+        );
+        assert!(
+            card["summary"].is_string(),
+            "the arg preview rides the card: {card}"
+        );
+        // The call is still pending — no response frame may arrive before
+        // the user decides. (A short timeout read hears nothing.)
+        let mut line = String::new();
+        let premature = tokio::time::timeout(
+            Duration::from_millis(150),
+            BufReader::new(&mut client).read_line(&mut line),
+        )
+        .await;
+        assert!(
+            premature.is_err(),
+            "the call answered before the decision: {line:?}"
+        );
+
+        answer_card(
+            &fixture.pending,
+            42,
+            call_id,
+            crate::ask::tools::ToolDecision::AllowOnce,
+        );
+        let r = read_frame(&mut client).await;
+        assert!(
+            r["error"].is_null(),
+            "tool resolution is content, not transport: {r}"
+        );
+        assert_ne!(
+            r["result"]["isError"].as_bool(),
+            Some(true),
+            "an allowed call executes: {r}"
+        );
+        let text = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("screenshot captured"),
+            "the execution's own output rides the answer: {text}"
+        );
+        assert!(
+            fixture.pending.lock().is_empty(),
+            "the decision drained the pending entry exactly like the native loop"
+        );
+    }
+
+    /// The deny path: the user's `Deny` reads back as isError CONTENT
+    /// naming the decline — the cli's model can choose differently
+    /// instead of hanging, and the transport never errors.
+    #[tokio::test]
+    async fn always_persists_and_revocation_applies_on_the_same_connection() {
+        // Always uses the production config path. Isolate HOME in a child
+        // process so no other test can observe it or touch real grants.
+        const MARKER: &str = "MARVIS_GRANT_TEST_HOME";
+        let Some(home) = std::env::var_os(MARKER) else {
+            let home = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+            std::fs::create_dir(&home).unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("always_persists_and_revocation_applies_on_the_same_connection")
+                .env("HOME", &home)
+                .env(MARKER, &home)
+                .status()
+                .unwrap();
+            std::fs::remove_dir_all(home).unwrap();
+            assert!(status.success());
+            return;
+        };
+        let path = crate::paths::config_file();
+        assert!(path.starts_with(Path::new(&home)));
+        let fixture = routing_fixture();
+        let (guard, token, events) = register_ask(&fixture.sessions, 42);
+        let mut client = connect_and_call(&fixture, Some(&token)).await;
+        let card = await_card(&events).await;
+        answer_card(
+            &fixture.pending,
+            42,
+            card["call_id"].as_str().unwrap(),
+            crate::ask::tools::ToolDecision::Always,
+        );
+        assert_eq!(
+            read_frame(&mut client).await["result"]["content"][1]["type"],
+            "image"
+        );
+        drop(guard);
+        let mut saved = Config::load_from(&path).unwrap();
+        assert_eq!(saved.tools.allowed, ["screen_capture"]);
+        *fixture.shares.config.lock() = saved.clone();
+        let args = json!({"name":"screen_capture"});
+        let allowed = call_tool(&mut client, 2, args.clone()).await;
+        assert_eq!(allowed["result"]["content"][1]["type"], "image");
+        saved.tools.allowed.clear();
+        saved.save_to(&path).unwrap();
+        *fixture.shares.config.lock() = Config::load_from(&path).unwrap();
+        let denied = call_tool(&mut client, 3, args).await;
+        assert_eq!(denied["result"]["isError"], true);
+    }
+
+    #[tokio::test]
+    async fn routed_card_deny_returns_iserror_content() {
+        let fixture = routing_fixture();
+        let (_guard, token, events) = register_ask(&fixture.sessions, 7);
+        let mut client = connect_and_call(&fixture, Some(&token)).await;
+
+        let card = await_card(&events).await;
+        let call_id = card["call_id"].as_str().unwrap().to_string();
+        answer_card(
+            &fixture.pending,
+            7,
+            &call_id,
+            crate::ask::tools::ToolDecision::Deny,
+        );
+        let r = read_frame(&mut client).await;
+        assert!(
+            r["error"].is_null(),
+            "denial is content, not transport: {r}"
+        );
+        assert_eq!(
+            r["result"]["isError"], true,
+            "denial is an error result: {r}"
+        );
+        let text = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("declined"),
+            "the denial names what happened so the model can choose differently: {text}"
+        );
+        assert!(
+            text.contains("screen_capture"),
+            "the denial names the tool: {text}"
+        );
+    }
+
+    /// Token-keyed routing among SEVERAL live entries: the card lands
+    /// in the keyed ask's capture and nowhere else — concurrent asks
+    /// must not cross.
+    #[tokio::test]
+    async fn token_keys_the_right_ask_among_several() {
+        let fixture = routing_fixture();
+        let (_guard_a, _token_a, events_a) = register_ask(&fixture.sessions, 1);
+        let (_guard_b, token_b, events_b) = register_ask(&fixture.sessions, 2);
+        let mut client = connect_and_call(&fixture, Some(&token_b)).await;
+
+        let card = await_card(&events_b).await;
+        assert_eq!(card["tool"], "screen_capture");
+        assert!(
+            !events_a.lock().iter().any(|(name, _)| name == "ask:tool"),
+            "the unkeyed ask must never see the card"
+        );
+        // Drain cleanly so the connection task can't outlive the test.
+        let call_id = card["call_id"].as_str().unwrap().to_string();
+        answer_card(
+            &fixture.pending,
+            2,
+            &call_id,
+            crate::ask::tools::ToolDecision::Deny,
+        );
+        let _ = read_frame(&mut client).await;
+    }
+
+    /// The spec's fallback: a tokenless connection (devin's static
+    /// registration, a shim launched outside Marvis) with EXACTLY ONE
+    /// ask live routes there — the call had to come from the only
+    /// in-flight cli ask.
+    #[tokio::test]
+    async fn tokenless_connection_falls_back_to_the_single_live_entry() {
+        let fixture = routing_fixture();
+        let (_guard, _token, events) = register_ask(&fixture.sessions, 5);
+        let mut client = connect_and_call(&fixture, None).await;
+
+        let card = await_card(&events).await;
+        assert_eq!(card["tool"], "screen_capture");
+        let call_id = card["call_id"].as_str().unwrap().to_string();
+        answer_card(
+            &fixture.pending,
+            5,
+            &call_id,
+            crate::ask::tools::ToolDecision::Deny,
+        );
+        let r = read_frame(&mut client).await;
+        assert_eq!(
+            r["result"]["isError"], true,
+            "the deny round-trip completes: {r}"
+        );
+    }
+
+    /// An UNKNOWN token degrades to the same fallback as a missing one
+    /// (spec: "unknown/missing token") — a stale or foreign shim token
+    /// must not strand the call when exactly one ask could approve it.
+    #[tokio::test]
+    async fn unknown_token_falls_back_to_the_single_live_entry() {
+        let fixture = routing_fixture();
+        let (_guard, _token, events) = register_ask(&fixture.sessions, 6);
+        let mut client = connect_and_call(&fixture, Some("mcp-not-a-live-token")).await;
+
+        let card = await_card(&events).await;
+        assert_eq!(card["tool"], "screen_capture");
+        let call_id = card["call_id"].as_str().unwrap().to_string();
+        answer_card(
+            &fixture.pending,
+            6,
+            &call_id,
+            crate::ask::tools::ToolDecision::Deny,
+        );
+        let _ = read_frame(&mut client).await;
+    }
+
+    /// Several live asks and nothing to key on: front-most is
+    /// unknowable — the call is rejected naming the ambiguity, and NO
+    /// ask sees a card. Nothing executes silently.
+    #[tokio::test]
+    async fn multiple_live_entries_reject_naming_the_ambiguity() {
+        let fixture = routing_fixture();
+        let (_guard_a, _token_a, events_a) = register_ask(&fixture.sessions, 1);
+        let (_guard_b, _token_b, events_b) = register_ask(&fixture.sessions, 2);
+        let mut client = connect_and_call(&fixture, None).await;
+
+        let r = read_frame(&mut client).await;
+        assert!(
+            r["error"].is_null(),
+            "rejection is content, not transport: {r}"
+        );
+        assert_eq!(r["result"]["isError"], true, "{r}");
+        let text = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("can't be routed") || text.contains("unambiguously"),
+            "the rejection names the ambiguity: {text}"
+        );
+        assert!(
+            !events_a.lock().iter().any(|(name, _)| name == "ask:tool")
+                && !events_b.lock().iter().any(|(name, _)| name == "ask:tool"),
+            "no ask may see a card the user would answer for the wrong one"
+        );
+    }
+
+    /// A stopped run must not hang a cli waiting on a click that can't
+    /// come: the registration's cancel token pre-fired, the gate's
+    /// select resolves Deny immediately — isError content, no card wait.
+    #[tokio::test]
+    async fn cancelled_run_denies_the_routed_call() {
+        let fixture = routing_fixture();
+        let events: Events = Arc::new(Mutex::new(Vec::new()));
+        let cancel = tokio_util::sync::CancellationToken::new();
+        cancel.cancel(); // the run is already stopped when the call arrives
+        let capture = Arc::clone(&events);
+        let token = crate::mint_mcp_session_token();
+        let _guard = crate::McpSessionGuard::register(
+            &fixture.sessions,
+            token.clone(),
+            crate::McpAskContext {
+                session_id: Some(1),
+                run: 9,
+                emit: Arc::new(move |name, payload| {
+                    capture.lock().push((name.to_string(), payload));
+                }),
+                cancel,
+            },
+        );
+        let mut client = connect_and_call(&fixture, Some(&token)).await;
+        let r = read_frame(&mut client).await;
+        assert_eq!(r["result"]["isError"], true, "cancel reads as denial: {r}");
+        let text = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("declined"),
+            "the cancel surfaces as a denial: {text}"
+        );
+    }
+
+    /// The stranded-approval lifecycle the run-end cancel exists for:
+    /// the card is LIVE and the gate genuinely parked on the user's
+    /// click when the run ends underneath it — the cli's MCP timeout
+    /// fired or it crashed, so nobody is ever answering, yet the run
+    /// completed naturally (no user-stop, no gate-exit). Firing the
+    /// run's token mid-wait is exactly what kick's drop guard does when
+    /// the task's `send_chain` completes; the parked select must then
+    /// resolve Deny, answer the connection with isError content, and
+    /// drain the pending entry — so `ask_runs` can't resync the stale
+    /// card into a remount, where a very-late click would execute in
+    /// the dead run's context. The pre-cancelled test above can't pin
+    /// this: its token fired before the call even arrived.
+    #[tokio::test]
+    async fn run_end_mid_wait_denies_and_drains_the_stranded_approval() {
+        let fixture = routing_fixture();
+        // Registration exactly as the pipeline's guard, except the test
+        // keeps its own clone of the run's token — firing it IS the
+        // simulated natural run end (the same shared token state the
+        // kick task's drop guard cancels).
+        let events: Events = Arc::new(Mutex::new(Vec::new()));
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let capture = Arc::clone(&events);
+        let token = crate::mint_mcp_session_token();
+        let _guard = crate::McpSessionGuard::register(
+            &fixture.sessions,
+            token.clone(),
+            crate::McpAskContext {
+                session_id: Some(1),
+                run: 11,
+                emit: Arc::new(move |name, payload| {
+                    capture.lock().push((name.to_string(), payload));
+                }),
+                cancel: cancel.clone(),
+            },
+        );
+        let mut client = connect_and_call(&fixture, Some(&token)).await;
+        let card = await_card(&events).await;
+        let call_id = card["call_id"].as_str().unwrap().to_string();
+        // Genuinely parked: the entry is live, nobody has answered —
+        // the exact strand shape when the cli stops waiting. (An
+        // already-resolved select would have drained the entry BEFORE
+        // its answer frame could exist, so presence proves the wait.)
+        let key = crate::ask::tools::pending_key(11, &call_id);
+        assert!(
+            fixture.pending.lock().contains_key(&key),
+            "the approval must be mid-wait when the run ends"
+        );
+        // Run end — the natural-completion case: no user ever clicks.
+        cancel.cancel();
+        let r = tokio::time::timeout(Duration::from_secs(2), read_frame(&mut client))
+            .await
+            .expect("the stranded call never resolved — the run-end cancel didn't reach the gate");
+        assert!(
+            r["error"].is_null(),
+            "run-end denial is content, not transport: {r}"
+        );
+        assert_eq!(
+            r["result"]["isError"], true,
+            "the stranded call resolves as a denial: {r}"
+        );
+        let text = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("declined"),
+            "run end reads back as the decline the model can react to: {text}"
+        );
+        assert!(
+            fixture.pending.lock().is_empty(),
+            "the pending entry drained — no stale card resyncs into a remounting chat"
+        );
+    }
+
+    /// Registration lifecycle through the server: while the guard lives
+    /// the call routes; once it drops (the run ended) the SAME call
+    /// falls to the zero-entry rejection — the map never outlives the
+    /// approval context it routes to.
+    #[tokio::test]
+    async fn dropped_registration_removes_the_routing() {
+        let fixture = routing_fixture();
+        let (guard, token, events) = register_ask(&fixture.sessions, 3);
+        let mut client = connect_and_call(&fixture, Some(&token)).await;
+        let card = await_card(&events).await;
+        let call_id = card["call_id"].as_str().unwrap().to_string();
+        answer_card(
+            &fixture.pending,
+            3,
+            &call_id,
+            crate::ask::tools::ToolDecision::Deny,
+        );
+        let _ = read_frame(&mut client).await;
+
+        drop(guard);
+        assert!(
+            fixture.sessions.lock().is_empty(),
+            "the guard's drop removed the entry"
+        );
+        write_rpc(
+            &mut client,
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"screen_capture"}}),
+        )
+        .await;
+        let r = read_frame(&mut client).await;
+        assert_eq!(r["result"]["isError"], true, "{r}");
+        let text = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("needs Marvis approval context"),
+            "a dead run's token falls to the zero-entry rejection: {text}"
         );
     }
 
@@ -1034,6 +1739,27 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("marvis"));
+    }
+
+    #[tokio::test]
+    async fn request_limit_resets_per_line_and_stops_unterminated_input() {
+        let (mut client, server) = serve_pair().await;
+        let mut ping = br#"{"jsonrpc":"2.0","method":"ping","id":1}"#.to_vec();
+        ping.resize(MAX_REQUEST_BYTES - 1, b' ');
+        ping.push(b'\n');
+        for _ in 0..2 {
+            client.write_all(&ping).await.unwrap();
+            assert_eq!(read_frame(&mut client).await["result"], json!({}));
+        }
+
+        client
+            .write_all(&vec![b' '; MAX_REQUEST_BYTES + 1])
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), server)
+            .await
+            .expect("oversized input must close without waiting for EOF")
+            .unwrap();
     }
 
     #[tokio::test]
@@ -1136,9 +1862,7 @@ mod tests {
         drop(std::os::unix::net::UnixListener::bind(&sock).unwrap());
         tokio::spawn(serve(
             sock.clone(),
-            test_registry(),
-            test_config(std::sync::Arc::new(|_| {})),
-            test_ctx(),
+            test_shares(std::sync::Arc::new(|_| {})),
         ));
         let stream = connect_retry(&sock).await;
         assert_initialize_roundtrip(stream).await;
@@ -1199,9 +1923,7 @@ mod tests {
         let sock = dir.join("mcp.sock");
         tokio::spawn(serve(
             sock.clone(),
-            test_registry(),
-            test_config(std::sync::Arc::new(|_| {})),
-            test_ctx(),
+            test_shares(std::sync::Arc::new(|_| {})),
         ));
         let _stream = connect_retry(&sock).await;
         use std::os::unix::fs::PermissionsExt;

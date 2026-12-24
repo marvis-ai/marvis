@@ -77,6 +77,18 @@ pub fn packaged_whisper_cli(executable_dir: &std::path::Path) -> PathBuf {
     executable_dir.join(format!("whisper-cli{EXE_SUFFIX}"))
 }
 
+/// `marvis_mcp_shim` beside the application executable — the MCP
+/// bridge shim CLIs spawn as their stdio MCP server. One name resolves
+/// in both layouts: cargo builds the bin target into `target/debug` in
+/// dev (already beside the dev executable), and the bundler
+/// auto-includes non-main Cargo bin targets beside the packaged
+/// executable under their target names. Platform-neutral like the
+/// whisper helpers; the bridge itself is unix-only.
+#[allow(dead_code)] // Task 5 (per-CLI injection) resolves the shim through this.
+pub fn bundled_mcp_shim(executable_dir: &std::path::Path) -> PathBuf {
+    executable_dir.join(format!("marvis_mcp_shim{EXE_SUFFIX}"))
+}
+
 #[cfg(target_os = "windows")]
 const EXE_SUFFIX: &str = ".exe";
 #[cfg(not(target_os = "windows"))]
@@ -174,6 +186,16 @@ pub fn attachments_dir() -> PathBuf {
     root().join("attachments")
 }
 
+/// `~/.marvis/mcp.sock` — the MCP bridge server's unix domain socket.
+/// Stable across restarts so shim invocations never need updating;
+/// the parent dir's 0700 mode is the same-user trust boundary (the
+/// approval gate, not the socket, is the security boundary).
+/// Unix-only like the server itself — Windows has no shim surface.
+#[cfg(unix)]
+pub fn mcp_sock() -> PathBuf {
+    root().join("mcp.sock")
+}
+
 /// `~/.marvis/portal_restore_token` — the XDG screencast portal's
 /// `PersistMode::ExplicitlyRevoked` token, letting later captures skip
 /// the consent dialog. Linux only; not a credential, but it lives under
@@ -250,6 +272,19 @@ mod tests {
         assert_eq!(
             packaged_whisper_cli(&executable_dir),
             executable_dir.join(format!("whisper-cli{EXE_SUFFIX}"))
+        );
+    }
+
+    #[test]
+    fn bundled_mcp_shim_is_a_sibling_of_the_executable() {
+        // One name in both layouts: cargo's dev bin-target output and
+        // Tauri's suffix-stripped externalBin bundle copy.
+        let executable_dir = PathBuf::from("/app/Contents/MacOS");
+        let candidate = bundled_mcp_shim(&executable_dir);
+        assert_eq!(candidate.parent(), Some(executable_dir.as_path()));
+        assert_eq!(
+            candidate.file_name().unwrap().to_string_lossy(),
+            format!("marvis_mcp_shim{EXE_SUFFIX}")
         );
     }
 

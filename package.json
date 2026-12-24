@@ -1,6 +1,6 @@
 {
   "name": "marvis",
-  "version": "0.1.7",
+  "version": "0.2.0",
   "description": "Private and Personal AI for all",
   "keywords": [
     "AI",
@@ -12,7 +12,7 @@
   "scripts": {
     "build": "turbo run build",
     "dev:web": "turbo run dev --filter=@marvis/web",
-    "dev:native": "turbo run build:dev --filter=@marvis/native",
+    "dev:desktop": "turbo run build:dev --filter=@marvis/native",
     "lint": "turbo run lint",
     "check-types": "turbo run check-types",
     "test": "turbo run test",

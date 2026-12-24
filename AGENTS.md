@@ -194,15 +194,21 @@ below is the existing contract — extend it, don't fork it.
 
 ### 19. Dev Loop & Sidecars: `bun run build:dev`
 
-- Run the desktop app with `bun run build:dev` (root or `apps/native`) — it
-  stages the `whisper-cli` sidecar via `src-tauri/scripts/build-marvis.sh
-  --dev-stage` before `tauri dev`; plain `bun run dev`/`vite` gives a webview
-  with no backend
+- Run the desktop app with `bun run dev:desktop` from the root or
+  `bun run build:dev` from `apps/native`. This stages `whisper-cli` when
+  available and builds the `marvis_mcp_shim` bin via
+  `src-tauri/scripts/build-marvis.sh --dev-stage`. On macOS it builds and opens
+  the debug `Marvis Dev.app`; changes require another build and there is no
+  hot reload. Other platforms use `tauri dev`. Plain `bun run dev`/`vite`
+  gives a webview with no backend
 - Vite is pinned to port 1420 (`devUrl`) — a "port already in use" failure means
   a stray dev process; kill it, don't change the port
 - Sidecars ship via `bundle.externalBin` — they're staged beside the executable
   (`Contents/MacOS`), not under `Resources`; resolve them through
-  `std::env::current_exe()` like `bundled_whisper`
+  `std::env::current_exe()` like `bundled_whisper`. Exception: crate-own bin
+  targets under `src/bin/` (e.g. `marvis_mcp_shim`) — `tauri build` compiles
+  them and the bundler auto-includes them; never add those to `externalBin`
+  (double registration breaks the MSI build)
 - `binaries/whisper-cli-<triple>` is gitignored and validated at compile time —
   any release-mode build (`cargo install`, `tauri build`) fails with "resource
   path doesn't exist" until it's staged. Fast path: `gh run download
